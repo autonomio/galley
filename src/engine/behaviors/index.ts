@@ -13,6 +13,7 @@ import { literatureReview } from './literature.js'
 import { simulateModel } from './simulate.js'
 import { softwareEvaluation } from './software.js'
 import { proof } from './proof.js'
+import { reviewPlan } from './plan-review.js'
 import { citeNamed } from './named.js'
 import { copyedit } from './copyedit.js'
 import { findWebSources } from './web.js'
@@ -38,7 +39,7 @@ export const LADDER: Behavior[] = [
   planAnalysis, reviewAnalysisPlan, extractData, analyzeData,
   // When asked for: the Monte Carlo simulation the argument needs, run on this machine.
   simulateModel,
-  plan, outline,
+  plan, outline, reviewPlan,
   // Truth: every external claim gets a verified passage, or is hedged.
   findEvidence, verify, findWebSources, reassess, calibrate,
   draft, figure, fidelity, frame,

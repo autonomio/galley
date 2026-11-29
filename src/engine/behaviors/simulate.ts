@@ -2,6 +2,7 @@
 // designs the Monte Carlo model the argument needs, galley runs it on this
 // machine, and the plan is made from the results; every simulated number the
 // paper states is filled in from that run.
+import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, obj, str } from '../schema.js'
@@ -12,24 +13,21 @@ import { aimSettled } from './front.js'
 
 const MAX_RUNS = 4
 
-export const simulateModel: Behavior = {
-  id: 'simulate', stage: 'substance', improver: true, title: 'Simulate', attempts: 3,
-  ready: (paper) => {
-    const s = paper.state
-    if (!paper.config.simulation || !live(paper) || !s.brief?.hasSubject || s.plan || s.simulations || !aimSettled(paper)) return []
-    // With a dataset, the simulation can rest on what the data shows.
-    if ((paper.config.materials ?? []).some((m) => m.kind === 'dataset') && !s.measurements && !paper.config.off.includes('analyze')) return []
-    return [{
-      key: 'simulate:paper', label: 'the Monte Carlo simulation',
-      run: async () => {
-        let problems: string[] = []
-        let previous = ''
-        let runs: Record<string, SimulationRun> = {}
-        // The engine's problems go back to the author until every spec runs, at most twice.
-        for (let round = 0; round < 3; round++) {
-          const reply = await paper.ask<any>({
-            behavior: 'simulate', target: round ? `repair-${round}` : 'design', seat: 'author', family: seatFamily(paper, 'author'),
-            prompt: `${HOUSE}
+/**
+ * The simulations the argument needs, designed by the author and run on this machine: the engine's problems go back to
+ * the author until every spec runs, at most twice. A request says what the design must answer besides, as a review of
+ * the plan does.
+ */
+export async function designSimulations(paper: Paper, options: { behavior: string; target: string; request?: string } = { behavior: 'simulate', target: 'design' }): Promise<{ runs: Record<string, SimulationRun>; problems: string[] }> {
+  const s = paper.state
+  let problems: string[] = []
+  let previous = ''
+  let runs: Record<string, SimulationRun> = {}
+  // The engine's problems go back to the author until every spec runs, at most twice.
+  for (let round = 0; round < 3; round++) {
+    const reply = await paper.ask<any>({
+      behavior: options.behavior, target: round ? (options.target === 'design' ? `repair-${round}` : `${options.target}-repair-${round}`) : options.target, seat: 'author', family: seatFamily(paper, 'author'),
+      prompt: `${HOUSE}
 
 You are the author. This paper includes a Monte Carlo simulation, run on the authors' machine before the argument is planned; the plan is then made from its results. Design the simulation the argument needs: one, or up to ${MAX_RUNS} when the argument compares separate models (a baseline and an alternative sharing a seed, say) or tests whether a conclusion survives a different setting of an input chosen by judgment.
 - Choose the method that fits: monte_carlo for independent uncertain inputs, correlated when inputs move together, sequential when the system evolves over time, with or without observations.
@@ -46,22 +44,36 @@ ${briefBlock(paper)}
 
 Claims in the seed:
 ${s.claims.map((c) => `- ${c.id} [${c.kind}] ${c.text}`).join('\n')}
-${problems.length ? `\nYour previous specs:\n${previous}\n\nThe engine could not run them:\n${problems.map((p) => `- ${p}`).join('\n')}\nReturn the complete set again with these fixed.` : ''}`,
-            schema: obj({ simulations: arr(obj({ purpose: str(), assumptions: arr(obj({ name: str(), basis: str() })), spec: specSchema })) }),
-          })
-          problems = []
-          runs = {}
-          const sims = (reply.simulations ?? []).slice(0, MAX_RUNS)
-          previous = JSON.stringify(sims.map((x: any) => x.spec), null, 1)
-          for (const [i, sim] of sims.entries()) {
-            const wanted = String(sim.spec?.id ?? '')
-            const id = /^[A-Za-z][A-Za-z0-9_]*$/.test(wanted) && !runs[wanted] ? wanted : `S${i + 1}`
-            const out = simulate({ ...sim.spec, id })
-            if (!out.ok) { problems.push(...out.problems.map((p) => `${id} ${p.at}: ${p.message}`)); continue }
-            runs[id] = { id, title: out.result.title, purpose: String(sim.purpose ?? ''), assumptions: sim.assumptions ?? [], result: out.result }
-          }
-          if (!problems.length && Object.keys(runs).length) break
-        }
+${problems.length ? `\nYour previous specs:\n${previous}\n\nThe engine could not run them:\n${problems.map((p) => `- ${p}`).join('\n')}\nReturn the complete set again with these fixed.` : ''}${options.request ? `\n\n${options.request}` : ''}`,
+      schema: obj({ simulations: arr(obj({ purpose: str(), assumptions: arr(obj({ name: str(), basis: str() })), spec: specSchema })) }),
+    })
+    problems = []
+    runs = {}
+    const sims = (reply.simulations ?? []).slice(0, MAX_RUNS)
+    previous = JSON.stringify(sims.map((x: any) => x.spec), null, 1)
+    for (const [i, sim] of sims.entries()) {
+      const wanted = String(sim.spec?.id ?? '')
+      const id = /^[A-Za-z][A-Za-z0-9_]*$/.test(wanted) && !runs[wanted] ? wanted : `S${i + 1}`
+      const out = simulate({ ...sim.spec, id })
+      if (!out.ok) { problems.push(...out.problems.map((p) => `${id} ${p.at}: ${p.message}`)); continue }
+      runs[id] = { id, title: out.result.title, purpose: String(sim.purpose ?? ''), assumptions: sim.assumptions ?? [], result: out.result }
+    }
+    if (!problems.length && Object.keys(runs).length) break
+  }
+  return { runs, problems }
+}
+
+export const simulateModel: Behavior = {
+  id: 'simulate', stage: 'substance', improver: true, title: 'Simulate', attempts: 3,
+  ready: (paper) => {
+    const s = paper.state
+    if (!paper.config.simulation || !live(paper) || !s.brief?.hasSubject || s.plan || s.simulations || !aimSettled(paper)) return []
+    // With a dataset, the simulation can rest on what the data shows.
+    if ((paper.config.materials ?? []).some((m) => m.kind === 'dataset') && !s.measurements && !paper.config.off.includes('analyze')) return []
+    return [{
+      key: 'simulate:paper', label: 'the Monte Carlo simulation',
+      run: async () => {
+        const { runs, problems } = await designSimulations(paper)
         if (!Object.keys(runs).length) throw new Error(`no simulation could run: ${problems.slice(0, 4).join('; ')}`)
         s.simulations = runs
         for (const run of Object.values(runs)) {

@@ -86,7 +86,9 @@ Every seat runs at full reasoning (Claude and GPT at xhigh, Gemini as Carbon at 
 
 No referee finding is dropped. Every finding, minor ones included, ends in one of these ways: fixed, rebutted or stated as a limitation with the agreement of the referee who raised it; decided by the third family, with the decision made in the text; set aside by the third family because the point does not hold, with the sentence of the text that answers it; or, when adjudication cannot settle it in the text, stated as a limitation of the work. Only a person can set a finding aside without the text answering it, by resolving its thread in the editor. A paper is ready only when every finding has ended one of these ways, and the AI statement and the sign-off sheet say how many ended each way.
 
-The paper is also read as it is printed. Once the reviewed paper is typeset, a family other than the author's reads every page of the PDF: as images where it can see them (GPT, with `pdftoppm` installed) and as the pages' text in any case (`pdftotext`). Checks run alongside for what must never reach a page: placeholders, raw labels, unresolved references and blanks left for someone to fill. A defect in a section's words goes back to the author as exact edits, a defect in a figure has the figure drawn again with the defect named, and a claim-ledger entry the printed text does not bear out is restated as the text states it, or dropped. Then the paper is typeset and read again, up to three times. Whatever the agents cannot fix (layout, a reference entry) is listed in the sign-off sheet. A figure's numbers are written into it before it is drawn, display equations are numbered, and a declaration you have not made is left out of the paper rather than printed as a blank.
+The plan is read before the paper is written. Once the argument is planned and outlined, and before any evidence is sought or a word drafted, families other than the author's read the whole plan: its question and direction, what it defines, every claim and what it rests on, the analysis of the data as it ran and the simulations as they ran. They report only what would make the paper wrong (P0) or get it rejected (P1): definitions that contradict each other, a claim that does not follow from what it rests on, a headline that follows by algebra, an analysis or simulation that computes something other than what its claim says, a conclusion that turns on an input set by judgment. The author revises the argument and the outline, and designs the simulations again where a finding is about them. An analysis of the data cannot run again at this point, so the argument is narrowed to what it supports and the authors get a note. The plan is read again after each revision, at most three times; what still stands goes to the authors as notes, and drafting goes ahead.
+
+The paper is also read as it is printed. Once the reviewed paper is typeset, a family other than the author's reads every page of the PDF: as images where it can see them (GPT, with `pdftoppm` installed) and as the pages' text in any case (`pdftotext`). Checks run alongside for what must never reach a page: placeholders, raw labels, unresolved references and blanks left for someone to fill. A defect in a section's words goes back to the author as exact edits, a defect in a figure has the figure drawn again with the defect named, and a claim-ledger entry the printed text does not bear out is restated as the text states it, or dropped. Each defect carries a severity, P0 to P3, and goes to what can fix it: a table that does not fit its page is set in smaller type, then on a landscape page; a figure whose caption runs off its page is set narrower; a part the system prints from its records (the literature review's protocol, the data and code availability statement) is written again by the author from those records and checked by another family; an author's name in the references is corrected with the name parts the paper's records hold. Then the paper is typeset and read again: four readings can still fix, a fifth records. What is left is listed on the sign-off sheet with its severity, and the paper is ready for submission only when nothing at P0 or P1 is left; otherwise the run ends, finished with open defects, and says how many. A figure's numbers are written into it before it is drawn, display equations are numbered, and a declaration you have not made is left out of the paper rather than printed as a blank.
 
 Each family runs through its own CLI with no tools and no delegation: Claude through `claude`, GPT through Codex (the CLI the ChatGPT app ships, which knows Sol 6.2), Gemini through `agy`. Literature search runs through Canary's search runtime over OpenAlex; bibliographic records come from the DOI registries.
 
@@ -110,26 +112,27 @@ Behaviors are atomic: each reads the paper's state, does one thing, and writes i
 | 10 | simulate | substance | asked for, the aim is settled (and the data measured) | the author's Monte Carlo spec with the basis of every input, run on your machine until it runs clean; the plan argues from its results |
 | 11 | plan | skeleton | the aim is settled | thesis, the paper's noun, the full claim graph |
 | 12 | outline | skeleton | planned | sections, figures, style, glossary |
-| 13 | find-evidence | truth | external claims are open | searches, then verbatim passages from abstracts |
-| 14 | verify | truth | citations are selected | supported, narrower (the claim is narrowed) or rejected |
-| 15 | web-sources | truth | the scholarly index had no source for a claim | the primary document from its issuer, found on the web and kept; its passage goes to verification |
-| 16 | reassess | truth | a load-bearing claim lost its evidence | the thesis stands, narrows, or fails |
-| 17 | calibrate | truth | citations are verified | plants defects and measures what the verifier catches |
-| 18 | draft | skeleton | a section's evidence is settled | the section, citing only verified keys |
-| 19 | figure | substance | a figure is planned | Typst source, compiled |
-| 20 | fidelity | truth | a section is drafted | fixes sentences that say more than their evidence |
-| 21 | frame | manuscript | every section is checked, and again once the ledger is reconciled | title, abstract, keywords; rewritten from the reviewed text |
-| 22 | referee | referees | framed, nothing open | four seats review the whole manuscript |
-| 23 | close-round | referees | every seat reported | ends the round |
-| 24 | respond | referees | a finding is open | fixed, rebutted, or stated as a limitation; after a rejected answer, at full effort |
-| 25 | verify-disposition | referees | an answer is unverified | the referee who raised it judges the answer; a verdict that cannot tell is asked again |
-| 26 | adjudicate | referees | a finding is still disputed at the cap | the third family decides, and the decision lands in the text |
-| 27 | handle-finding | referees | adjudication could not settle a finding | the paper states it as a limitation of the work |
-| 28 | reconcile | close | the review is done | a family other than the author's reads the final text against every claim: confirmed, narrowed to the text's wording, or dropped as no longer stated |
-| 29 | reprofile | close | the review is done | the finished paper against the seven factors |
-| 30 | typeset | skeleton | the text changed | PDF, LaTeX, Word, editor document, evidence package, sign-off |
-| 31 | proof | close | the reviewed paper is typeset | a family other than the author's reads every printed page; defects go back to the author, the figure or the ledger, and the paper is typeset and read again |
-| 32 | ready | close | every gate holds on one revision, the typeset reading included | ready for submission |
+| 13 | plan-review | skeleton | outlined, nothing drafted | families other than the author's read the whole plan; the author revises it until a reading finds nothing more, at most three readings |
+| 14 | find-evidence | truth | the plan has been read, external claims are open | searches, then verbatim passages from abstracts |
+| 15 | verify | truth | citations are selected | supported, narrower (the claim is narrowed) or rejected |
+| 16 | web-sources | truth | the scholarly index had no source for a claim | the primary document from its issuer, found on the web and kept; its passage goes to verification |
+| 17 | reassess | truth | a load-bearing claim lost its evidence | the thesis stands, narrows, or fails |
+| 18 | calibrate | truth | citations are verified | plants defects and measures what the verifier catches |
+| 19 | draft | skeleton | a section's evidence is settled | the section, citing only verified keys |
+| 20 | figure | substance | a figure is planned | Typst source, compiled |
+| 21 | fidelity | truth | a section is drafted | fixes sentences that say more than their evidence |
+| 22 | frame | manuscript | every section is checked, and again once the ledger is reconciled | title, abstract, keywords; rewritten from the reviewed text |
+| 23 | referee | referees | framed, nothing open | four seats review the whole manuscript |
+| 24 | close-round | referees | every seat reported | ends the round |
+| 25 | respond | referees | a finding is open | fixed, rebutted, or stated as a limitation; after a rejected answer, at full effort |
+| 26 | verify-disposition | referees | an answer is unverified | the referee who raised it judges the answer; a verdict that cannot tell is asked again |
+| 27 | adjudicate | referees | a finding is still disputed at the cap | the third family decides, and the decision lands in the text |
+| 28 | handle-finding | referees | adjudication could not settle a finding | the paper states it as a limitation of the work |
+| 29 | reconcile | close | the review is done | a family other than the author's reads the final text against every claim: confirmed, narrowed to the text's wording, or dropped as no longer stated |
+| 30 | reprofile | close | the review is done | the finished paper against the seven factors |
+| 31 | typeset | skeleton | the text changed | PDF, LaTeX, Word, editor document, evidence package, sign-off |
+| 32 | proof | close | the reviewed paper is typeset | a family other than the author's reads every printed page; each defect goes to what can fix it (the author, the figure, the layout, a part written from its records, the ledger or a reference record), and the paper is typeset and read again |
+| 33 | ready | close | every gate holds on one revision, the typeset reading included | ready for submission, or finished with open defects when the last reading left any at P0 or P1 |
 
 The skeleton (extract, plan, outline, draft, frame, typeset, ready) is what makes a paper exist. Everything else is an improver: it can make the paper better but can never stop it. An improver that fails twice is settled as skipped, its effect is written down (a claim without evidence is hedged; a figure is left out), and the paper moves on. A model provider at a usage limit is waited out for up to about six hours (a subscription's window), never counted as a failure; when the provider says when its quota resets, the call is tried again just after that; only a longer limit pauses the run, and running it again resumes it. A search index that is unavailable (OpenAlex pauses keyless search under heavy load) is waited out for up to three hours, retrying less often as the wait grows; after that the search is given up and the claims it was for are hedged.
 

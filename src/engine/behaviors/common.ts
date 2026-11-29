@@ -16,6 +16,11 @@ export const now = () => new Date().toISOString()
 export const live = (paper: Paper) => !paper.state.outcome || finishedPaper(paper.state.outcome)
 /** A paper that ran to its end: ready, or finished with defects a reader would see still open. */
 export const finishedPaper = (outcome: string | null | undefined) => outcome === 'ready_for_submission' || outcome === 'finished_with_open_defects'
+/**
+ * Whether the plan is settled for drafting: read by the other families, or needing no reading (switched off, or a paper
+ * whose drafting began before plans were read).
+ */
+export const planHeld = (paper: Paper) => !!paper.state.planReview || paper.config.off.includes('plan-review') || Object.keys(paper.state.passages).length > 0
 /** A defect a reader would see as an error: P0 or P1, or one an earlier engine recorded without a severity. */
 export const serious = (d: { severity?: string }) => d.severity !== 'P2' && d.severity !== 'P3'
 

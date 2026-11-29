@@ -29,6 +29,8 @@ describe('caution beside the text', () => {
       used_claims: ['C1'],
       notes: [{ quote: 'The fleet was measured over one week.', note: 'One week may miss seasonal load.' }],
     })) as Paper['ask']
+    // The plan has been read; drafting may begin.
+    p.state.planReview = { readings: 1, holds: true, findings: [] }
     await draft.ready(p)[0].run()
     expect(p.state.passages.S1.text).toBe('Cold starts dominate latency. The fleet was measured over one week.')
     expect(p.state.authorNotes!.map((n) => [n.kind, n.quote])).toEqual([['caution', 'The fleet was measured over one week.'], ['unverified', '']])

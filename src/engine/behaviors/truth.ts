@@ -10,7 +10,7 @@ import { softwarePaperPurpose } from '../software.js'
 import { isVerbatim, overlap } from '../text.js'
 import type { Candidate, Citation, Claim } from '../types.js'
 import { describeWork, onlyWorldModel, searchWorldModel, worldModelOf } from '../worldmodel.js'
-import { activeClaims, claim, keyFor, live, seatFamily, setClaim } from './common.js'
+import { activeClaims, claim, keyFor, live, planHeld, seatFamily, setClaim } from './common.js'
 
 const BATCH = 6
 const VERIFY_BATCH = 10
@@ -95,7 +95,8 @@ function selectNext(paper: Paper, claimId: string, count: number): Citation[] {
 export const findEvidence: Behavior = {
   id: 'find-evidence', stage: 'truth', improver: true, title: 'Find evidence',
   ready: (paper) => {
-    if (!live(paper) || !paper.state.outline) return []
+    // Evidence is sought for the claims of the plan as it holds after its reading.
+    if (!live(paper) || !paper.state.outline || !planHeld(paper)) return []
     const open = activeClaims(paper).filter((c) => needsSearch(paper, c))
     return batches(open, BATCH).map((group): Target => {
       const ids = group.map((c) => c.id)

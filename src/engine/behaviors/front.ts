@@ -3,6 +3,7 @@
 import { canarySearch, SourceUnavailable, workFromHit, type QueryResult } from '../evidence.js'
 import { BLUEPRINT, HOUSE, STYLE } from '../prompts.js'
 import { REVIEW_SECTION, withReviewSection } from '../literature.js'
+import type { Paper } from '../paper.js'
 import type { Behavior } from '../scheduler.js'
 import { softwareEvidenceIds, softwarePaperPurpose } from '../software.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
@@ -11,7 +12,7 @@ import type { Claim, ClaimKind, Direction, EvidenceNeed, Factor, IdeaReview } fr
 import { onlyWorldModel, searchWorldModelQueries, worldModelOf } from '../worldmodel.js'
 import { activeClaims, briefBlock, claim, live, nextClaimId, noteForAuthors, now, seatFamily, setClaim } from './common.js'
 
-const KINDS = ['contribution', 'background', 'method', 'novelty', 'common_knowledge'] as const
+export const KINDS = ['contribution', 'background', 'method', 'novelty', 'common_knowledge'] as const
 const OBJECT_TYPES = ['capability', 'coordinate_system', 'frame', 'territory', 'finding', 'other'] as const
 const FACTORS = ['input_not_output', 'shared_bottleneck', 'conventional_body_one_graft', 'surprising_and_certain', 'opens_more_than_closes', 'cheap_to_adopt', 'early'] as const
 
@@ -296,6 +297,89 @@ export function aimSettled(paper: Parameters<Behavior['ready']>[0]): boolean {
   return paper.isSettled('select-direction:seed') || paper.config.off.includes('select-direction')
 }
 
+/** The rules a plan's claims follow, as planning gives them; a revision of the plan lists every claim it already has. */
+export function claimRules(paper: Paper, revising = false): string {
+  const s = paper.state
+  const each = revising ? 'For each claim of the current plan' : 'For each seed claim'
+  return `- claims: the complete set of claims the argument needs. ${each} give its id and action keep, reword or drop (with the reason). Add the claims the argument needs that the seed lacks (id null, action add): background claims about prior work and the state of the field that the paper must establish with citations, and contribution claims that state exactly what this paper delivers. kind is contribution, background, method, novelty or common_knowledge. need is external (must be cited: other people's published work), internal (backed by the authors' own work: what this paper presents, and systems, tools or results the authors themselves built, as the seed's "we" and "our" show) or none (common knowledge or a definition). A novelty claim (what this paper does that other work has not) is never internal: what it says of other work needs a source. load_bearing is true when the thesis falls if the claim falls. depends_on lists the ids of claims this one rests on (no cycles).
+Lift the weakest factor where the evidence allows it, but never claim more than can be supported.${paper.softwareRole === 'instrument' ? '\nFor a study claim established by the completed instrument task, use need internal and link I1 in software_evidence. Keep the thesis about the study question.' : s.softwareSubject ? '\nFor a claim established by the software evaluation, name its supporting F or B evidence IDs in software_evidence and use need internal. Use only the evidence and result placeholders shown below. Leave unresolved results out of the argument. Novelty and comparisons to external work still need external evidence.' : ''}
+A claim states what the paper argues, presents or shows, never what it does not: never reword a claim into what the paper does not test, establish or cover, into an open hypothesis, or into a narrow definition of readiness or success. A seed's aims and instructions about the paper itself (that it be ready, have impact, need no intervention) are the person's goals, not claims to qualify. A claim the paper cannot support is dropped, with the reason; the reason reaches the authors as a note, never the text.
+A claim about the authors' data rests on the measurements: it names the ones it uses (A1, A2), has need internal, says only what they show, and writes any number from them as its placeholder ({{data.A1}}), with its interval ({{data.A1.ci}}) where it has one. A method claim names only analyses that ran; a planned analysis that did not run is never a claim. A claim about a simulation rests on its results: it names the simulation (S1), has need internal, says only what the results show under the simulation's assumptions, and writes any number from them as its placeholder ({{sim.S1.profit.p95}}). Aim for about ${Math.max(8, Math.min(40, Math.round(paper.config.words / 230)))} claims in total, scaled to a paper of about ${paper.config.words} words.`
+}
+
+/** What an outline gives: its sections, figures, style and glossary, as outlining asks for them. */
+export function outlineRules(paper: Paper): string {
+  const s = paper.state
+  return `- sections: in order. Each has an id (S1, S2, …), a title, its purpose in one or two sentences, the ids of the claims it establishes, and its word budget. Every load-bearing claim is placed in exactly one section; other claims where they help, or nowhere. Use the host field's conventional structure. ${paper.config.literatureReview === 'load-bearing' && s.literature?.status === 'done' ? 'This paper is a targeted literature review, not a systematic review in the formal sense; structure it as a review: Introduction; Methods (the review\'s protocol: question, source and queries, eligibility, screening, full-text reading, independent audit); Results (the findings, by theme); Discussion (where studies disagree, what is left open, what follows); Conclusion. Place the review\'s findings in Results.' : paper.config.literatureReview && s.literature?.status !== 'failed' ? 'A targeted literature review section is placed after the introduction for you; it is not a systematic review in the formal sense: do not include a separate related-work section; position the paper against prior work in the introduction and the discussion.' : 'Include a section on related work.'}${paper.config.simulation === 'load-bearing' && Object.keys(s.simulations ?? {}).length ? ' The paper is built around its simulation: include a section that specifies the model (method, inputs with their bases, model lines, events, checks), a results section, and a section on how the results depend on the assumptions; chart the main results.' : ''} End with a conclusion section: what the paper established, then what it opens. Plan no limitations section: the limits of the work go to the authors as comments beside the text. Do not include an abstract or a references section; those are written later.
+- figures: at most three in the whole paper, each in the section it belongs to, with an id (fig1, …), a caption that refers to no section by its number, and a spec precise enough to draw it. A figure is a diagram of a structure the paper describes (a pipeline, a set of roles, a lifecycle) or a chart of numbers the paper states. Never a figure that needs data the paper does not have.${s.simulations && Object.keys(s.simulations).length ? ' A simulation\'s results can be charted from its run: the distribution of an output, or a sequential run\'s bands over time.' : ''}
+- style: notes on register and conventions for this venue and field.
+- glossary: the terms the paper defines, as "term: definition", including the paper's noun.`
+}
+
+/** The claims a plan returns, applied: dropped, reworded, added, and settled where they need no outside evidence. */
+export function applyClaims(paper: Paper, claims: any[], behavior: string): void {
+  const s = paper.state
+  const softwareIds = new Set(softwareEvidenceIds(s.softwareEvaluation))
+  for (const c of claims) {
+    const existing = c.id ? claim(paper, c.id) : undefined
+    if (existing && c.action === 'drop') {
+      setClaim(paper, existing, 'dropped', behavior, c.reason)
+      // A seed claim the argument leaves out is the authors' to know about, beside the text.
+      if (existing.origin === 'seed') noteForAuthors(paper, { sectionId: null, quote: '', text: `Your seed's claim "${existing.text}" is not in the argument: ${c.reason}`, kind: 'caution', seat: 'author', family: seatFamily(paper, 'author'), behavior: behavior })
+      continue
+    }
+    const target = existing ?? (() => {
+      const added: Claim = { id: nextClaimId(paper), text: c.text, kind: c.kind, seedQuote: '', origin: 'system', need: c.need, loadBearing: false, dependsOn: [], status: 'open', history: [{ at: now(), behavior: behavior, from: '', to: c.text, reason: c.reason }] }
+      s.claims.push(added)
+      return added
+    })()
+    if (existing && c.action === 'reword' && c.text.trim() !== existing.text) setClaim(paper, existing, existing.status, behavior, c.reason, c.text)
+    target.kind = c.kind
+    // What a novelty claim says of other work is a claim about the literature, which needs a source.
+    target.need = c.kind === 'novelty' && c.need === 'internal' ? 'external' : c.need
+    target.loadBearing = !!c.load_bearing
+    target.dependsOn = (c.depends_on ?? []).filter((id: string) => id !== target.id)
+    if (s.softwareSubject && Array.isArray(c.software_evidence)) {
+      const ids = [...new Set<string>(c.software_evidence)].filter((id) => softwareIds.has(id))
+      if (ids.length) target.softwareEvidence = ids
+    }
+  }
+  // A finding of the literature review keeps the sources it was imported with.
+  for (const c of s.claims) if (c.origin === 'review') c.need = 'external'
+  // Claims that need no outside evidence are settled now.
+  for (const c of activeClaims(paper)) {
+    if (c.status !== 'open') continue
+    if (c.need === 'internal') setClaim(paper, c, 'internal', behavior, 'backed by the authors\' own work')
+    if (c.need === 'none') setClaim(paper, c, 'assumed', behavior, 'common knowledge or a stated premise')
+    if (c.need === 'external' && paper.config.off.includes('find-evidence')) setClaim(paper, c, 'unsupported', behavior, 'evidence search is switched off for this paper')
+  }
+}
+
+/** An outline as a model returned it, applied: its sections, the review section in its place, its figures, its style and glossary. */
+export function applyOutline(paper: Paper, reply: any): void {
+  const s = paper.state
+  const sections = (reply.sections ?? []).map((sec: any, i: number) => ({
+    id: `S${i + 1}`, title: String(sec.title).replace(/^\d+(\.\d+)*\.?\s+/, ''), purpose: sec.purpose,
+    claimIds: (sec.claim_ids ?? []).filter((id: string) => claim(paper, id)), words: Math.max(150, Number(sec.words) || 600),
+    figureIds: (sec.figures ?? []).map((f: any) => f.id),
+  }))
+  s.outline = { sections, style: reply.style, glossary: reply.glossary ?? [] }
+  // The systematic review gets its own section after the introduction; its findings fill it once Canary is done.
+  if (paper.config.literatureReview === true && s.literature?.status !== 'failed') {
+    s.outline.sections = withReviewSection(s.outline.sections, paper.config.words)
+    const review = s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)
+    if (review && s.literature?.status === 'done') review.claimIds = s.literature.claimIds ?? []
+  }
+  s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const }))).slice(0, 3)
+  const placed = new Set(sections.flatMap((sec: { claimIds: string[] }) => sec.claimIds))
+  const missing = activeClaims(paper).filter((c) => c.loadBearing && !placed.has(c.id))
+  if (missing.length) {
+    const last = sections.find((sec: { title: string }) => /discussion/i.test(sec.title)) ?? sections[Math.max(0, sections.length - 2)]
+    last.claimIds.push(...missing.map((c) => c.id))
+    paper.note('outline', `Placed load-bearing claims the outline left out (${missing.map((c) => c.id).join(', ')}) in "${last.title}".`)
+  }
+}
+
 export const plan: Behavior = {
   id: 'plan', stage: 'skeleton', improver: false, title: 'Plan the argument',
   ready: (paper) => {
@@ -310,7 +394,6 @@ export const plan: Behavior = {
     return [{
       key: 'plan:argument', label: 'the argument',
       run: async () => {
-        const softwareIds = new Set(softwareEvidenceIds(s.softwareEvaluation))
         const review = s.ideaReview ? `Idea review: ${s.ideaReview.verdict}; weakest factor ${s.ideaReview.weakest}. ${s.ideaReview.summary}\n${s.ideaReview.factors.map((f) => `  ${f.name}: ${f.score}/3. ${f.evidence} To raise it: ${f.improve}`).join('\n')}` : ''
         const reply = await paper.ask<any>({
           behavior: 'plan', target: 'argument', seat: 'author', family: seatFamily(paper, 'author'),
@@ -323,10 +406,7 @@ Plan the argument of the paper. The seed is the person's; keep its concern and i
 - working_title: a plain working title.
 - noun: the name the paper gives its central idea, method or artifact, if it has one (else an empty string).
 - opens: 3 to 6 concrete next papers strangers could write because this one exists.
-- claims: the complete set of claims the argument needs. For each seed claim give its id and action keep, reword or drop (with the reason). Add the claims the argument needs that the seed lacks (id null, action add): background claims about prior work and the state of the field that the paper must establish with citations, and contribution claims that state exactly what this paper delivers. kind is contribution, background, method, novelty or common_knowledge. need is external (must be cited: other people's published work), internal (backed by the authors' own work: what this paper presents, and systems, tools or results the authors themselves built, as the seed's "we" and "our" show) or none (common knowledge or a definition). A novelty claim (what this paper does that other work has not) is never internal: what it says of other work needs a source. load_bearing is true when the thesis falls if the claim falls. depends_on lists the ids of claims this one rests on (no cycles).
-Lift the weakest factor where the evidence allows it, but never claim more than can be supported.${paper.softwareRole === 'instrument' ? '\nFor a study claim established by the completed instrument task, use need internal and link I1 in software_evidence. Keep the thesis about the study question.' : s.softwareSubject ? '\nFor a claim established by the software evaluation, name its supporting F or B evidence IDs in software_evidence and use need internal. Use only the evidence and result placeholders shown below. Leave unresolved results out of the argument. Novelty and comparisons to external work still need external evidence.' : ''}
-A claim states what the paper argues, presents or shows, never what it does not: never reword a claim into what the paper does not test, establish or cover, into an open hypothesis, or into a narrow definition of readiness or success. A seed's aims and instructions about the paper itself (that it be ready, have impact, need no intervention) are the person's goals, not claims to qualify. A claim the paper cannot support is dropped, with the reason; the reason reaches the authors as a note, never the text.
-A claim about the authors' data rests on the measurements: it names the ones it uses (A1, A2), has need internal, says only what they show, and writes any number from them as its placeholder ({{data.A1}}), with its interval ({{data.A1.ci}}) where it has one. A method claim names only analyses that ran; a planned analysis that did not run is never a claim. A claim about a simulation rests on its results: it names the simulation (S1), has need internal, says only what the results show under the simulation's assumptions, and writes any number from them as its placeholder ({{sim.S1.profit.p95}}). Aim for about ${Math.max(8, Math.min(40, Math.round(paper.config.words / 230)))} claims in total, scaled to a paper of about ${paper.config.words} words.
+${claimRules(paper)}
 
 ${briefBlock(paper)}
 ${review}
@@ -341,39 +421,7 @@ ${s.claims.filter((c) => c.origin !== 'review' || paper.config.literatureReview 
           }),
         })
         s.plan = { thesis: reply.thesis, workingTitle: reply.working_title, noun: reply.noun || '', opens: reply.opens ?? [], objectType: s.brief!.objectType }
-        for (const c of reply.claims ?? []) {
-          const existing = c.id ? claim(paper, c.id) : undefined
-          if (existing && c.action === 'drop') {
-            setClaim(paper, existing, 'dropped', 'plan', c.reason)
-            // A seed claim the argument leaves out is the authors' to know about, beside the text.
-            if (existing.origin === 'seed') noteForAuthors(paper, { sectionId: null, quote: '', text: `Your seed's claim "${existing.text}" is not in the argument: ${c.reason}`, kind: 'caution', seat: 'author', family: seatFamily(paper, 'author'), behavior: 'plan' })
-            continue
-          }
-          const target = existing ?? (() => {
-            const added: Claim = { id: nextClaimId(paper), text: c.text, kind: c.kind, seedQuote: '', origin: 'system', need: c.need, loadBearing: false, dependsOn: [], status: 'open', history: [{ at: now(), behavior: 'plan', from: '', to: c.text, reason: c.reason }] }
-            s.claims.push(added)
-            return added
-          })()
-          if (existing && c.action === 'reword' && c.text.trim() !== existing.text) setClaim(paper, existing, existing.status, 'plan', c.reason, c.text)
-          target.kind = c.kind
-          // What a novelty claim says of other work is a claim about the literature, which needs a source.
-          target.need = c.kind === 'novelty' && c.need === 'internal' ? 'external' : c.need
-          target.loadBearing = !!c.load_bearing
-          target.dependsOn = (c.depends_on ?? []).filter((id: string) => id !== target.id)
-          if (s.softwareSubject && Array.isArray(c.software_evidence)) {
-            const ids = [...new Set<string>(c.software_evidence)].filter((id) => softwareIds.has(id))
-            if (ids.length) target.softwareEvidence = ids
-          }
-        }
-        // A finding of the literature review keeps the sources it was imported with.
-        for (const c of s.claims) if (c.origin === 'review') c.need = 'external'
-        // Claims that need no outside evidence are settled now.
-        for (const c of activeClaims(paper)) {
-          if (c.status !== 'open') continue
-          if (c.need === 'internal') setClaim(paper, c, 'internal', 'plan', 'backed by the authors\' own work')
-          if (c.need === 'none') setClaim(paper, c, 'assumed', 'plan', 'common knowledge or a stated premise')
-          if (c.need === 'external' && paper.config.off.includes('find-evidence')) setClaim(paper, c, 'unsupported', 'plan', 'evidence search is switched off for this paper')
-        }
+        applyClaims(paper, reply.claims ?? [], 'plan')
         paper.save()
       },
     }]
@@ -395,10 +443,7 @@ export const outline: Behavior = {
 ${STYLE}
 
 Outline the paper for ${paper.config.venue} in the host field (${s.brief!.field}), about ${paper.config.words} words in total.
-- sections: in order. Each has an id (S1, S2, …), a title, its purpose in one or two sentences, the ids of the claims it establishes, and its word budget. Every load-bearing claim is placed in exactly one section; other claims where they help, or nowhere. Use the host field's conventional structure. ${paper.config.literatureReview === 'load-bearing' && s.literature?.status === 'done' ? 'This paper is a targeted literature review, not a systematic review in the formal sense; structure it as a review: Introduction; Methods (the review\'s protocol: question, source and queries, eligibility, screening, full-text reading, independent audit); Results (the findings, by theme); Discussion (where studies disagree, what is left open, what follows); Conclusion. Place the review\'s findings in Results.' : paper.config.literatureReview && s.literature?.status !== 'failed' ? 'A targeted literature review section is placed after the introduction for you; it is not a systematic review in the formal sense: do not include a separate related-work section; position the paper against prior work in the introduction and the discussion.' : 'Include a section on related work.'}${paper.config.simulation === 'load-bearing' && Object.keys(s.simulations ?? {}).length ? ' The paper is built around its simulation: include a section that specifies the model (method, inputs with their bases, model lines, events, checks), a results section, and a section on how the results depend on the assumptions; chart the main results.' : ''} End with a conclusion section: what the paper established, then what it opens. Plan no limitations section: the limits of the work go to the authors as comments beside the text. Do not include an abstract or a references section; those are written later.
-- figures: at most three in the whole paper, each in the section it belongs to, with an id (fig1, …), a caption that refers to no section by its number, and a spec precise enough to draw it. A figure is a diagram of a structure the paper describes (a pipeline, a set of roles, a lifecycle) or a chart of numbers the paper states. Never a figure that needs data the paper does not have.${s.simulations && Object.keys(s.simulations).length ? ' A simulation\'s results can be charted from its run: the distribution of an output, or a sequential run\'s bands over time.' : ''}
-- style: notes on register and conventions for this venue and field.
-- glossary: the terms the paper defines, as "term: definition", including the paper's noun.
+${outlineRules(paper)}
 
 ${briefBlock(paper)}
 What this opens: ${s.plan!.opens.join('; ')}
@@ -410,26 +455,7 @@ ${activeClaims(paper).filter((c) => c.origin !== 'review' || paper.config.litera
             style: str(), glossary: arr(str()),
           }),
         })
-        const sections = (reply.sections ?? []).map((sec: any, i: number) => ({
-          id: `S${i + 1}`, title: String(sec.title).replace(/^\d+(\.\d+)*\.?\s+/, ''), purpose: sec.purpose,
-          claimIds: (sec.claim_ids ?? []).filter((id: string) => claim(paper, id)), words: Math.max(150, Number(sec.words) || 600),
-          figureIds: (sec.figures ?? []).map((f: any) => f.id),
-        }))
-        s.outline = { sections, style: reply.style, glossary: reply.glossary ?? [] }
-        // The systematic review gets its own section after the introduction; its findings fill it once Canary is done.
-        if (paper.config.literatureReview === true && s.literature?.status !== 'failed') {
-          s.outline.sections = withReviewSection(s.outline.sections, paper.config.words)
-          const review = s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)
-          if (review && s.literature?.status === 'done') review.claimIds = s.literature.claimIds ?? []
-        }
-        s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const }))).slice(0, 3)
-        const placed = new Set(sections.flatMap((sec: { claimIds: string[] }) => sec.claimIds))
-        const missing = activeClaims(paper).filter((c) => c.loadBearing && !placed.has(c.id))
-        if (missing.length) {
-          const last = sections.find((sec: { title: string }) => /discussion/i.test(sec.title)) ?? sections[Math.max(0, sections.length - 2)]
-          last.claimIds.push(...missing.map((c) => c.id))
-          paper.note('outline', `Placed load-bearing claims the outline left out (${missing.map((c) => c.id).join(', ')}) in "${last.title}".`)
-        }
+        applyOutline(paper, reply)
         paper.save()
       },
     }]

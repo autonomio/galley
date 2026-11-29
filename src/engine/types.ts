@@ -374,6 +374,20 @@ export interface DataAnalysis {
 }
 
 /** A printing defect found in the typeset paper: by the reader (a model reading the pages) or by the mechanical check. */
+/** A problem a reading of the plan found before drafting, and how the author answered it. */
+export interface PlanFinding {
+  id: string
+  reading: number
+  family: Family
+  severity: 'P0' | 'P1'
+  about: 'argument' | 'definition' | 'analysis' | 'simulation' | 'evidence'
+  /** The ids it concerns: claims, sections, analyses or simulations. */
+  where: string
+  problem: string
+  fix: string
+  answer?: { action: 'fixed' | 'rebutted'; how: string }
+}
+
 /** How much a defect matters to a reader: P0 and P1 are errors a reader would see, P2 and P3 are for a copy editor. */
 export type Severity = 'P0' | 'P1' | 'P2' | 'P3'
 
@@ -485,6 +499,8 @@ export interface PaperState {
    * author family after a reading found it printed wrongly: kept for the records it was written from.
    */
   blocks?: Record<string, { text: string; source: string; family: Family }>
+  /** The plan as families other than the author's read it before drafting: how many readings, whether it held, and what each found. */
+  planReview?: { readings: number; holds: boolean; findings: PlanFinding[] }
   /** How a table (by its header row) or a figure (by its id) is set, once a reading found it did not fit the page. */
   layout?: { tables?: Record<string, number>; figures?: Record<string, number> }
   /** Works the text names, cited where they are named (placed), or listed without a place when the quote was not found. */

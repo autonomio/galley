@@ -214,6 +214,7 @@ describe('the typeset review', () => {
     const paper = Paper.create(join(dir, 'p'), 'seed')
     paper.state.outline = { sections: [{ id: 'S1', title: 'Results', purpose: '', claimIds: [], words: 300, figureIds: ['F1'] }], style: '', glossary: [] }
     paper.state.figures = [{ id: 'F1', caption: 'c', spec: '', sectionId: 'S1', status: 'planned', revise: 'A label overlaps the axis.' }]
+    paper.state.planReview = { readings: 1, holds: true, findings: [] }
     paper.settle('figure:F1', 'done')
     expect(figure.ready(Paper.open(paper.dir)).map((t) => t.key)).toEqual(['figure:F1:redraw1'])
   })
