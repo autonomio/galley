@@ -75,4 +75,30 @@ describe('reading the plan before drafting', () => {
     expect(draft.ready(paper)).toHaveLength(1)
     expect(reviewPlan.ready(paper)).toEqual([])
   })
+
+  it('records a plan no other family could read as unread, not as holding', async () => {
+    const paper = planned()
+    const seats = paper.config.seats
+    seats.checker = seats.author
+    seats.challenger = seats.author
+    paper.ask = (async () => { throw new Error('no reading is asked for') }) as Paper['ask']
+    await reviewPlan.ready(paper)[0].run()
+
+    expect(paper.state.planReview).toMatchObject({ readings: 0, holds: false })
+  })
+
+  it('tells the authors of an analysis finding the argument was narrowed around, not of one the author rebutted', async () => {
+    const paper = planned()
+    const s = paper.state
+    paper.ask = (async (o: { target: string }) => {
+      if (o.target === 'revision-1') return { ...revision, answers: [{ id: 'R1.1', action: 'fixed', how: 'C1 now rests only on the sheets the analysis covered.' }, { id: 'R1.2', action: 'rebutted', how: 'The analysis reads the window the claim names.' }] }
+      if (o.target === `reading-1:${paper.config.seats.checker}`) return { findings: [{ severity: 'P1', about: 'analysis', where: 'P1', problem: 'The analysis covers one sheet of three.', fix: 'Narrow C1.' }] }
+      if (o.target === `reading-1:${paper.config.seats.challenger}`) return { findings: [{ severity: 'P1', about: 'analysis', where: 'P2', problem: 'The analysis reads the wrong window.', fix: 'Read the switchover window.' }] }
+      return { findings: [] }
+    }) as Paper['ask']
+    await reviewPlan.ready(paper)[0].run()
+
+    expect(s.planReview).toMatchObject({ readings: 2, holds: true })
+    expect((s.authorNotes ?? []).filter((n) => n.behavior === 'plan-review').map((n) => n.text)).toEqual([expect.stringContaining('C1 now rests only on the sheets the analysis covered.')])
+  })
 })

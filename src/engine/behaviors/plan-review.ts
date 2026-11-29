@@ -145,10 +145,12 @@ export const reviewPlan: Behavior = {
           await revisePlan(paper, found, readings)
         }
         const s = paper.state
-        s.planReview = { readings, holds: !open.length, findings }
-        // What still stands goes to the authors, as does any analysis the argument was narrowed around.
+        // A plan no other family read does not hold: it was never read.
+        s.planReview = { readings, holds: readings > 0 && !open.length, findings }
+        // What still stands goes to the authors, as does any analysis the argument was narrowed around; one the author
+        // rebutted was not narrowed around, and its rebuttal stays in the record of the reading.
         for (const f of open) noteForAuthors(paper, { sectionId: null, quote: '', text: `The reading of the plan before drafting left this open (${f.severity}, ${f.about}${f.where ? `, ${f.where}` : ''}): ${f.problem} What would settle it: ${f.fix}`, kind: 'caution', seat: 'checker', family: f.family, behavior: 'plan-review' })
-        for (const f of findings.filter((x) => x.about === 'analysis' && x.answer && !open.includes(x))) noteForAuthors(paper, { sectionId: null, quote: '', text: `A reading of the plan found this in the analysis of the data (${f.where || 'the analysis'}): ${f.problem} The argument was revised around it, as the analysis could not run again: ${f.answer!.how}`, kind: 'caution', seat: 'author', family: author, behavior: 'plan-review' })
+        for (const f of findings.filter((x) => x.about === 'analysis' && x.answer?.action === 'fixed' && !open.includes(x))) noteForAuthors(paper, { sectionId: null, quote: '', text: `A reading of the plan found this in the analysis of the data (${f.where || 'the analysis'}): ${f.problem} The argument was revised around it, as the analysis could not run again: ${f.answer!.how}`, kind: 'caution', seat: 'author', family: author, behavior: 'plan-review' })
         if (!readers.length) paper.note('plan-review', 'No family other than the author\'s was available to read the plan, so drafting starts from the plan as it was made.', true)
         paper.save()
       },
