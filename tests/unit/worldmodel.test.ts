@@ -53,6 +53,7 @@ describe('a world model as the sources', () => {
     const paper = Paper.create(join(dir, 'p'), 'seed', { worldModel: keepWorldModel(join(dir, 'p'), MODEL, true), literatureReview: true })
     expect([paper.config.literatureReview, paper.config.webSources]).toEqual([false, false])
     paper.state.outline = { sections: [], style: '', glossary: [] }
+    paper.state.planReview = { readings: 1, holds: true, findings: [] }
     paper.state.claims = [external('C1', 'Approximate attention needs nearly quadratic time unless its entries are bounded.')]
     const prompts: string[] = []
     paper.ask = (async (options: { prompt: string }) => {

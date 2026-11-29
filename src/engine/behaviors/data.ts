@@ -36,7 +36,7 @@ const PLAN_FIELDS = {
 }
 const PLAN_SCHEMA = obj(PLAN_FIELDS)
 
-const planText = (plan: PlannedAnalysis[]) => plan.map((a) => `${a.id} (for ${a.claims.join(', ') || 'the paper'}, on ${a.datasets.join(', ')}): ${a.question}\n  method: ${a.method}\n  uncertainty: ${a.uncertainty}\n  assumptions: ${a.assumptions.join('; ') || 'none named'}\n  checks: ${a.checks.join('; ') || 'none named'}`).join('\n')
+export const planText = (plan: PlannedAnalysis[]) => plan.map((a) => `${a.id} (for ${a.claims.join(', ') || 'the paper'}, on ${a.datasets.join(', ')}): ${a.question}\n  method: ${a.method}\n  uncertainty: ${a.uncertainty}\n  assumptions: ${a.assumptions.join('; ') || 'none named'}\n  checks: ${a.checks.join('; ') || 'none named'}`).join('\n')
 
 function toPlan(reply: any, datasetIds: string[]): PlannedAnalysis[] {
   return (reply.analyses ?? []).slice(0, 12).map((a: any, i: number) => ({

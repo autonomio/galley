@@ -85,14 +85,14 @@ const familyOf = (model: string): Family | null => model.startsWith('claude') ? 
 // Which seat does a behavior's work, for the activity line.
 const WORKS: Record<string, string> = {
   extract: 'author', plan: 'author', outline: 'author', draft: 'author', figure: 'author', frame: 'author', respond: 'author', analyze: 'author', simulate: 'author', formulate: 'author',
-  position: 'checker', 'select-direction': 'checker', 'find-evidence': 'checker', fidelity: 'checker', reconcile: 'checker',
+  position: 'checker', 'select-direction': 'checker', 'plan-review': 'checker', 'find-evidence': 'checker', fidelity: 'checker', reconcile: 'checker',
   'review-idea': 'challenger', reformulate: 'challenger', reprofile: 'challenger', reassess: 'challenger', 'test-thesis': 'challenger',
   verify: 'verifier', calibrate: 'verifier', adjudicate: 'adjudicator', 'verify-disposition': 'referee',
 }
 const STAGE_OF: Record<string, string> = {
   extract: 'aim', position: 'aim', 'review-idea': 'aim', reformulate: 'aim', 'select-direction': 'aim',
   'literature-review': 'substance', analyze: 'substance', simulate: 'substance',
-  plan: 'plan', outline: 'plan',
+  plan: 'plan', outline: 'plan', 'plan-review': 'plan',
   'find-evidence': 'evidence', verify: 'evidence', reassess: 'evidence', calibrate: 'evidence',
   draft: 'draft', figure: 'draft', fidelity: 'draft', frame: 'draft',
   referee: 'review', respond: 'review', 'verify-disposition': 'review', adjudicate: 'review', 'close-round': 'review',
@@ -136,6 +136,7 @@ function doing(s: PaperState, behavior: string, target: string): string {
     case 'simulate': return 'designing and running the simulation'
     case 'plan': return 'planning the argument'
     case 'outline': return 'outlining the sections'
+    case 'plan-review': return 'reading the plan before drafting'
     case 'find-evidence': return `searching for sources for ${ids.length > 2 ? plural(ids.length, 'claim') : ids.join(', ')}`
     case 'verify': return `checking ${plural(ids.length, 'citation')} against their passages`
     case 'reassess': return 'reassessing the thesis'
@@ -214,6 +215,7 @@ function activity(s: PaperState, events: JournalEvent[], mode: 'paper' | 'thesis
       case 'literature-review': say(e, 'galley', 'received the literature review from Canary.'); break
       case 'plan': say(e, seat, 'planned the argument and set a working title.'); break
       case 'outline': say(e, seat, `outlined ${plural(s.outline?.sections.length ?? 0, 'section')}.`); break
+      case 'plan-review': say(e, seat, s.planReview?.holds ? `read the plan before drafting${s.planReview.readings > 1 ? `, with the author's ${plural(s.planReview.readings - 1, 'revision')}` : ''}: it holds.` : 'read the plan before drafting; what still stands is in your notes.'); break
       case 'find-evidence': say(e, seat, `searched for sources for ${ids.length > 3 ? plural(ids.length, 'claim') : ids.join(', ')}.`, where); break
       case 'verify': say(e, seat, `checked ${plural(ids.length, 'citation')} against their passages.`, where); break
       case 'calibrate': say(e, seat, s.calibration ? `caught ${s.calibration.caught} of ${s.calibration.planted} planted defects.` : 'tested itself with planted defects.'); break

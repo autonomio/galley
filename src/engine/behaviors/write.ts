@@ -8,7 +8,7 @@ import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, obj, str } from '../schema.js'
 import { applyExact, dropUnknownCitations, words } from '../text.js'
 import type { Passage, Section } from '../types.js'
-import { activeClaims, briefBlock, citableKeys, claimsBlock, keyFor, live, manuscriptBlock, noteForAuthors, now, seatFamily, sectionName, sectionText } from './common.js'
+import { activeClaims, briefBlock, citableKeys, claimsBlock, keyFor, live, manuscriptBlock, noteForAuthors, now, planHeld, seatFamily, sectionName, sectionText } from './common.js'
 import { verifyCitationsSettled } from './truth.js'
 import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES } from '../literature.js'
 import { simulationSeries } from '../simulations.js'
@@ -38,7 +38,7 @@ export const draft: Behavior = {
   id: 'draft', stage: 'skeleton', improver: false, title: 'Draft passage',
   ready: (paper) => {
     const s = paper.state
-    if (!live(paper) || !s.outline) return []
+    if (!live(paper) || !s.outline || !planHeld(paper)) return []
     const evidenceOff = paper.config.off.includes('find-evidence')
     return s.outline.sections
       // The review section waits for Canary's findings; every other section, for its evidence.
@@ -158,7 +158,7 @@ export const figure: Behavior = {
   id: 'figure', stage: 'substance', improver: true, title: 'Make figure',
   ready: (paper) => {
     const s = paper.state
-    if (!live(paper) || !s.outline) return []
+    if (!live(paper) || !s.outline || !planHeld(paper)) return []
     // A chart is drawn by Astetik in the story step; this draws the rest.
     return s.figures.filter((f) => f.status === 'planned' && f.kind !== 'chart').map((fig): Target => ({
       // A figure a reader sent back is drawn again as a step of its own: the first drawing's step is long settled.
