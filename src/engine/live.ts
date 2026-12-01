@@ -251,7 +251,7 @@ function workingNotes(s: PaperState, config: { rounds?: number, literatureReview
   if (profile) note('idea', s.profileAfter ? 'Profile' : 'Idea', `${profile.verdict.replace(/_/g, ' ')} · ${profile.factors.reduce((a, f) => a + f.score, 0)} of 21`, 'challenger')
   // The direction chosen: one of those proposed, or the seed's own.
   const chosen = s.selectedDirection && s.directions.find((d) => d.id === s.selectedDirection!.id)
-  if (s.directions.length) note('direction', 'Direction', !s.selectedDirection ? 'Three directions proposed; one to choose' : chosen ? `${chosen.id} · ${chosen.title}` : `${s.selectedDirection.id} · the seed's own`, 'checker')
+  if (s.directions.length) note('direction', 'Direction', !s.selectedDirection ? 'Three directions proposed; one to choose' : chosen ? `${chosen.id} · ${s.selectedDirection.restated?.title ?? chosen.title}` : `${s.selectedDirection.id} · the seed's own`, 'checker')
   if (config.literatureReview && s.literature) note('literature', 'Review', s.literature.status === 'done' ? `${s.literature.counts?.reviewed ?? '?'} publications read · ${s.literature.counts?.findings ?? '?'} findings audited` : s.literature.status === 'failed' ? 'ended without an answer' : 'Canary is reading the literature', 'galley')
   // The analysis of the authors' data, step by step: planned and reviewed, extracts taken, the shared preparation, the analyses computed.
   const a = s.analysis

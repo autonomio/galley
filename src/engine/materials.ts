@@ -9,7 +9,7 @@ import { CATEGORY_LEVELS, formatNumber, type AnalysisTable } from './analysis.js
 import type { Paper } from './paper.js'
 import { query, resolveConnection, schema, type DatabaseSpec } from './databases.js'
 import { authorsNamed, citationKey } from './text.js'
-import type { Estimate, PlannedAnalysis, Work } from './types.js'
+import type { DataAnalysis, Estimate, PlannedAnalysis, Work } from './types.js'
 import { readWorkbook, sheetTable, toCsv } from './workbook.js'
 
 export type MaterialKind = 'dataset' | 'document' | 'link'
@@ -477,6 +477,12 @@ export function availabilityStatement(paper: Paper): string {
 }
 
 /** What galley measured in the authors' datasets, for every seat that writes or judges the paper. */
+/** The shared preparation as it ran: each step with the rows it kept, and the definitions every analysis shares. */
+export function preparedText(prepare: DataAnalysis['prepare']): string {
+  const report = prepare?.ok ? prepare.report : undefined
+  return report ? `${report.steps.map((st) => `- ${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`).join('\n')}\nShared definitions: ${report.definitions.join(' ')}` : ''
+}
+
 export function measurementsBlock(paper: Paper): string {
   const ms = Object.values(paper.state.measurements ?? {})
   const a = paper.state.analysis
@@ -489,12 +495,13 @@ export function measurementsBlock(paper: Paper): string {
     : `${formatNumber(d.levels)} values${d.min !== undefined && d.max !== undefined ? ` from ${bound(d.min)} to ${bound(d.max)}` : ''}`})`
   const tables = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].tables ?? []).map((t) => `- ${p.id}, ${t.file}: ${t.about || t.name} (${formatNumber(t.rows)} rows${t.dims.length ? `, by ${t.dims.map(dimText).join('; ')}` : ''}; columns: ${t.columns.join(', ')})`) : []) : []
   const missing = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`) : []) : []
+  const wrong = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok && a.runs[p.id].defects?.length ? [`${p.id}: ${a.runs[p.id].defects!.join(' ')}`] : []) : []
   if (!ms.length && !tables.length && !missing.length) return ''
   const how = a?.mode === 'code'
-    ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${a.prepare?.ok && a.prepare.report ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${a.prepare.report.steps.map((st) => `- ${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`).join('\n')}\nShared definitions: ${a.prepare.report.definitions.join(' ')}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty}${reports(p)})`).join('; ')}`
+    ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${preparedText(a.prepare) ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${preparedText(a.prepare)}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty}${reports(p)})`).join('; ')}`
     : ''
   return `MEASUREMENTS computed on the authors' machine from their datasets. A number from the data appears in the text only as its placeholder, {{data.<id>}} (for example {{data.A1}}), with its interval as {{data.<id>.ci}} where it has one and its n as {{data.<id>.n}}; they are filled in when the paper is typeset, so never write them as figures. The paper states each number with its n, and with its interval when it has one.${how}
-${ms.map((m) => `${m.id}: ${m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`).join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${tables.length ? `\nFULL OUTPUT of the analyses, kept whole in the evidence package. The paper may say what a table holds and where it is, but it cites only the measurements above, never a row of a table:\n${tables.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}${missing.length ? `\nESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: ${missing.join('; ')}.` : ''}
+${ms.map((m) => `${m.id}: ${m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`).join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${tables.length ? `\nFULL OUTPUT of the analyses, kept whole in the evidence package. The paper may say what a table holds and where it is, but it cites only the measurements above, never a row of a table:\n${tables.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}${missing.length ? `\nESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: ${missing.join('; ')}.` : ''}${wrong.length ? `\nRESULTS A STATISTICIAN FOUND WRONG, which the code, written again, did not put right; the paper rests nothing on what they touch: ${wrong.join('; ')}` : ''}
 The methods describe only the analyses above, with the methods, intervals and checks recorded here; never describe an analysis, an interval, a model fit or a check that is not listed.`
 }
 

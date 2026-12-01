@@ -10,7 +10,7 @@ import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
 import { squash } from '../text.js'
 import type { Claim, ClaimKind, Direction, EvidenceNeed, Factor, IdeaReview } from '../types.js'
 import { onlyWorldModel, searchWorldModelQueries, worldModelOf } from '../worldmodel.js'
-import { activeClaims, briefBlock, claim, live, nextClaimId, noteForAuthors, now, seatFamily, setClaim } from './common.js'
+import { activeClaims, briefBlock, claim, directionField, directionRule, live, nextClaimId, noteForAuthors, now, restateDirection, seatFamily, setClaim } from './common.js'
 
 export const KINDS = ['contribution', 'background', 'method', 'novelty', 'common_knowledge'] as const
 const OBJECT_TYPES = ['capability', 'coordinate_system', 'frame', 'territory', 'finding', 'other'] as const
@@ -407,6 +407,7 @@ Plan the argument of the paper. The seed is the person's; keep its concern and i
 - noun: the name the paper gives its central idea, method or artifact, if it has one (else an empty string).
 - opens: 3 to 6 concrete next papers strangers could write because this one exists.
 ${claimRules(paper)}
+${directionRule(paper)}
 
 ${briefBlock(paper)}
 ${review}
@@ -418,9 +419,11 @@ ${s.claims.filter((c) => c.origin !== 'review' || paper.config.literatureReview 
           schema: obj({
             thesis: str(), working_title: str(), noun: str(), opens: arr(str()),
             claims: arr(obj({ id: nstr(), action: enm(['keep', 'reword', 'drop', 'add']), text: str(), kind: enm(KINDS), need: enm(['external', 'internal', 'none']), load_bearing: bool(), depends_on: arr(str()), reason: str(), ...(s.softwareSubject ? { software_evidence: arr(str()) } : {}) })),
+            ...directionField(paper),
           }),
         })
         s.plan = { thesis: reply.thesis, workingTitle: reply.working_title, noun: reply.noun || '', opens: reply.opens ?? [], objectType: s.brief!.objectType }
+        restateDirection(paper, reply.direction, 'plan')
         applyClaims(paper, reply.claims ?? [], 'plan')
         paper.save()
       },

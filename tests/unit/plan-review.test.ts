@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { briefBlock } from '../../src/engine/behaviors/common.js'
 import { reviewPlan } from '../../src/engine/behaviors/plan-review.js'
 import { draft } from '../../src/engine/behaviors/write.js'
 import { Paper } from '../../src/engine/paper.js'
@@ -60,6 +61,30 @@ describe('reading the plan before drafting', () => {
     expect(s.claims[0].text).toBe('Soil volume sets lifespan once drought is accounted for.')
     expect(s.outline!.glossary).toEqual(['drought: a season below half the usual rain'])
     expect(draft.ready(paper).map((t) => t.key)).toEqual(['draft:S1'])
+  })
+
+  it('restates the chosen direction where the revised plan argues less than it promised, and every seat reads that', async () => {
+    const paper = planned()
+    const s = paper.state
+    s.directions = [{ id: 'D1', title: 'Soil sets lifespan everywhere', question: 'Does soil volume alone set how long street trees live in every city?', shift: 'From one city to all cities.', opens: '', residue: '' }]
+    s.selectedDirection = { id: 'D1', reason: 'It serves the concern best.' }
+    const restated = { title: 'Soil and drought set lifespan', question: 'How do soil volume and drought together set how long street trees live?', shift: 'From soil alone to soil and drought.' }
+    const asked: { target: string; prompt: string }[] = []
+    paper.ask = (async (o: { target: string; prompt: string }) => {
+      asked.push(o)
+      if (o.target === 'revision-1') return { ...revision, answers: [{ id: 'R1.1', action: 'fixed', how: 'The direction now names drought.' }], direction: restated }
+      if (o.target.startsWith('reading-1:') && asked.filter((x) => x.target.startsWith('reading-1:')).length === 1) {
+        return { findings: [{ severity: 'P1', about: 'argument', where: 'Selected direction', problem: 'The direction promises soil alone in every city.', fix: 'Narrow the direction to the thesis.' }] }
+      }
+      return { findings: [] }
+    }) as Paper['ask']
+    await reviewPlan.ready(paper)[0].run()
+
+    expect(asked.find((x) => x.target === 'revision-1')!.prompt).toContain('- direction: the selected direction as this plan takes it')
+    expect(s.selectedDirection.restated).toEqual({ ...restated, by: 'plan-review' })
+    expect(s.directions[0].question).toBe('Does soil volume alone set how long street trees live in every city?')
+    expect(asked.find((x) => x.target.startsWith('reading-2:'))!.prompt).toContain(`Selected direction: ${restated.title}: ${restated.question} (shift: ${restated.shift})`)
+    expect(briefBlock(paper)).not.toContain('every city')
   })
 
   it('stops after its last reading, leaves what still stands to the authors, and drafting goes ahead', async () => {

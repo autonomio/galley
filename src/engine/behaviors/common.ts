@@ -8,7 +8,8 @@ import { simulationsBlock } from '../simulations.js'
 import { literatureBlock } from '../literature.js'
 import { softwareBlock, softwarePaperPurpose } from '../software.js'
 import { authorYear, citationKey } from '../text.js'
-import type { AuthorNote, Citation, Claim, ClaimStatus, Family, Seat, Work } from '../types.js'
+import { nobj, str, type Schema } from '../schema.js'
+import type { AuthorNote, Citation, Claim, ClaimStatus, Direction, Family, PaperState, Seat, Work } from '../types.js'
 import { worldModelBlock } from '../worldmodel.js'
 
 export const now = () => new Date().toISOString()
@@ -89,16 +90,43 @@ export function claimsBlock(paper: Paper, ids?: string[]): string {
   return list.map((c) => describeClaim(paper, c)).join('\n')
 }
 
+/** The direction the paper takes, as it now stands: as chosen, or as a plan restated it. */
+export function chosenDirection(state: PaperState): Direction | undefined {
+  const { selectedDirection, directions } = state
+  const chosen = selectedDirection && directions.find((d) => d.id === selectedDirection.id)
+  return chosen && selectedDirection.restated ? { ...chosen, title: selectedDirection.restated.title, question: selectedDirection.restated.question, shift: selectedDirection.restated.shift } : chosen
+}
+
+/**
+ * A plan restates the chosen direction where the work showed it can support less or other than the direction
+ * promised, so that no seat reads a direction the thesis has left behind: what a plan asks for, and its field.
+ */
+export function directionRule(paper: Paper): string {
+  return chosenDirection(paper.state) ? '- direction: the selected direction as this plan takes it, or null when it holds as it stands. Where the plan argues less or other than the direction promises (for example where the data, the analyses or the literature cannot support part of it), restate its title, question and shift so that it promises no more than the thesis. It stays the same direction: restate it, never trade it for another.' : ''
+}
+export const directionField = (paper: Paper): Record<string, Schema> => chosenDirection(paper.state) ? { direction: nobj({ title: str(), question: str(), shift: str() }) } : {}
+
+/** A direction a plan restated, kept beside the one chosen, which stays as it was proposed. */
+export function restateDirection(paper: Paper, direction: any, behavior: string): void {
+  const s = paper.state
+  const now = chosenDirection(s)
+  if (!now || !s.selectedDirection || !direction?.question) return
+  const next = { title: String(direction.title || now.title), question: String(direction.question), shift: String(direction.shift || now.shift) }
+  if (next.title === now.title && next.question === now.question && next.shift === now.shift) return
+  s.selectedDirection.restated = { ...next, by: behavior }
+  paper.journal({ event: 'direction-restated', behavior, id: s.selectedDirection.id, title: next.title, question: next.question, shift: next.shift })
+}
+
 /** What every seat reads about the paper; fullSchema gives a connected database's whole schema, for the steps that plan its analysis. */
 export function briefBlock(paper: Paper, options: { fullSchema?: boolean } = {}): string {
-  const { brief, plan, selectedDirection, directions } = paper.state
+  const { brief, plan } = paper.state
   const lines = [
     brief ? `Concern: ${brief.concern}\nContribution (as the seed states it): ${brief.contribution}\nObject type: ${brief.objectType}\nHost field: ${brief.field}\nAudience: ${brief.audience}` : '',
     plan ? `Thesis: ${plan.thesis}\nWorking title: ${plan.workingTitle}\nThe paper's noun: ${plan.noun}` : '',
     // The text speaks of its authors as the byline has them: one author is never "the authors".
     paper.config.authors?.length ? `The paper has ${paper.config.authors.length === 1 ? 'one author' : `${paper.config.authors.length} authors`}.` : '',
   ]
-  const chosen = selectedDirection && directions.find((d) => d.id === selectedDirection.id)
+  const chosen = chosenDirection(paper.state)
   if (chosen) lines.push(`Selected direction: ${chosen.title}: ${chosen.question} (shift: ${chosen.shift})`)
   // A paper that is a systematic review carries the review's protocol into every prompt.
   const review = paper.config.literatureReview === 'load-bearing' ? literatureBlock(paper) : ''
