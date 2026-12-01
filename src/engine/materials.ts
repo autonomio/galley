@@ -5,11 +5,11 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
-import { formatNumber, type AnalysisTable } from './analysis.js'
+import { CATEGORY_LEVELS, formatNumber, type AnalysisTable } from './analysis.js'
 import type { Paper } from './paper.js'
 import { query, resolveConnection, schema, type DatabaseSpec } from './databases.js'
 import { authorsNamed, citationKey } from './text.js'
-import type { PlannedAnalysis, Work } from './types.js'
+import type { Estimate, PlannedAnalysis, Work } from './types.js'
 import { readWorkbook, sheetTable, toCsv } from './workbook.js'
 
 export type MaterialKind = 'dataset' | 'document' | 'link'
@@ -312,7 +312,7 @@ export function profileDataset(rows: Row[]): DatasetProfile {
     for (const v of present) counts.set(v, (counts.get(v) ?? 0) + 1)
     // A category repeats; a column of mostly unique values may identify people, so its values are never shown,
     // and neither is any value that occurs only once.
-    const category = distinct <= 20 && distinct <= present.length / 2
+    const category = distinct <= CATEGORY_LEVELS && distinct <= present.length / 2
     const top = category ? [...counts.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 6) : undefined
     return { ...base, type: category ? 'category' : 'text', ...(top ? { top } : {}) }
   })
@@ -479,20 +479,28 @@ export function availabilityStatement(paper: Paper): string {
 /** What galley measured in the authors' datasets, for every seat that writes or judges the paper. */
 export function measurementsBlock(paper: Paper): string {
   const ms = Object.values(paper.state.measurements ?? {})
-  if (!ms.length) return ''
   const a = paper.state.analysis
   const checks = a?.runs ? Object.entries(a.runs).flatMap(([id, r]) => r.ok ? r.checks.map((c) => `${id}: ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.p !== undefined ? `, p = ${c.p.toPrecision(2)}` : ''}). ${c.note}`) : []) : []
-  const reports = (p: PlannedAnalysis) => p.estimates?.length ? `; it reports ${p.estimates.map((e, i) => `(${i + 1}) ${e}`).join(' ')}` : ''
+  const reports = (p: PlannedAnalysis) => p.estimates?.length ? `; it reports ${p.estimates.map((e, i) => `(${i + 1}) ${estimateText(e)}`).join(' ')}` : ''
   // What else an analysis computed is kept whole in its tables: every seat sees what each table holds, never its rows.
-  const dimText = (d: AnalysisTable['dims'][number]) => `${d.name} (${d.values ? `${formatNumber(d.levels)} levels: ${d.values.join(', ')}` : `${formatNumber(d.levels)} values from ${formatNumber(d.min ?? 0)} to ${formatNumber(d.max ?? 0)}`})`
+  const bound = (x: number | string) => typeof x === 'number' ? formatNumber(x) : x
+  const dimText = (d: AnalysisTable['dims'][number]) => `${d.name} (${d.values
+    ? `${formatNumber(d.levels)} levels${d.values.length ? `: ${d.values.join(', ')}` : ''}`
+    : `${formatNumber(d.levels)} values${d.min !== undefined && d.max !== undefined ? ` from ${bound(d.min)} to ${bound(d.max)}` : ''}`})`
   const tables = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].tables ?? []).map((t) => `- ${p.id}, ${t.file}: ${t.about || t.name} (${formatNumber(t.rows)} rows${t.dims.length ? `, by ${t.dims.map(dimText).join('; ')}` : ''}; columns: ${t.columns.join(', ')})`) : []) : []
-  const missing = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1] ?? ''}: ${m.why}`) : []) : []
+  const missing = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`) : []) : []
+  if (!ms.length && !tables.length && !missing.length) return ''
   const how = a?.mode === 'code'
     ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${a.prepare?.ok && a.prepare.report ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${a.prepare.report.steps.map((st) => `- ${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`).join('\n')}\nShared definitions: ${a.prepare.report.definitions.join(' ')}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty}${reports(p)})`).join('; ')}`
     : ''
   return `MEASUREMENTS computed on the authors' machine from their datasets. A number from the data appears in the text only as its placeholder, {{data.<id>}} (for example {{data.A1}}), with its interval as {{data.<id>.ci}} where it has one and its n as {{data.<id>.n}}; they are filled in when the paper is typeset, so never write them as figures. The paper states each number with its n, and with its interval when it has one.${how}
 ${ms.map((m) => `${m.id}: ${m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`).join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${tables.length ? `\nFULL OUTPUT of the analyses, kept whole in the evidence package. The paper may say what a table holds and where it is, but it cites only the measurements above, never a row of a table:\n${tables.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}${missing.length ? `\nESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: ${missing.join('; ')}.` : ''}
 The methods describe only the analyses above, with the methods, intervals and checks recorded here; never describe an analysis, an interval, a model fit or a check that is not listed.`
+}
+
+/** A planned estimate as the prompts state it: what it is, and whether it is one number or one for each of its groups. */
+export function estimateText(e: Estimate): string {
+  return `${e.what}${e.per ? `, for ${e.per}` : ', one number'}`
 }
 
 // ---------------------------------------------------------------- analyses

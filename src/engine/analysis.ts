@@ -15,6 +15,8 @@ import { join } from 'node:path'
 
 /** The packages every analysis can import. */
 export const PACKAGES = ['numpy', 'scipy', 'pandas', 'statsmodels']
+/** The most distinct values a column can have and still show as a category, in a dataset's profile and in an analysis's tables. */
+export const CATEGORY_LEVELS = 20
 const ENV = join(homedir(), '.galley', 'analysis')
 const TIMEOUT_MS = 180_000
 
@@ -45,11 +47,11 @@ export interface AnalysisTable {
   rows: number
   columns: string[]
   /** The columns that place a row (the settings or groups), each with its levels: their names, or the range of a number. */
-  dims: { name: string; levels: number; values?: string[]; min?: number; max?: number }[]
+  dims: { name: string; levels: number; values?: string[]; min?: number | string; max?: number | string }[]
 }
 
-/** A planned estimate the analysis could not give, and why. */
-export interface MissingEstimate { estimate: number; why: string }
+/** A planned estimate the analysis could not give, or the member of a family it could not (its group), and why. */
+export interface MissingEstimate { estimate: number; group?: string; why: string }
 
 /** An assumption the analysis checked, and what the check found. */
 export interface AssumptionCheck { assumption: string; method: string; statistic?: number; p?: number; holds: boolean; note: string }
@@ -139,6 +141,12 @@ def _clean(value):
         return bool(value)
     return value
 
+def _bound(x):
+    x = float(x)
+    if math.isnan(x):
+        return None
+    return x if math.isfinite(x) else ("infinity" if x > 0 else "minus infinity")
+
 def _tables(out):
     # Each table the analysis returned is written whole to tables/, and the output describes it instead of holding it.
     if not isinstance(out, dict) or not isinstance(out.get("tables"), list):
@@ -152,20 +160,24 @@ def _tables(out):
         rows = t.get("rows")
         frame = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows if rows is not None else [])
         os.makedirs("tables", exist_ok=True)
-        path = os.path.join("tables", safe + ".csv")
-        if os.path.exists(path):
-            path = os.path.join("tables", "%s-%d.csv" % (safe, i + 1))
+        path, n = os.path.join("tables", safe + ".csv"), 2
+        while os.path.exists(path):
+            path, n = os.path.join("tables", "%s-%d.csv" % (safe, n)), n + 1
         frame.to_csv(path, index=False)
         dims = []
         for d in t.get("dims") or []:
             if d not in frame.columns:
                 continue
             col = frame[d]
-            levels = col.dropna().unique()
             if pd.api.types.is_numeric_dtype(col):
-                dims.append({"name": str(d), "levels": int(len(levels)), "min": col.min(), "max": col.max()})
+                dims.append({"name": str(d), "levels": int(col.dropna().nunique()), "min": _bound(col.min()), "max": _bound(col.max())})
             else:
-                dims.append({"name": str(d), "levels": int(len(levels)), "values": [str(v) for v in levels]})
+                # As in a dataset's profile: a category shows its values that repeat, never one that occurs once, and a
+                # column of mostly distinct values (which may identify people) shows none.
+                labels = col.dropna().astype(str)
+                counts = labels.value_counts()
+                category = len(counts) <= ${CATEGORY_LEVELS} and len(counts) <= len(labels) / 2
+                dims.append({"name": str(d), "levels": int(len(counts)), "values": [v for v in labels.unique() if counts[v] >= 2] if category else []})
         described.append({"name": name, "about": str(t.get("about") or ""), "file": path, "rows": int(len(frame)), "columns": [str(c) for c in frame.columns], "dims": dims})
     return {**out, "tables": described}
 
@@ -243,6 +255,8 @@ function sandboxProfile(dir: string): string {
 }
 
 const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x) ? x : undefined
+/** A table's bound: a number, or the word for an infinite one. */
+const bound = (x: unknown) => num(x) ?? (x === 'infinity' || x === 'minus infinity' ? x : undefined)
 
 /** What an analysis printed, kept only where it is well formed: named finite numbers, and checks that say whether they hold. */
 export function readRun(stdout: string): { results: AnalysisResult[]; checks: AssumptionCheck[]; tables: AnalysisTable[]; missing: MissingEstimate[] } {
@@ -270,10 +284,10 @@ export function readRun(stdout: string): { results: AnalysisResult[]; checks: As
     columns: (Array.isArray(t.columns) ? t.columns : []).map(String),
     dims: (Array.isArray(t.dims) ? t.dims : []).flatMap((d: any) => d?.name ? [{
       name: String(d.name), levels: num(d.levels) ?? 0, ...(Array.isArray(d.values) ? { values: d.values.map(String) } : {}),
-      ...(num(d.min) !== undefined ? { min: num(d.min) } : {}), ...(num(d.max) !== undefined ? { max: num(d.max) } : {}),
+      ...(bound(d.min) !== undefined ? { min: bound(d.min) } : {}), ...(bound(d.max) !== undefined ? { max: bound(d.max) } : {}),
     }] : []),
   }] : [])
-  const missing: MissingEstimate[] = (Array.isArray(raw?.missing) ? raw.missing : []).flatMap((m: any) => num(m?.estimate) !== undefined ? [{ estimate: num(m.estimate)!, why: String(m.why ?? '') }] : [])
+  const missing: MissingEstimate[] = (Array.isArray(raw?.missing) ? raw.missing : []).flatMap((m: any) => num(m?.estimate) !== undefined ? [{ estimate: num(m.estimate)!, ...(m.group ? { group: String(m.group) } : {}), why: String(m.why ?? '') }] : [])
   return { results, checks, tables, missing }
 }
 
@@ -291,7 +305,8 @@ export function runAnalysis(python: string, dir: string, code: string, data: Rec
       if (error) return resolve({ ok: false, results: [], checks: [], error: (stderr || error.message).split('\n').slice(-12).join('\n').slice(0, 1500), stderr, ms })
       try {
         const { results, checks, tables, missing } = readRun(stdout)
-        if (!results.length) return resolve({ ok: false, results, checks, tables, missing, error: 'run() returned no findings with a name and a finite value', stderr, ms })
+        // A run that could give none of its estimates still ran: its tables and its reasons are kept.
+        if (!results.length && !tables.length && !missing.length) return resolve({ ok: false, results, checks, tables, missing, error: 'run() returned no findings with a name and a finite value, no tables and no missing estimates', stderr, ms })
         resolve({ ok: true, results, checks, tables, missing, stderr, ms })
       } catch (e) {
         resolve({ ok: false, results: [], checks: [], error: `the output was not the JSON run() should return: ${(e as Error).message}`, stderr, ms })

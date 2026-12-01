@@ -344,6 +344,9 @@ export interface LiteratureReview {
 }
 
 /** One planned analysis of the authors' data: what it asks, how, with what uncertainty, and how its assumptions are checked. */
+/** One estimate an analysis reports: what it is, and per (empty for one number, else the groups it is given for). */
+export interface Estimate { what: string; per: string }
+
 export interface PlannedAnalysis {
   id: string
   claims: string[]
@@ -351,7 +354,7 @@ export interface PlannedAnalysis {
   method: string
   uncertainty: string
   /** What it reports: each number, or family of numbers, a sentence of the paper states. Its findings are exactly these. */
-  estimates?: string[]
+  estimates?: Estimate[]
   assumptions: string[]
   checks: string[]
   datasets: string[]
