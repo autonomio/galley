@@ -3,10 +3,13 @@
 // plan, and the analyses run as real code (Python with numpy, scipy, pandas and
 // statsmodels) on this machine, in a sandbox with no network that can write only
 // to its own folder. Every number the paper states about the data comes from
-// what that code printed, with its uncertainty, its n and the checks of its
-// assumptions; an analysis that did not run is never described.
+// what that code printed as its findings (the estimates its plan named), with
+// their uncertainty, their n and the checks of its assumptions; whatever else an
+// analysis computes, such as the full grid of a sweep, is written whole to its
+// tables and kept in the evidence package. An analysis that did not run is never
+// described.
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,12 +32,29 @@ export interface AnalysisResult {
   ci_high?: number
   ci_level?: number
   method: string
+  /** The planned estimate it reports: its number in the analysis's plan, from 1. */
+  estimate?: number
 }
+
+/** A table an analysis computed, written whole to its folder: what it holds, never its rows. */
+export interface AnalysisTable {
+  name: string
+  about: string
+  /** Where it is, relative to the analysis's folder (tables/<name>.csv). */
+  file: string
+  rows: number
+  columns: string[]
+  /** The columns that place a row (the settings or groups), each with its levels: their names, or the range of a number. */
+  dims: { name: string; levels: number; values?: string[]; min?: number; max?: number }[]
+}
+
+/** A planned estimate the analysis could not give, and why. */
+export interface MissingEstimate { estimate: number; why: string }
 
 /** An assumption the analysis checked, and what the check found. */
 export interface AssumptionCheck { assumption: string; method: string; statistic?: number; p?: number; holds: boolean; note: string }
 
-export interface AnalysisRun { ok: boolean; results: AnalysisResult[]; checks: AssumptionCheck[]; error?: string; stderr?: string; ms: number }
+export interface AnalysisRun { ok: boolean; results: AnalysisResult[]; checks: AssumptionCheck[]; tables?: AnalysisTable[]; missing?: MissingEstimate[]; error?: string; stderr?: string; ms: number }
 
 function which(names: string[]): string | null {
   for (const name of names) {
@@ -100,9 +120,9 @@ export const canSandbox = () => process.platform === 'darwin' && existsSync('/us
 export function harness(code: string, prep = '', mode: 'analysis' | 'preparation' = 'analysis'): string {
   const main = mode === 'preparation'
     ? '    prepared = prepare(data)\n    print(json.dumps(_clean(prepared.get("report", {}))))'
-    : prep ? '    out = run(prepare(data), data)\n    print(json.dumps(_clean(out)))' : '    out = run(data)\n    print(json.dumps(_clean(out)))'
+    : `    out = ${prep ? 'run(prepare(data), data)' : 'run(data)'}\n    print(json.dumps(_clean(_tables(out))))`
   return `# Written for a galley paper. Run: python analysis.py data.json
-import json, math, sys
+import json, math, os, sys
 import numpy as np
 import pandas as pd
 
@@ -118,6 +138,36 @@ def _clean(value):
     if isinstance(value, (np.bool_,)):
         return bool(value)
     return value
+
+def _tables(out):
+    # Each table the analysis returned is written whole to tables/, and the output describes it instead of holding it.
+    if not isinstance(out, dict) or not isinstance(out.get("tables"), list):
+        return out
+    described = []
+    for i, t in enumerate(out["tables"]):
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("name") or "table%d" % (i + 1))
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "table%d" % (i + 1)
+        rows = t.get("rows")
+        frame = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows if rows is not None else [])
+        os.makedirs("tables", exist_ok=True)
+        path = os.path.join("tables", safe + ".csv")
+        if os.path.exists(path):
+            path = os.path.join("tables", "%s-%d.csv" % (safe, i + 1))
+        frame.to_csv(path, index=False)
+        dims = []
+        for d in t.get("dims") or []:
+            if d not in frame.columns:
+                continue
+            col = frame[d]
+            levels = col.dropna().unique()
+            if pd.api.types.is_numeric_dtype(col):
+                dims.append({"name": str(d), "levels": int(len(levels)), "min": col.min(), "max": col.max()})
+            else:
+                dims.append({"name": str(d), "levels": int(len(levels)), "values": [str(v) for v in levels]})
+        described.append({"name": name, "about": str(t.get("about") or ""), "file": path, "rows": int(len(frame)), "columns": [str(c) for c in frame.columns], "dims": dims})
+    return {**out, "tables": described}
 
 ${prep.trim() ? `# ---- the shared preparation and methods, the same for every analysis of this paper ----
 ${prep.trim()}
@@ -195,28 +245,43 @@ function sandboxProfile(dir: string): string {
 const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x) ? x : undefined
 
 /** What an analysis printed, kept only where it is well formed: named finite numbers, and checks that say whether they hold. */
-export function readRun(stdout: string): { results: AnalysisResult[]; checks: AssumptionCheck[] } {
+export function readRun(stdout: string): { results: AnalysisResult[]; checks: AssumptionCheck[]; tables: AnalysisTable[]; missing: MissingEstimate[] } {
   const line = stdout.trim().split('\n').filter(Boolean).at(-1) ?? '{}'
   const raw = JSON.parse(line)
-  const results: AnalysisResult[] = (Array.isArray(raw?.results) ? raw.results : []).flatMap((r: any) => {
+  // The findings, each with the planned estimate it reports (an analysis written before estimates printed them as results).
+  const listed = Array.isArray(raw?.findings) ? raw.findings : Array.isArray(raw?.results) ? raw.results : []
+  const results: AnalysisResult[] = listed.flatMap((r: any) => {
     const value = num(r?.value)
     if (value === undefined || !r?.name) return []
     return [{
       name: String(r.name), value, method: String(r.method ?? ''), ...(r.unit ? { unit: String(r.unit) } : {}),
       ...(num(r.n) !== undefined ? { n: num(r.n) } : {}), ...(num(r.count) !== undefined ? { count: num(r.count) } : {}),
       ...(num(r.ci_low) !== undefined && num(r.ci_high) !== undefined ? { ci_low: num(r.ci_low), ci_high: num(r.ci_high), ci_level: num(r.ci_level) ?? 0.95 } : {}),
+      ...(num(r.estimate) !== undefined ? { estimate: num(r.estimate) } : {}),
     }]
   })
   const checks: AssumptionCheck[] = (Array.isArray(raw?.checks) ? raw.checks : []).flatMap((c: any) => c?.assumption ? [{
     assumption: String(c.assumption), method: String(c.method ?? ''), holds: !!c.holds, note: String(c.note ?? ''),
     ...(num(c.statistic) !== undefined ? { statistic: num(c.statistic) } : {}), ...(num(c.p) !== undefined ? { p: num(c.p) } : {}),
   }] : [])
-  return { results, checks }
+  // The harness wrote each table whole and printed what it holds.
+  const tables: AnalysisTable[] = (Array.isArray(raw?.tables) ? raw.tables : []).flatMap((t: any) => t?.file ? [{
+    name: String(t.name ?? ''), about: String(t.about ?? ''), file: String(t.file), rows: num(t.rows) ?? 0,
+    columns: (Array.isArray(t.columns) ? t.columns : []).map(String),
+    dims: (Array.isArray(t.dims) ? t.dims : []).flatMap((d: any) => d?.name ? [{
+      name: String(d.name), levels: num(d.levels) ?? 0, ...(Array.isArray(d.values) ? { values: d.values.map(String) } : {}),
+      ...(num(d.min) !== undefined ? { min: num(d.min) } : {}), ...(num(d.max) !== undefined ? { max: num(d.max) } : {}),
+    }] : []),
+  }] : [])
+  const missing: MissingEstimate[] = (Array.isArray(raw?.missing) ? raw.missing : []).flatMap((m: any) => num(m?.estimate) !== undefined ? [{ estimate: num(m.estimate)!, why: String(m.why ?? '') }] : [])
+  return { results, checks, tables, missing }
 }
 
 /** Run one analysis in the sandbox: its own folder, the datasets as CSV paths, no network, a time limit; with the shared preparation first, when there is one. */
 export function runAnalysis(python: string, dir: string, code: string, data: Record<string, string>, prep = ''): Promise<AnalysisRun> {
   mkdirSync(dir, { recursive: true })
+  // The tables of an earlier attempt are not this run's.
+  rmSync(join(dir, 'tables'), { recursive: true, force: true })
   writeFileSync(join(dir, 'analysis.py'), harness(code, prep))
   writeFileSync(join(dir, 'data.json'), JSON.stringify(data, null, 2))
   const started = Date.now()
@@ -225,9 +290,9 @@ export function runAnalysis(python: string, dir: string, code: string, data: Rec
       const ms = Date.now() - started
       if (error) return resolve({ ok: false, results: [], checks: [], error: (stderr || error.message).split('\n').slice(-12).join('\n').slice(0, 1500), stderr, ms })
       try {
-        const { results, checks } = readRun(stdout)
-        if (!results.length) return resolve({ ok: false, results, checks, error: 'run() returned no results with a name and a finite value', stderr, ms })
-        resolve({ ok: true, results, checks, stderr, ms })
+        const { results, checks, tables, missing } = readRun(stdout)
+        if (!results.length) return resolve({ ok: false, results, checks, tables, missing, error: 'run() returned no findings with a name and a finite value', stderr, ms })
+        resolve({ ok: true, results, checks, tables, missing, stderr, ms })
       } catch (e) {
         resolve({ ok: false, results: [], checks: [], error: `the output was not the JSON run() should return: ${(e as Error).message}`, stderr, ms })
       }

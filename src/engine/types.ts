@@ -1,5 +1,6 @@
 // The paper's state. Everything a behavior decides lands here, so a run can
 // stop anywhere and resume from what it already knows.
+import type { AnalysisResult, AnalysisTable, AssumptionCheck, MissingEstimate } from './analysis.js'
 
 export type Family = 'claude' | 'gpt' | 'gemini'
 
@@ -349,6 +350,8 @@ export interface PlannedAnalysis {
   question: string
   method: string
   uncertainty: string
+  /** What it reports: each number, or family of numbers, a sentence of the paper states. Its findings are exactly these. */
+  estimates?: string[]
   assumptions: string[]
   checks: string[]
   datasets: string[]
@@ -362,7 +365,8 @@ export interface DataAnalysis {
   /** code: the analyses ran as code in the sandbox; operations: galley's built-in operations measured instead. */
   mode: 'code' | 'operations'
   reviewed?: { family: Family; notes: string[] }
-  runs?: Record<string, { ok: boolean; code: string; results: { name: string; value: number; unit?: string; n?: number; count?: number; ci_low?: number; ci_high?: number; ci_level?: number; method: string }[]; checks: { assumption: string; method: string; statistic?: number; p?: number; holds: boolean; note: string }[]; error?: string; attempts: number; ms: number }>
+  /** Each analysis as it ran: results are its findings; its tables are written whole to analysis/<id>/tables/ and described here. */
+  runs?: Record<string, { ok: boolean; code: string; results: AnalysisResult[]; checks: AssumptionCheck[]; tables?: AnalysisTable[]; missing?: MissingEstimate[]; error?: string; attempts: number; ms: number }>
   /** The shared preparation every analysis starts from: its code, and what it reported (each step with the rows it kept, and the shared definitions). */
   prepare?: { ok: boolean; code: string; report?: { steps: { step: string; rows_before?: number; rows_after?: number; note: string }[]; definitions: string[] }; error?: string }
   /** Planned analyses that did not run: the paper never describes them. */

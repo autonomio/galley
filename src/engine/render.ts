@@ -3,7 +3,7 @@
 // the production record and a Resolvent evidence package.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { claim, keyFor, ledgerAppendix } from './behaviors/common.js'
@@ -1287,7 +1287,7 @@ function exportEvidence(paper: Paper, record: Record_): void {
     : { id: m.id, analysis: m.analysis, name: m.name, value: m.value, ci: m.ci ?? null, n: m.n, result: m.summary, code: `analysis/${m.analysis}/analysis.py` }), null, 2) + '\n')
   // The analysis as planned, reviewed and run: the field's conventions, the preparation, each analysis with its checks, and what did not run.
   const a = s.analysis
-  if (a?.plan.length) writeFileSync(join(root, 'analysis.json'), JSON.stringify({ field: a.field, conventions: a.conventions, preparation: a.preparation, mode: a.mode, reviewed_by: a.reviewed?.family ?? null, review_notes: a.reviewed?.notes ?? [], environment: a.environment ?? null, preparation_report: a.prepare?.report ?? null, extracts: (a.extracts ?? []).map((e) => ({ id: e.id, database: (paper.config.datasets ?? []).find((u) => u.id === e.database)?.name ?? e.database, purpose: e.purpose, sql: e.sql, ran: e.ok, rows: e.rows ?? null, sha256: e.sha256 ?? null, error: e.error ?? null })), analyses: a.plan.map((p) => ({ ...p, ran: a.runs?.[p.id]?.ok ?? false, results: a.runs?.[p.id]?.results ?? [], checks: a.runs?.[p.id]?.checks ?? [] })), not_computed: a.notComputed ?? [] }, null, 2) + '\n')
+  if (a?.plan.length) writeFileSync(join(root, 'analysis.json'), JSON.stringify({ field: a.field, conventions: a.conventions, preparation: a.preparation, mode: a.mode, reviewed_by: a.reviewed?.family ?? null, review_notes: a.reviewed?.notes ?? [], environment: a.environment ?? null, preparation_report: a.prepare?.report ?? null, extracts: (a.extracts ?? []).map((e) => ({ id: e.id, database: (paper.config.datasets ?? []).find((u) => u.id === e.database)?.name ?? e.database, purpose: e.purpose, sql: e.sql, ran: e.ok, rows: e.rows ?? null, sha256: e.sha256 ?? null, error: e.error ?? null })), analyses: a.plan.map((p) => ({ ...p, ran: a.runs?.[p.id]?.ok ?? false, results: a.runs?.[p.id]?.results ?? [], checks: a.runs?.[p.id]?.checks ?? [], tables: a.runs?.[p.id]?.tables ?? [], missing: a.runs?.[p.id]?.missing ?? [] })), not_computed: a.notComputed ?? [] }, null, 2) + '\n')
   writeFileSync(join(root, 'README.md'), `# Evidence package\n\nThe claims of this manuscript, the evidence each rests on, and the verbatim passages of its sources, as Resolvent records (claims/, evidence/, sources/). Copy them into a Resolvent world model to admit them there.${measurements.length ? '\n\nmeasurements.json holds every number the manuscript states about the authors\' data, with the analysis that produced it; analysis.json holds the analysis plan, its review, and each analysis\'s results and assumption checks.' : ''}\n`)
 }
 
@@ -1300,6 +1300,8 @@ function writeAnalysisPackage(paper: Paper, dir: string): void {
     if (!run.ok) continue
     mkdirSync(join(dir, id), { recursive: true })
     copyFileSync(paper.path('analysis', id, 'analysis.py'), join(dir, id, 'analysis.py'))
+    // Its tables, whole, as it wrote them.
+    if (existsSync(paper.path('analysis', id, 'tables'))) cpSync(paper.path('analysis', id, 'tables'), join(dir, id, 'tables'), { recursive: true })
   }
   // The shared preparation on its own: run it to see each step with the rows it kept (every analysis.py holds it too).
   if (a.prepare?.ok && existsSync(paper.path('analysis', 'preparation', 'prepare.py'))) {
@@ -1307,7 +1309,7 @@ function writeAnalysisPackage(paper: Paper, dir: string): void {
     copyFileSync(paper.path('analysis', 'preparation', 'prepare.py'), join(dir, 'preparation', 'prepare.py'))
   }
   const datasets = (paper.config.materials ?? []).filter((m) => m.kind === 'dataset')
-  writeFileSync(join(dir, 'README.md'), `# The analyses\n\nEach folder holds one analysis of the paper's data as it ran, for galley, in a sandbox with no network. To run one, write a data.json that maps each dataset id to the CSV file holding it, then run \`python analysis.py data.json\`; it prints the results and the assumption checks as JSON.\n\nDatasets:\n${datasets.map((d) => `- ${d.id}: ${d.name}`).join('\n')}\n\nIt ran on ${Object.entries(a.environment ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') || 'Python with numpy, scipy, pandas and statsmodels'}.\n`)
+  writeFileSync(join(dir, 'README.md'), `# The analyses\n\nEach folder holds one analysis of the paper's data as it ran, for galley, in a sandbox with no network. To run one, write a data.json that maps each dataset id to the CSV file holding it, then run \`python analysis.py data.json\`; it prints its findings, its assumption checks and what each of its tables holds as JSON, and writes each table whole to tables/ beside it.\n\nDatasets:\n${datasets.map((d) => `- ${d.id}: ${d.name}`).join('\n')}\n\nIt ran on ${Object.entries(a.environment ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') || 'Python with numpy, scipy, pandas and statsmodels'}.\n`)
 }
 
 // ---------------------------------------------------------------- typeset

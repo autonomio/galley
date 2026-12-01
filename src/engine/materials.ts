@@ -5,10 +5,11 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
+import { formatNumber, type AnalysisTable } from './analysis.js'
 import type { Paper } from './paper.js'
 import { query, resolveConnection, schema, type DatabaseSpec } from './databases.js'
 import { authorsNamed, citationKey } from './text.js'
-import type { Work } from './types.js'
+import type { PlannedAnalysis, Work } from './types.js'
 import { readWorkbook, sheetTable, toCsv } from './workbook.js'
 
 export type MaterialKind = 'dataset' | 'document' | 'link'
@@ -481,11 +482,16 @@ export function measurementsBlock(paper: Paper): string {
   if (!ms.length) return ''
   const a = paper.state.analysis
   const checks = a?.runs ? Object.entries(a.runs).flatMap(([id, r]) => r.ok ? r.checks.map((c) => `${id}: ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.p !== undefined ? `, p = ${c.p.toPrecision(2)}` : ''}). ${c.note}`) : []) : []
+  const reports = (p: PlannedAnalysis) => p.estimates?.length ? `; it reports ${p.estimates.map((e, i) => `(${i + 1}) ${e}`).join(' ')}` : ''
+  // What else an analysis computed is kept whole in its tables: every seat sees what each table holds, never its rows.
+  const dimText = (d: AnalysisTable['dims'][number]) => `${d.name} (${d.values ? `${formatNumber(d.levels)} levels: ${d.values.join(', ')}` : `${formatNumber(d.levels)} values from ${formatNumber(d.min ?? 0)} to ${formatNumber(d.max ?? 0)}`})`
+  const tables = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].tables ?? []).map((t) => `- ${p.id}, ${t.file}: ${t.about || t.name} (${formatNumber(t.rows)} rows${t.dims.length ? `, by ${t.dims.map(dimText).join('; ')}` : ''}; columns: ${t.columns.join(', ')})`) : []) : []
+  const missing = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1] ?? ''}: ${m.why}`) : []) : []
   const how = a?.mode === 'code'
-    ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${a.prepare?.ok && a.prepare.report ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${a.prepare.report.steps.map((st) => `- ${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`).join('\n')}\nShared definitions: ${a.prepare.report.definitions.join(' ')}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty})`).join('; ')}`
+    ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${a.prepare?.ok && a.prepare.report ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${a.prepare.report.steps.map((st) => `- ${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`).join('\n')}\nShared definitions: ${a.prepare.report.definitions.join(' ')}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty}${reports(p)})`).join('; ')}`
     : ''
   return `MEASUREMENTS computed on the authors' machine from their datasets. A number from the data appears in the text only as its placeholder, {{data.<id>}} (for example {{data.A1}}), with its interval as {{data.<id>.ci}} where it has one and its n as {{data.<id>.n}}; they are filled in when the paper is typeset, so never write them as figures. The paper states each number with its n, and with its interval when it has one.${how}
-${ms.map((m) => `${m.id}: ${m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`).join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}
+${ms.map((m) => `${m.id}: ${m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`).join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${tables.length ? `\nFULL OUTPUT of the analyses, kept whole in the evidence package. The paper may say what a table holds and where it is, but it cites only the measurements above, never a row of a table:\n${tables.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}${missing.length ? `\nESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: ${missing.join('; ')}.` : ''}
 The methods describe only the analyses above, with the methods, intervals and checks recorded here; never describe an analysis, an interval, a model fit or a check that is not listed.`
 }
 
@@ -516,6 +522,8 @@ export interface Measurement {
   /** The planned analysis whose code printed it, and the name it printed it under. */
   analysis?: string
   name?: string
+  /** The planned estimate it reports: its number in that analysis's plan, from 1. */
+  estimate?: number
   /** The number a sentence cites, as text, filled in for {{data.<id>}}. */
   value: string
   /** Its confidence interval as text ("95% CI 400 ms to 437 ms"), filled in for {{data.<id>.ci}}. */
