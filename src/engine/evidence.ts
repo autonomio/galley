@@ -3,7 +3,7 @@
 // come from the DOI registries, so every reference is the publisher's own.
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,57 @@ const SIDECAR = join(HERE, 'assets', 'canary_search.py')
 
 /** Canary's own interpreter, so its runtime and settings are the ones used. */
 export function canaryPython(): string {
-  return process.env.GALLEY_CANARY_PYTHON || join(homedir(), '.local/share/uv/tools/canary/bin/python3')
+  return process.env.GALLEY_CANARY_PYTHON || join(process.env.UV_TOOL_DIR || join(homedir(), '.local/share/uv/tools'), 'canary', 'bin', 'python3')
+}
+
+/** Where Canary comes from: the tip of its main, never a pinned build. */
+export const CANARY_SOURCE = 'git+https://github.com/mikkokotila/Canary.git'
+/** Canary's local service. */
+export const canaryPort = () => Number(process.env.CANARY_RUNS_PORT || 8789)
+
+/**
+ * The commit of Canary's main that is installed, or '' when Canary is missing or
+ * was installed from anywhere else, a pinned commit of main included: uv keeps a
+ * pin through every upgrade, so only an install that follows main counts.
+ */
+export function installedCanary(): string {
+  const tool = dirname(dirname(canaryPython()))
+  try {
+    if (!readFileSync(join(tool, 'uv-receipt.toml'), 'utf8').includes(`git = "${CANARY_SOURCE.replace(/^git\+/, '')}"`)) return ''
+    for (const python of readdirSync(join(tool, 'lib'))) {
+      const packages = join(tool, 'lib', python, 'site-packages')
+      const info = readdirSync(packages).find((d) => /^canary-[^-]+\.dist-info$/.test(d))
+      if (info) return String(JSON.parse(readFileSync(join(packages, info, 'direct_url.json'), 'utf8')).vcs_info?.commit_id ?? '')
+    }
+  } catch { /* not installed */ }
+  return ''
+}
+
+/** Whether a review is running on the installed Canary, whose code is then never replaced under it. */
+export async function canaryBusy(): Promise<boolean> {
+  try {
+    const listed: any = await (await fetch(`http://127.0.0.1:${canaryPort()}/api/runs`, { signal: AbortSignal.timeout(10_000) })).json()
+    return (listed?.runs ?? []).some((run: any) => run?.live)
+  } catch { return false }
+}
+
+let upgrading: Promise<string> | null = null
+/**
+ * Canary at the tip of its main before every use: installed from there when it
+ * is missing or came from anywhere else, upgraded when main has moved on. A
+ * review running on the installed copy keeps it until it ends. Returns the
+ * commit installed; an interpreter named in GALLEY_CANARY_PYTHON is left as it is.
+ */
+export function latestCanary(): Promise<string> {
+  if (process.env.GALLEY_CANARY_PYTHON) return Promise.resolve('')
+  return upgrading ??= (async () => {
+    if (!(await canaryBusy())) {
+      const args = installedCanary() ? ['tool', 'upgrade', 'canary'] : ['tool', 'install', '--force', CANARY_SOURCE]
+      await new Promise<void>((resolve, reject) => execFile('uv', args, { timeout: 600_000 }, (error, _out, err) =>
+        error ? reject(new Error(`Canary could not be brought to the tip of its main (uv ${args.join(' ')}): ${String(err || error.message).trim().slice(-600)}`)) : resolve()))
+    }
+    return installedCanary()
+  })().finally(() => { upgrading = null })
 }
 
 export interface SearchQuery {
@@ -104,6 +154,7 @@ export async function canarySearch(workspace: string, question: string, queries:
 }
 
 async function canarySearchOnce(question: string, items: (SearchQuery & { workspace: string })[], top: number): Promise<SidecarReply> {
+  await latestCanary()
   if (!existsSync(canaryPython())) throw new Error(`Canary is not installed (no ${canaryPython()}); install it with uv tool install`)
   for (const item of items) mkdirSync(item.workspace, { recursive: true })
   const input = JSON.stringify({ question, items, top })
