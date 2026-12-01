@@ -106,27 +106,29 @@ export async function submitReview(question: string, name: string, targetPapers 
   return String(started.key)
 }
 
-const TERMINAL = /answered|fail|stopped|cancel|interrupt|no_accessible|insufficient|exhaust|unverified|blocked|invalid|converged|done/i
-
-export async function reviewRun(key: string): Promise<{ status: string; ended: boolean; covered: number | null }> {
+/**
+ * Where a Canary run stands. It has ended once its worker has: a run keeps finalizing after its research records an
+ * end time. Whether it answered is Canary's own verdict, whatever its status says of the coverage target (a review that
+ * answered from fewer papers than its target is "partial").
+ */
+export async function reviewRun(key: string): Promise<{ status: string; ended: boolean; answered: boolean; covered: number | null }> {
   const run = await call(`/api/runs/${encodeURIComponent(key)}`)
-  const status = String(run.status ?? '')
-  return { status, ended: !!run.ended_at || (run.live === false && TERMINAL.test(status)), covered: run.papers_covered ?? null }
+  return { status: String(run.status ?? ''), ended: run.live === false, answered: run.answered === true, covered: run.papers_covered ?? null }
 }
 
 export async function reviewBundle(key: string): Promise<any> {
   return call(`/api/runs/${encodeURIComponent(key)}/bundle`)
 }
 
-/** Wait for a Canary run to end, riding out a service that stops answering for a while. */
-export async function awaitReview(key: string, onPoll: (covered: number | null) => void = () => {}): Promise<string> {
+/** Wait for a Canary run to end, riding out a service that stops answering for a while: how it ended, and whether it answered. */
+export async function awaitReview(key: string, onPoll: (covered: number | null) => void = () => {}): Promise<{ status: string; answered: boolean }> {
   let errors = 0
   for (;;) {
     try {
       const run = await reviewRun(key)
       errors = 0
       onPoll(run.covered)
-      if (run.ended) return run.status
+      if (run.ended) return { status: run.status, answered: run.answered }
     } catch (error) {
       if (++errors > 30) throw error
       // The review runs on the installed copy, so the service comes back on that copy, never an upgrade.
