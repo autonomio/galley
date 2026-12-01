@@ -47,13 +47,14 @@ Return question.`,
           paper.save()
         }
         const done = paper.begin({ behavior: 'literature-review', target: 'review', what: `Canary literature review ${lit.key}` })
-        let status: string
+        let ended: { status: string; answered: boolean }
         try {
-          status = await awaitReview(lit.key)
+          ended = await awaitReview(lit.key)
         } finally {
           done()
         }
-        if (status !== 'answered') {
+        const { status, answered } = ended
+        if (!answered) {
           // The next attempt starts a fresh review rather than rejoining one that ended without an answer.
           paper.journal({ event: 'literature_unanswered', key: lit.key, status })
           lit.key = undefined

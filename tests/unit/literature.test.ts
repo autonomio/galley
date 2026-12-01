@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { outline, plan } from '../../src/engine/behaviors/front.js'
 import { describeClaim } from '../../src/engine/behaviors/common.js'
 import { writeSignoff } from '../../src/engine/render.js'
-import { declaration, importReview, REVIEW_SECTION, REVIEW_SETTINGS, withReviewSection } from '../../src/engine/literature.js'
+import { declaration, importReview, REVIEW_SECTION, REVIEW_SETTINGS, reviewRun, withReviewSection } from '../../src/engine/literature.js'
 import { Paper } from '../../src/engine/paper.js'
 import { productionRecord } from '../../src/engine/record.js'
 import { runPaper, type Behavior } from '../../src/engine/scheduler.js'
@@ -130,6 +130,20 @@ describe('systematic review', () => {
     expect(placed.map((sec) => sec.id)).toEqual(['S1', REVIEW_SECTION, 'S2', 'S3'])
     expect(placed.reduce((n, sec) => n + sec.words, 0)).toBeCloseTo(6000, -2)
     expect(withReviewSection(placed, 7000)).toBe(placed)
+  })
+
+  it('waits while a review finalizes after its research ends, and takes an answer from fewer papers than the target as an answer', async () => {
+    const states = [
+      { status: 'finalizing', live: true, ended_at: '2026-12-01T17:55:28Z', answered: false, papers_covered: 11 },
+      { status: 'partial', live: false, ended_at: '2026-12-01T17:55:28Z', answered: true, papers_covered: 11 },
+      { status: 'failed', live: false, answered: false, papers_covered: 0 },
+    ]
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, text: async () => JSON.stringify(states.shift()) }))
+    try {
+      expect(await reviewRun('k')).toMatchObject({ status: 'finalizing', ended: false })
+      expect(await reviewRun('k')).toMatchObject({ status: 'partial', ended: true, answered: true })
+      expect(await reviewRun('k')).toMatchObject({ status: 'failed', ended: true, answered: false })
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('declares the question to Canary as data, with the fixed review settings', () => {
