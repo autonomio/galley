@@ -252,7 +252,7 @@ Earlier papers retain their family-based settings in `seats`, `models`, and `lig
 
 ## Requirements
 
-Sign in to the native CLIs for the models you choose. Install Canary as a uv tool, plus `pandoc` and `typst`. `galley doctor` checks the configured slots, tools and sources.
+Sign in to the native CLIs for the models you choose, and install `uv`, `pandoc` and `typst`. Canary is never pinned: before every use galley installs it as a uv tool from the tip of its main, or upgrades it there, and a Canary service still running an older copy is restarted once no review runs on it. `galley doctor` checks the configured slots, tools and sources.
 
 OpenAlex budgets its API in credits per day. Without a key it allows 1,000 credits, and a search costs 10 credits whatever its page size. With a key, a paper runs 7 positioning searches and two per claim that needs evidence (about 30); without one, one deeper search per claim (about 20), so four to five papers a day get their evidence. A free key (openalex.org) gives ten times the budget: put `OPENALEX_API_KEY=…` (either case) in `~/.env` or in `~/.local/share/canary/.env`. Galley reads only that line and hands the key to Canary. `galley doctor` and the start of every run say how much of today's budget is left; a search that finds the budget spent is skipped at once, and its claims are stated as hypotheses.
 

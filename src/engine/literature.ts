@@ -3,10 +3,12 @@
 // full papers, ties every finding to verbatim passages and audits each in a
 // separate session. Galley turns the finished research bundle into ledger
 // claims with verified citations and a section of the paper.
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { blockText, type PrintedBlock } from './blocks.js'
-import { canaryPython, openalexKey } from './evidence.js'
+import { canaryBusy, canaryPort, canaryPython, installedCanary, latestCanary, openalexKey } from './evidence.js'
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
 import type { Citation, Claim, LiteratureReview, Section, Work } from './types.js'
@@ -17,7 +19,6 @@ const REVIEW_MODEL = { model: CANARY_MODEL.selector, effort: CANARY_MODEL.effort
 const TARGET_PAPERS = 50
 /** What the start dialog says about the review: who does it and how much it reads. */
 export const REVIEW_SETTINGS = { research: REVIEW_MODEL.model, audit: REVIEW_MODEL.model, papers: TARGET_PAPERS }
-const port = () => Number(process.env.CANARY_RUNS_PORT || 8789)
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The declaration Canary compiles: the question and the review's fixed settings. */
@@ -33,7 +34,7 @@ export function declaration(question: string, targetPapers = TARGET_PAPERS): str
 }
 
 async function call(path: string, init: RequestInit = {}): Promise<any> {
-  const response = await fetch(`http://127.0.0.1:${port()}${path}`, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(120_000) })
+  const response = await fetch(`http://127.0.0.1:${canaryPort()}${path}`, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(120_000) })
   const text = await response.text()
   let data: any = null
   try { data = JSON.parse(text) } catch { /* not JSON */ }
@@ -42,19 +43,60 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
 }
 
 async function answering(): Promise<boolean> {
-  try { await fetch(`http://127.0.0.1:${port()}/api/runs/galley-ping`, { signal: AbortSignal.timeout(10_000) }); return true } catch { return false }
+  try { await fetch(`http://127.0.0.1:${canaryPort()}/api/runs/galley-ping`, { signal: AbortSignal.timeout(10_000) }); return true } catch { return false }
 }
 
-/** Canary's local service: started if it is not running, with the OpenAlex key when there is one. */
+/** The service galley started last, and the commit of Canary it runs. */
+const served = () => join(homedir(), '.galley', 'canary-service.json')
+function servedBy(): { pid: number; commit: string } | null {
+  try {
+    const { pid, commit } = JSON.parse(readFileSync(served(), 'utf8'))
+    process.kill(pid, 0)
+    return { pid, commit: String(commit) }
+  } catch { return null }
+}
+
+/**
+ * Canary's local service, on the tip of Canary's main: Canary is brought there
+ * first, a service still running an older copy is restarted once no review runs
+ * on it, and one is started if none is running.
+ */
 export async function ensureCanary(): Promise<void> {
+  const commit = await latestCanary()
+  if (commit && await answering() && servedBy()?.commit !== commit && !(await canaryBusy())) await stopCanary()
+  await startCanary(commit)
+}
+
+/** Stops the service on Canary's port, so that it starts again on the installed copy. */
+async function stopCanary(): Promise<void> {
+  const listening = await new Promise<number[]>((resolve) => execFile('lsof', ['-t', `-iTCP:${canaryPort()}`, '-sTCP:LISTEN'], (error, out) => resolve(error ? [] : out.split('\n').map(Number).filter(Boolean))))
+  for (const pid of listening.length ? listening : [servedBy()?.pid ?? 0].filter(Boolean)) {
+    try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
+  }
+  for (let i = 0; i < 15; i++) {
+    if (!(await answering())) return
+    await sleep(1000)
+  }
+  throw new Error(`Canary's service on port ${canaryPort()} runs an older copy of Canary and did not stop`)
+}
+
+/** Starts Canary's service if it is not running, with the OpenAlex key when there is one, and records the commit it runs. */
+async function startCanary(commit: string): Promise<void> {
   if (await answering()) return
   const key = openalexKey()
-  spawn(canaryPython(), ['-m', 'canary.cli', 'runs', 'serve', '--port', String(port())], { detached: true, stdio: 'ignore', env: key ? { ...process.env, OPENALEX_API_KEY: key } : process.env }).unref()
+  const child = spawn(canaryPython(), ['-m', 'canary.cli', 'runs', 'serve', '--port', String(canaryPort())], { detached: true, stdio: 'ignore', env: key ? { ...process.env, OPENALEX_API_KEY: key } : process.env })
+  child.unref()
   for (let i = 0; i < 30; i++) {
     await sleep(2000)
-    if (await answering()) return
+    if (await answering()) {
+      if (commit && child.pid) {
+        mkdirSync(dirname(served()), { recursive: true })
+        writeFileSync(served(), JSON.stringify({ pid: child.pid, commit }))
+      }
+      return
+    }
   }
-  throw new Error(`Canary's service did not start on port ${port()}`)
+  throw new Error(`Canary's service did not start on port ${canaryPort()}`)
 }
 
 export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS): Promise<string> {
@@ -87,7 +129,8 @@ export async function awaitReview(key: string, onPoll: (covered: number | null) 
       if (run.ended) return run.status
     } catch (error) {
       if (++errors > 30) throw error
-      await ensureCanary().catch(() => {})
+      // The review runs on the installed copy, so the service comes back on that copy, never an upgrade.
+      await startCanary(installedCanary()).catch(() => {})
     }
     await sleep(60_000)
   }
