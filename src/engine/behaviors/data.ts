@@ -11,8 +11,8 @@ import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionsPath, query, readConnections } from '../databases.js'
-import { canSandbox, dependencyBatches, ensureAnalysisEnv, formatResult, runAnalysis, runPreparation, versions, type AnalysisRun } from '../analysis.js'
-import { analyze, datasetRows, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
+import { canSandbox, dependencyBatches, ensureAnalysisEnv, formatResult, runAnalysis, runPreparation, versions, type AnalysisRun, type MissingEstimate } from '../analysis.js'
+import { analyze, datasetRows, estimateText, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
 import { RateLimited } from '../models.js'
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
@@ -32,18 +32,48 @@ const sourceIds = (paper: Parameters<Behavior['ready']>[0]) => [...datasetsOf(pa
 
 const PLAN_FIELDS = {
   field: str(), conventions: arr(str()), preparation: arr(str()),
-  analyses: arr(obj({ id: str(), claims: arr(str()), question: str(), method: str(), uncertainty: str(), assumptions: arr(str()), checks: arr(str()), datasets: arr(str()) })),
+  analyses: arr(obj({ id: str(), claims: arr(str()), question: str(), method: str(), uncertainty: str(), estimates: arr(obj({ what: str(), per: str() })), assumptions: arr(str()), checks: arr(str()), datasets: arr(str()) })),
 }
 const PLAN_SCHEMA = obj(PLAN_FIELDS)
 
-export const planText = (plan: PlannedAnalysis[]) => plan.map((a) => `${a.id} (for ${a.claims.join(', ') || 'the paper'}, on ${a.datasets.join(', ')}): ${a.question}\n  method: ${a.method}\n  uncertainty: ${a.uncertainty}\n  assumptions: ${a.assumptions.join('; ') || 'none named'}\n  checks: ${a.checks.join('; ') || 'none named'}`).join('\n')
+export const planText = (plan: PlannedAnalysis[]) => plan.map((a) => `${a.id} (for ${a.claims.join(', ') || 'the paper'}, on ${a.datasets.join(', ')}): ${a.question}\n  method: ${a.method}\n  uncertainty: ${a.uncertainty}\n  estimates: ${(a.estimates ?? []).map((e, i) => `(${i + 1}) ${estimateText(e)}`).join('; ') || 'none named'}\n  assumptions: ${a.assumptions.join('; ') || 'none named'}\n  checks: ${a.checks.join('; ') || 'none named'}`).join('\n')
 
 function toPlan(reply: any, datasetIds: string[]): PlannedAnalysis[] {
   return (reply.analyses ?? []).slice(0, 12).map((a: any, i: number) => ({
     id: /^P\d+$/.test(a.id) ? a.id : `P${i + 1}`, claims: (a.claims ?? []).map(String), question: String(a.question ?? ''), method: String(a.method ?? ''),
-    uncertainty: String(a.uncertainty ?? ''), assumptions: (a.assumptions ?? []).map(String), checks: (a.checks ?? []).map(String),
+    uncertainty: String(a.uncertainty ?? ''), estimates: (a.estimates ?? []).flatMap((e: any) => typeof e === 'string' ? (e ? [{ what: e, per: '' }] : []) : e?.what ? [{ what: String(e.what), per: String(e.per ?? '') }] : []), assumptions: (a.assumptions ?? []).map(String), checks: (a.checks ?? []).map(String),
     datasets: (a.datasets ?? []).map(String).filter((d: string) => datasetIds.includes(d)),
   })).filter((a: PlannedAnalysis, i: number, all: PlannedAnalysis[]) => a.question && all.findIndex((b) => b.id === a.id) === i)
+}
+
+/** A finding reports one of its analysis's planned estimates; what else an analysis computes belongs in a table. */
+/** Analyses planned with estimates: their findings are held to them (a plan saved before estimates is not). */
+const numbered = (items: PlannedAnalysis[]) => items.every((i) => i.estimates)
+
+/**
+ * What is wrong with a run's findings against its plan, if anything: each finding reports one of the planned estimates,
+ * and an estimate of one number has one finding. Whatever else an analysis computes belongs in a table.
+ */
+export function findingsProblem(item: PlannedAnalysis, run: AnalysisRun): string {
+  if (!run.ok || !item.estimates) return ''
+  const k = item.estimates.length
+  const stray = run.results.filter((r) => !Number.isInteger(r.estimate) || r.estimate! < 1 || r.estimate! > k)
+  if (stray.length) return k
+    ? `${stray.length} of its findings report none of its planned estimates, 1 to ${k} (for example ${stray.slice(0, 3).map((r) => r.name).join(', ')}): give each finding the number of the estimate it reports, and return what else the analysis computes as a table`
+    : 'its plan names no estimates, so it reports no findings: return what it computes as tables'
+  const crowded = item.estimates.flatMap((e, i) => !e.per && run.results.filter((r) => r.estimate === i + 1).length > 1 ? [i + 1] : [])
+  return crowded.length ? `estimate ${crowded.join(', ')} ${crowded.length > 1 ? 'are each one number' : 'is one number'}, but several findings report ${crowded.length > 1 ? 'them' : 'it'}: return one finding for ${crowded.length > 1 ? 'each' : 'it'}, and what else the analysis computes as a table` : ''
+}
+
+/** The planned estimates, or groups of one, a run did not give: the code's reason where it gave one. */
+export function missingEstimates(item: PlannedAnalysis, run: AnalysisRun): MissingEstimate[] {
+  const estimates = item.estimates ?? []
+  const given = new Set(run.results.map((r) => r.estimate))
+  // What the code said it could not give: an estimate of one number it gave has nothing missing, while a family can
+  // miss some of its groups beside the ones it gave.
+  const said = (run.missing ?? []).filter((m) => Number.isInteger(m.estimate) && m.estimate >= 1 && m.estimate <= estimates.length && (estimates[m.estimate - 1].per || !given.has(m.estimate)))
+  const silent = estimates.flatMap((_, i) => given.has(i + 1) || said.some((m) => m.estimate === i + 1) ? [] : [{ estimate: i + 1, why: 'the code returned no finding for it' }])
+  return [...said, ...silent].sort((x, y) => x.estimate - y.estimate)
 }
 
 /** The analyses the claims need, planned by the author to the standard of the data's field. */
@@ -66,7 +96,7 @@ export const planAnalysis: Behavior = {
 You are the author. Before the argument is planned, plan the analysis of the authors' data to the standard of its field. Nothing has been computed yet; plan, do not report.
 - field: the research field the analysis belongs to; conventions: that field's own requirements for preparing, analysing and reporting data like this (the standards, guidelines or established practices it follows), each as one sentence.
 - preparation: the steps that make the data analysable as the field requires (units, which observations are valid, how groups are formed), each with its reason.
-- analyses, at most 12, with ids P1, P2 …: what the claims need, including what could contradict them. Start with the descriptive statistics of each dataset and each group the claims compare: n, missing values, centre, spread and the quantiles the claims use. For each analysis give claims (the ids of the seed claims it serves), question, method (the estimator or test), uncertainty (how its confidence interval or test is computed, by a method valid for this data: for example a distribution-free interval for a quantile, or a block bootstrap when successive observations may be dependent), assumptions (what the method assumes), checks (how each assumption is checked on this data) and datasets (their ids).
+- analyses, at most 12, with ids P1, P2 …: what the claims need, including what could contradict them. Start with the descriptive statistics of each dataset and each group the claims compare: n, missing values, centre, spread and the quantiles the claims use. For each analysis give claims (the ids of the seed claims it serves), question, method (the estimator or test), uncertainty (how its confidence interval or test is computed, by a method valid for this data: for example a distribution-free interval for a quantile, or a block bootstrap when successive observations may be dependent), estimates (what it reports, each with what: a number a sentence of the paper states with its n and interval, and per: empty when it is one number, or the groups it is given for when it is a family, such as "each series" or "each of the deadlines 0.5, 1, 2 and 5 s"; a sweep over settings, or a curve, reports what answers its question about them, such as where the outcome crosses a target or how far each setting moves it, and keeps the full grid or curve whole as a table, which the evidence package holds and the paper never cites row by row), assumptions (what the method assumes), checks (how each assumption is checked on this data) and datasets (their ids).
 Plan only what the datasets can answer.${databasesOf(paper).length ? ` A DATABASE among the materials gives its data as extracts: name it (its id) among an analysis's datasets, and plan what can be computed from tables aggregated in the database (counts, sums, quantiles, bars by time), since its largest tables hold far more rows than an analysis can take in. The extracts are written next, from this plan.` : ''}
 
 ${briefBlock(paper, { fullSchema: true })}
@@ -100,6 +130,7 @@ export const reviewAnalysisPlan: Behavior = {
 You are a statistician reviewing the analysis plan below before any analysis runs, for a paper in ${a.field || 'its field'}. Hold it to the standard of that field and of sound statistical practice:
 - add the field's own requirements for preparing, analysing and reporting such data that the plan misses;
 - every estimate the paper will state needs its n and its uncertainty, computed by a method valid for this data (dependence between successive observations, small samples, heavy tails, several comparisons at once);
+- each analysis's estimates are what the paper will report from it: they must answer its question, each one number (per empty) or a family given for named groups (per names them), as a sentence states them; the cells of a sweep and the points of a curve are not estimates, since the analysis keeps them whole as a table;
 - every method's assumptions need a check on this data, and the plan must say what follows if a check fails;
 - reshape or remove anything the datasets cannot answer, and anything that would let the paper claim more than the data supports.
 Return the plan as it should run (every analysis, revised, with the same fields), the conventions and preparation as they should stand, and notes: what you changed and why, one sentence each.
@@ -280,10 +311,11 @@ ${briefBlock(paper)}`,
           behavior: 'analyze', target: items.map((i) => i.id).join(','), seat: 'author', family: seatFamily(paper, 'author'),
           prompt: `${HOUSE}
 
-Write the Python for each planned analysis below, exactly as the plan says. ${prep ? `Each is a function def run(prepared, data): prepared is what the shared preparation below returned, and data maps dataset ids (${ids}) to the raw DataFrames. Start from prepared and call the shared methods; never redefine them, and never prepare the data again.` : `Each is a function def run(data): where data maps dataset ids (${ids}) to pandas DataFrames with the columns the profiles give. Apply the preparation steps first.`} Import only numpy, scipy, pandas and statsmodels; read no files, use no network, draw nothing. Return {"results": [...], "checks": [...]}:
-- each result: name (short, unique within the analysis), value (a number computed from the data), unit ("share" for a proportion between 0 and 1, otherwise the unit), n (the observations behind it), count (for a share: how many met it), ci_low, ci_high, ci_level (the interval the plan asks for, computed by the method it names) and method (one plain sentence);
-- each check: assumption, method, statistic, p, holds (true or false) and note (what follows for the analysis).
-Never write a number from the profiles into the code, and never return a result the code did not compute from the data. Where the data cannot answer part of an analysis, return what it can answer and say why in a check.
+Write the Python for each planned analysis below, exactly as the plan says. ${prep ? `Each is a function def run(prepared, data): prepared is what the shared preparation below returned, and data maps dataset ids (${ids}) to the raw DataFrames. Start from prepared and call the shared methods; never redefine them, and never prepare the data again.` : `Each is a function def run(data): where data maps dataset ids (${ids}) to pandas DataFrames with the columns the profiles give. Apply the preparation steps first.`} Import only numpy, scipy, pandas and statsmodels; read no files, use no network, draw nothing. Return {"findings": [...], "tables": [...],${numbered(items) ? ' "missing": [...],' : ''} "checks": [...]}:
+- findings: ${numbered(items) ? `what the analysis's planned estimates call for, and nothing else: one finding for an estimate of one number, and one for each group of an estimate given per group. Each finding: estimate (the number of the planned estimate it reports), name` : 'each number the analysis computes that the paper may state. Each finding: name'} (short, unique within the analysis), value (a number computed from the data), unit ("share" for a proportion between 0 and 1, otherwise the unit), n (the observations behind it), count (for a share: how many met it), ci_low, ci_high, ci_level (the interval the plan asks for, computed by the method it names) and method (one plain sentence);
+- tables: everything else the analysis computes that a reader may want whole, such as the full grid of a sweep or a curve at every point. Each table: name, about (one sentence: what it holds), dims (the columns that place a row: the settings or groups) and rows (a pandas DataFrame, or a list of dicts). Tables are kept whole in the evidence package; the paper cites only the findings;
+${numbered(items) ? '- missing: each planned estimate, or group of one, the data cannot give: estimate (its number), group (for a group of an estimate given per group) and why;\n' : ''}- each check: assumption, method, statistic, p, holds (true or false) and note (what follows for the analysis).
+Never write a number from the profiles into the code, and never return a finding or a table the code did not compute from the data.
 
 ${context}
 ${prep ? `\nTHE SHARED PREPARATION AND METHODS (already written, run before each analysis):\n\`\`\`python\n${prep}\n\`\`\`\nIts report: ${JSON.stringify(a.prepare?.report ?? {})}\n` : ''}
@@ -306,7 +338,10 @@ ${briefBlock(paper)}`,
             }
             for (const item of group) {
               const code = String(codes.find((c: any) => c.id === item.id)?.code ?? '')
-              const run = code ? await runAnalysis(python, paper.path('analysis', item.id), code, data, prep) : { ok: false, results: [], checks: [], error: why, ms: 0 }
+              const ran: AnalysisRun = code ? await runAnalysis(python, paper.path('analysis', item.id), code, data, prep) : { ok: false, results: [], checks: [], error: why, ms: 0 }
+              // Findings are held to the plan; a run whose findings are not is written again, with what is wrong.
+              const problem = findingsProblem(item, ran)
+              const run = problem ? { ...ran, ok: false, error: problem } : ran
               runs[item.id] = { ...run, code, attempts: (runs[item.id]?.attempts ?? 0) + 1 }
             }
           }))
@@ -315,21 +350,30 @@ ${briefBlock(paper)}`,
         // What failed is written again once, with its error.
         const failed = a.plan.filter((p) => !runs[p.id]?.ok)
         if (failed.length) await attempt(failed, Object.fromEntries(failed.map((p) => [p.id, runs[p.id]?.error ?? 'it did not run'])))
-        a.runs = Object.fromEntries(Object.entries(runs).map(([id, r]) => [id, { ok: r.ok, code: r.code, results: r.results, checks: r.checks, error: r.error, attempts: r.attempts, ms: r.ms }]))
+        // A planned estimate with no finding is recorded as missing, with the code's reason where it gave one.
+        for (const p of a.plan) if (runs[p.id]?.ok) runs[p.id].missing = missingEstimates(p, runs[p.id])
+        a.runs = Object.fromEntries(Object.entries(runs).map(([id, r]) => [id, {
+          // A run that did not hold is not computed: nothing it returned is a result.
+          ok: r.ok, code: r.code, results: r.ok ? r.results : [], checks: r.ok ? r.checks : [],
+          tables: r.ok ? (r.tables ?? []).map((t) => ({ ...t, file: `analysis/${id}/${t.file}` })) : [], missing: r.ok ? r.missing ?? [] : [],
+          error: r.error, attempts: r.attempts, ms: r.ms,
+        }]))
         a.notComputed = a.plan.filter((p) => !runs[p.id]?.ok).map((p) => ({ id: p.id, question: p.question, why: runs[p.id]?.error ?? 'it did not run' }))
-        // Every number the code printed becomes a measurement the text can cite by its placeholder.
+        // Every finding becomes a measurement the text can cite by its placeholder; the tables stay whole in their files.
         const measurements: Record<string, Measurement> = {}
         let k = 0
         for (const p of a.plan) {
           for (const r of runs[p.id]?.ok ? runs[p.id].results : []) {
             const id = `A${++k}`
             const shown = formatResult(r)
-            measurements[id] = { id, analysis: p.id, name: r.name, value: shown.value, ...(shown.ci ? { ci: shown.ci } : {}), summary: `${p.id} ${shown.summary}`, n: r.n ?? 0 }
+            measurements[id] = { id, analysis: p.id, name: r.name, ...(r.estimate ? { estimate: r.estimate } : {}), value: shown.value, ...(shown.ci ? { ci: shown.ci } : {}), summary: `${p.id} ${shown.summary}`, n: r.n ?? 0 }
           }
         }
         s.measurements = measurements
+        const missed = a.plan.flatMap((p) => (a.runs?.[p.id]?.missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`))
+        if (missed.length) paper.note('analyze', `Estimates planned but not computed, so never reported as results: ${missed.join('; ')}`, true)
         if (a.notComputed.length) paper.note('analyze', `Planned but not computed, so never described in the paper: ${a.notComputed.map((n) => `${n.id} (${n.question}): ${n.why.split('\n').at(-1)}`).join('; ')}`, true)
-        paper.journal({ event: 'measured', behavior: 'analyze', mode: 'code', analyses: a.plan.length, results: k, failed: a.notComputed.map((n) => n.id) })
+        paper.journal({ event: 'measured', behavior: 'analyze', mode: 'code', analyses: a.plan.length, results: k, tables: Object.values(a.runs).reduce((n, r) => n + (r.tables?.length ?? 0), 0), failed: a.notComputed.map((n) => n.id) })
         paper.save()
       },
       // Without measurements the plan rests on the profiles alone.
