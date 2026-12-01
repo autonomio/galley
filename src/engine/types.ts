@@ -368,8 +368,11 @@ export interface DataAnalysis {
   /** code: the analyses ran as code in the sandbox; operations: galley's built-in operations measured instead. */
   mode: 'code' | 'operations'
   reviewed?: { family: Family; notes: string[] }
-  /** Each analysis as it ran: results are its findings; its tables are written whole to analysis/<id>/tables/ and described here. */
-  runs?: Record<string, { ok: boolean; code: string; results: AnalysisResult[]; checks: AssumptionCheck[]; tables?: AnalysisTable[]; missing?: MissingEstimate[]; error?: string; attempts: number; ms: number }>
+  /**
+   * Each analysis as it ran: results are its findings; its tables are written whole to analysis/<id>/tables/ and
+   * described here; defects are what a statistician still found wrong in its results once its code was written again.
+   */
+  runs?: Record<string, { ok: boolean; code: string; results: AnalysisResult[]; checks: AssumptionCheck[]; tables?: AnalysisTable[]; missing?: MissingEstimate[]; defects?: string[]; error?: string; attempts: number; ms: number }>
   /** The shared preparation every analysis starts from: its code, and what it reported (each step with the rows it kept, and the shared definitions). */
   prepare?: { ok: boolean; code: string; report?: { steps: { step: string; rows_before?: number; rows_after?: number; note: string }[]; definitions: string[] }; error?: string }
   /** Planned analyses that did not run: the paper never describes them. */
@@ -463,7 +466,8 @@ export interface PaperState {
   positioning: Positioning
   ideaReview?: IdeaReview
   directions: Direction[]
-  selectedDirection?: { id: string; reason: string }
+  /** The direction chosen; restated is how the plan restated it, once the work showed what the paper can support. */
+  selectedDirection?: { id: string; reason: string; restated?: { title: string; question: string; shift: string; by: string } }
   plan?: Plan
   works: Record<string, Work>
   candidates: Candidate[]

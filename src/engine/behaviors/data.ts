@@ -1,8 +1,10 @@
 // Measure, then argue, to the standard of the field. When the authors bring a
 // dataset, the author plans its analysis (the field's conventions, the data
 // preparation, and each analysis with its method, its uncertainty and the checks
-// of its assumptions); a statistician from another family reviews the plan; and
-// the analyses run as real code on this machine, sealed off from the network.
+// of its assumptions); a statistician from another family reviews the plan; the
+// analyses run as real code on this machine, sealed off from the network; and the
+// statistician reads what they gave against the plan while the code can still be
+// written again.
 // Every number the paper states about the data is filled in from what that code
 // printed, with its interval and its n; an analysis that did not run is never
 // described. Without a Python and a sandbox, galley's built-in operations measure
@@ -12,7 +14,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionsPath, query, readConnections } from '../databases.js'
 import { canSandbox, dependencyBatches, ensureAnalysisEnv, formatResult, runAnalysis, runPreparation, versions, type AnalysisRun, type MissingEstimate } from '../analysis.js'
-import { analyze, datasetRows, estimateText, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
+import { analyze, datasetRows, estimateText, preparedText, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
 import { RateLimited } from '../models.js'
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
@@ -74,6 +76,48 @@ export function missingEstimates(item: PlannedAnalysis, run: AnalysisRun): Missi
   const said = (run.missing ?? []).filter((m) => Number.isInteger(m.estimate) && m.estimate >= 1 && m.estimate <= estimates.length && (estimates[m.estimate - 1].per || !given.has(m.estimate)))
   const silent = estimates.flatMap((_, i) => given.has(i + 1) || said.some((m) => m.estimate === i + 1) ? [] : [{ estimate: i + 1, why: 'the code returned no finding for it' }])
   return [...said, ...silent].sort((x, y) => x.estimate - y.estimate)
+}
+
+/** What an analysis that ran gave, as a statistician reads it: its findings as the paper would state them, its checks, what it could not give and its tables. */
+export function resultsText(item: PlannedAnalysis, run: AnalysisRun): string {
+  const missing = missingEstimates(item, run)
+  return [
+    `Findings:\n${run.results.map((r) => `- ${r.estimate ? `(${r.estimate}) ` : ''}${formatResult(r).summary}`).join('\n') || '- none'}`,
+    `Checks:\n${run.checks.map((c) => `- ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.statistic !== undefined ? `, statistic ${Number(c.statistic.toPrecision(4))}` : ''}${c.p !== undefined ? `, p = ${c.p.toPrecision(2)}` : ''}). ${c.note}`).join('\n') || '- none'}`,
+    missing.length ? `Planned estimates it did not give:\n${missing.map((m) => `- (${m.estimate}) ${item.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`).join('\n')}` : '',
+    run.tables?.length ? `Tables, kept whole and never cited row by row:\n${run.tables.map((t) => `- ${t.name}: ${t.about} (${t.rows} rows; columns: ${t.columns.join(', ')})`).join('\n')}` : '',
+  ].filter(Boolean).join('\n')
+}
+
+/** What a statistician found reading an analysis's results: what is wrong in them, and the plan's description where it is wrong about what ran. */
+export interface Reading { defects: string[]; described: Pick<PlannedAnalysis, 'method' | 'uncertainty' | 'assumptions' | 'checks'> | null }
+
+/**
+ * A statistician from another family reads the analyses that ran against their plan, while their code can still be
+ * written again: what is wrong in their results, and where the plan describes something other than what ran.
+ */
+async function readResults(paper: Parameters<Behavior['ready']>[0], items: PlannedAnalysis[], runs: Record<string, AnalysisRun>, context: string): Promise<Record<string, Reading>> {
+  const ran = items.filter((i) => runs[i.id]?.ok)
+  if (!ran.length) return {}
+  const reply = await paper.ask<any>({
+    behavior: 'analyze', target: `results:${ran.map((i) => i.id).join(',')}`, seat: 'checker', family: seatFamily(paper, 'checker'),
+    prompt: `${HOUSE}
+
+You are a statistician. The analyses below were planned, reviewed and have now run as code on the authors' data, and the paper is about to be planned on what they gave. Read each one's results against its plan now, while its code can still be written again. For each analysis give its id and:
+- defects: each thing wrong in what it computed or reports, one sentence each, saying what would be right. Look for an interval of the wrong kind, level or width; an interval that says nothing (such as 0% to 100%); an interval on a number that is not estimated (an exact count, or a single observed instance); an n that is not the number of observations behind its number; an assumption check whose verdict contradicts its own statistic, p or note; a reason for a missing estimate that the data contradicts; a result that departs from a sound plan; a number its method cannot give. Leave out what holds and matters of style; an empty list when the results hold.
+- described: null when the plan describes what ran. Where the code did right but the plan's description is wrong about what ran (its method, its uncertainty, its assumptions or its checks, or a guess about the data that the results settle otherwise), give the method, uncertainty, assumptions and checks as they should stand, so that the paper's methods say what ran.
+
+${context}
+
+${ran.map((i) => `${planText([i])}\nWhat it gave:\n${resultsText(i, runs[i.id])}`).join('\n\n')}
+
+${briefBlock(paper)}`,
+    schema: obj({ analyses: arr(obj({ id: str(), defects: arr(str()), described: nobj({ method: str(), uncertainty: str(), assumptions: arr(str()), checks: arr(str()) }) })) }),
+  })
+  return Object.fromEntries((reply.analyses ?? []).filter((x: any) => ran.some((i) => i.id === x.id)).map((x: any) => [x.id, {
+    defects: (x.defects ?? []).map(String).filter(Boolean),
+    described: x.described?.method ? { method: String(x.described.method), uncertainty: String(x.described.uncertainty ?? ''), assumptions: (x.described.assumptions ?? []).map(String), checks: (x.described.checks ?? []).map(String) } : null,
+  }]))
 }
 
 /** The analyses the claims need, planned by the author to the standard of the data's field. */
@@ -320,12 +364,38 @@ Never write a number from the profiles into the code, and never return a finding
 ${context}
 ${prep ? `\nTHE SHARED PREPARATION AND METHODS (already written, run before each analysis):\n\`\`\`python\n${prep}\n\`\`\`\nIts report: ${JSON.stringify(a.prepare?.report ?? {})}\n` : ''}
 ${planText(items)}
-${Object.keys(errors).some((id) => errors[id]) ? `\nThese analyses failed when they ran; fix each:\n${Object.entries(errors).filter(([, e]) => e).map(([id, e]) => `${id}: ${e}`).join('\n')}` : ''}
+${Object.keys(errors).some((id) => errors[id]) ? `\nThese analyses failed when they ran, or what they gave was found wrong; fix each:\n${Object.entries(errors).filter(([, e]) => e).map(([id, e]) => `${id}: ${e}`).join('\n')}` : ''}
 
 ${briefBlock(paper)}`,
           schema: obj({ analyses: arr(obj({ id: str(), code: str() })) }),
         })).analyses ?? []
-        const runs: Record<string, AnalysisRun & { code: string; attempts: number }> = {}
+        type Ran = AnalysisRun & { code: string; attempts: number; defects?: string[] }
+        const runs: Record<string, Ran> = {}
+        // What a statistician sent back, as it first ran: it stands, with what was found, if the code written again does not run.
+        const sentBack: Record<string, Ran> = {}
+        const reading = `${context}${preparedText(a.prepare) ? `\nThe shared preparation every analysis started from, as it ran:\n${preparedText(a.prepare)}` : ''}`
+        // A statistician reads what ran against its plan while the code can still be written again: what is wrong goes
+        // back through the one rewrite every analysis has, and what the last reading still finds stays on the record.
+        const read = async (group: PlannedAnalysis[], last: boolean) => {
+          let readings: Record<string, Reading>
+          try { readings = await readResults(paper, group, runs, reading) } catch (error) {
+            if (error instanceof RateLimited) throw error
+            paper.note('analyze', `No statistician could read what ${group.map((g) => g.id).join(', ')} gave: ${(error as Error).message.slice(0, 300)}`)
+            return
+          }
+          for (const item of group) {
+            const run = runs[item.id]
+            const found = readings[item.id]
+            if (!run?.ok || !found) continue
+            // The methods are written from the plan, so the plan says what ran.
+            if (found.described) Object.assign(item, found.described)
+            if (!found.defects.length) continue
+            if (last) { run.defects = found.defects; continue }
+            sentBack[item.id] = { ...run, defects: found.defects }
+            runs[item.id] = { ...run, ok: false, error: `it ran, but a statistician reading what it gave against its plan found it wrong: ${found.defects.map((d, i) => `(${i + 1}) ${d}`).join(' ')}` }
+          }
+          if (Object.keys(readings).length) paper.journal({ event: 'results-read', analyses: Object.keys(readings), defects: Object.fromEntries(Object.entries(readings).filter(([, r]) => r.defects.length).map(([id, r]) => [id, r.defects.length])), described: Object.keys(readings).filter((id) => readings[id].described), last })
+        }
         // Analyses that build on one another are written together; the rest a few to a call, side by side.
         const attempt = async (items: PlannedAnalysis[], errors?: Record<string, string>) => {
           await Promise.all(dependencyBatches(items, CODE_BATCH, CODE_BATCH + 1).map(async (group) => {
@@ -344,18 +414,27 @@ ${briefBlock(paper)}`,
               const run = problem ? { ...ran, ok: false, error: problem } : ran
               runs[item.id] = { ...run, code, attempts: (runs[item.id]?.attempts ?? 0) + 1 }
             }
+            await read(group, !!errors)
           }))
         }
         await attempt(a.plan)
-        // What failed is written again once, with its error.
+        // What failed, or was found wrong, is written again once, with what was wrong.
         const failed = a.plan.filter((p) => !runs[p.id]?.ok)
         if (failed.length) await attempt(failed, Object.fromEntries(failed.map((p) => [p.id, runs[p.id]?.error ?? 'it did not run'])))
+        // A run sent back whose code, written again, did not run stands as it first ran, with what was found wrong in it.
+        // It runs again so that the script and tables on disk are the ones its results came from.
+        for (const [id, first] of Object.entries(sentBack)) {
+          if (runs[id]?.ok) continue
+          const again = await runAnalysis(python, paper.path('analysis', id), first.code, data, prep)
+          if (again.ok) runs[id] = { ...again, code: first.code, attempts: runs[id]?.attempts ?? first.attempts, defects: first.defects }
+        }
         // A planned estimate with no finding is recorded as missing, with the code's reason where it gave one.
         for (const p of a.plan) if (runs[p.id]?.ok) runs[p.id].missing = missingEstimates(p, runs[p.id])
         a.runs = Object.fromEntries(Object.entries(runs).map(([id, r]) => [id, {
           // A run that did not hold is not computed: nothing it returned is a result.
           ok: r.ok, code: r.code, results: r.ok ? r.results : [], checks: r.ok ? r.checks : [],
           tables: r.ok ? (r.tables ?? []).map((t) => ({ ...t, file: `analysis/${id}/${t.file}` })) : [], missing: r.ok ? r.missing ?? [] : [],
+          ...(r.ok && r.defects?.length ? { defects: r.defects } : {}),
           error: r.error, attempts: r.attempts, ms: r.ms,
         }]))
         a.notComputed = a.plan.filter((p) => !runs[p.id]?.ok).map((p) => ({ id: p.id, question: p.question, why: runs[p.id]?.error ?? 'it did not run' }))
@@ -373,6 +452,8 @@ ${briefBlock(paper)}`,
         const missed = a.plan.flatMap((p) => (a.runs?.[p.id]?.missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`))
         if (missed.length) paper.note('analyze', `Estimates planned but not computed, so never reported as results: ${missed.join('; ')}`, true)
         if (a.notComputed.length) paper.note('analyze', `Planned but not computed, so never described in the paper: ${a.notComputed.map((n) => `${n.id} (${n.question}): ${n.why.split('\n').at(-1)}`).join('; ')}`, true)
+        const wrong = a.plan.filter((p) => a.runs?.[p.id]?.defects?.length)
+        if (wrong.length) paper.note('analyze', `What a statistician found wrong in the results that the code, written again, did not put right, so the paper rests nothing on it: ${wrong.map((p) => `${p.id}: ${a.runs![p.id].defects!.join(' ')}`).join('; ')}`, true)
         paper.journal({ event: 'measured', behavior: 'analyze', mode: 'code', analyses: a.plan.length, results: k, tables: Object.values(a.runs).reduce((n, r) => n + (r.tables?.length ?? 0), 0), failed: a.notComputed.map((n) => n.id) })
         paper.save()
       },

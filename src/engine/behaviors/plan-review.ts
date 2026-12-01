@@ -13,7 +13,7 @@ import { BLUEPRINT, HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
 import type { Family, PlanFinding } from '../types.js'
-import { activeClaims, briefBlock, live, noteForAuthors, seatFamily } from './common.js'
+import { activeClaims, briefBlock, directionField, directionRule, live, noteForAuthors, restateDirection, seatFamily } from './common.js'
 import { planText } from './data.js'
 import { applyClaims, applyOutline, claimRules, KINDS, outlineRules, positioningBlock } from './front.js'
 import { designSimulations } from './simulate.js'
@@ -95,6 +95,7 @@ Return the whole plan as it should stand:
 - working_title: a plain working title.
 - noun: the name the paper gives its central idea, method or artifact, if it has one (else an empty string).
 - opens: 3 to 6 concrete next papers strangers could write because this one exists.
+${directionRule(paper)}
 ${claimRules(paper, true)}
 ${outlineRules(paper)}
 - answers: for each finding (${found.map((f) => f.id).join(', ')}), whether it was fixed or rebutted, and how.
@@ -106,9 +107,11 @@ ${dossier(paper)}`,
       sections: arr(obj({ id: str(), title: str(), purpose: str(), claim_ids: arr(str()), words: int(), figures: arr(obj({ id: str(), caption: str(), spec: str() })) })),
       style: str(), glossary: arr(str()),
       answers: arr(obj({ id: str(), action: enm(['fixed', 'rebutted']), how: str() })),
+      ...directionField(paper),
     }),
   })
   s.plan = { ...s.plan!, thesis: reply.thesis || s.plan!.thesis, workingTitle: reply.working_title || s.plan!.workingTitle, noun: reply.noun ?? s.plan!.noun, opens: reply.opens?.length ? reply.opens : s.plan!.opens }
+  restateDirection(paper, reply.direction, 'plan-review')
   applyClaims(paper, reply.claims ?? [], 'plan-review')
   if (reply.sections?.length) applyOutline(paper, reply)
   for (const f of found) {

@@ -129,4 +129,54 @@ describe.skipIf(!python || !canSandbox())('measuring the data', () => {
     expect(run.missing).toEqual([{ estimate: 2, group: 'series c', why: 'too few delays for the 99.9th percentile' }])
     expect(measurementsBlock(paper).length).toBeLessThan(5000)
   })
+
+  // The first version gives the median an interval that says nothing.
+  const VACUOUS = `
+def run(data):
+    d = data["M1"]["delay"]
+    return {"findings": [{"estimate": 1, "name": "median", "value": float(d.median()), "unit": "ms", "n": int(d.size), "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95, "method": "sample median"}], "checks": []}`
+  const PLAIN = VACUOUS.replace(', "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95', '')
+  const FOUND = 'The 95% CI of 0 ms to 1,000 ms says nothing about the median; report it without an interval, as the plan asks.'
+
+  /** Measures one median, with the rewrite given, while a statistician finds the first version's interval wrong. */
+  async function measured(rewrite: string) {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const file = join(dir, 'delays.csv')
+    writeFileSync(file, `series,delay\n${['a', 'b'].flatMap((k) => Array.from({ length: 50 }, (_, i) => `${k},${100 + i}`)).join('\n')}\n`)
+    const { materials, datasets } = await addDatasets(join(dir, 'p'), [{ name: 'Delays', files: [file], producedBy: 'authors' }])
+    const paper = Paper.create(join(dir, 'p'), 'seed', { materials, datasets })
+    paper.state.analysis = { field: 'telecommunications', conventions: [], preparation: [], mode: 'code', reviewed: { family: 'gemini', notes: [] }, plan: [{ ...P1, estimates: [{ what: 'the median delay of all series', per: '' }] }] }
+    const asked: { target: string; prompt: string }[] = []
+    paper.ask = (async (o: { target: string; prompt: string }) => {
+      asked.push(o)
+      if (o.target === 'preparation') return { code: '' }
+      if (o.target === 'results:P1') return asked.filter((x) => x.target === o.target).length > 1
+        ? { analyses: [{ id: 'P1', defects: [], described: null }] }
+        : { analyses: [{ id: 'P1', defects: [FOUND], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
+      return { analyses: [{ id: 'P1', code: asked.filter((x) => x.target === 'P1').length > 1 ? rewrite : VACUOUS }] }
+    }) as Paper['ask']
+    const before = process.env.GALLEY_ANALYSIS_PYTHON
+    process.env.GALLEY_ANALYSIS_PYTHON = python
+    try { await analyzeData.ready(paper)[0].run() } finally { if (before === undefined) delete process.env.GALLEY_ANALYSIS_PYTHON; else process.env.GALLEY_ANALYSIS_PYTHON = before }
+    return { paper, asked }
+  }
+
+  it('has a statistician read what ran against its plan: what is wrong is written again, and the plan says what ran', async () => {
+    const { paper, asked } = await measured(PLAIN)
+    const [read, again] = [asked.find((x) => x.target === 'results:P1')!, asked.filter((x) => x.target === 'P1')[1]]
+    expect(read.prompt).toContain('(1) median: 124.5 ms (95% CI 0 ms to 1,000 ms), n = 100; sample median')
+    expect(again.prompt).toContain(`found it wrong: (1) ${FOUND}`)
+    expect(again.prompt).toContain('method: the sample median of all delays')
+    expect(asked.filter((x) => x.target === 'results:P1')).toHaveLength(2)
+    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, attempts: 2 })
+    expect(paper.state.analysis!.runs!.P1.defects).toBeUndefined()
+    expect(paper.state.measurements!.A1.ci).toBeUndefined()
+  })
+
+  it('keeps what first ran, with what was found wrong in it, when the code written again does not run', async () => {
+    const { paper } = await measured('def run(data):\n    raise ValueError("no median")')
+    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [FOUND] })
+    expect(readFileSync(paper.path('analysis/P1/analysis.py'), 'utf8')).toContain('"ci_high": 1000.0')
+    expect(measurementsBlock(paper)).toContain(`RESULTS A STATISTICIAN FOUND WRONG, which the code, written again, did not put right; the paper rests nothing on what they touch: P1: ${FOUND}`)
+  })
 })
