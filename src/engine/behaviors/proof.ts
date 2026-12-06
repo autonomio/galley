@@ -14,7 +14,7 @@ import { reviewBlocks } from '../literature.js'
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
 import { fillPlaceholders, productionRecord, type Record_ } from '../record.js'
-import { availabilityBlock, contentHash, FIGURE_WIDTHS, TABLE_LEVELS, tableKey, writeSignoff } from '../render.js'
+import { availabilityBlock, contentHash, FIGURE_WIDTHS, printedSections, TABLE_LEVELS, tableKey, writeSignoff } from '../render.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
 import { applyExact, citedKeys, squash } from '../text.js'
@@ -367,7 +367,7 @@ ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page
               else left.push(keep(d))
             } else left.push(keep(d))
           }
-          const outline = (s.outline?.sections ?? []).map((sec, i) => `${i + 1} ${sec.title}`).join('\n')
+          const outline = printedSections(paper).map((sec, i) => `${i + 1} ${sec.title}`).join('\n')
           const figures = shown.map((f, i) => `Figure ${i + 1}: ${f.caption}`).join('\n')
           const tableList = tables.map((t, i) => `Table ${i + 1}: ${t.caption || '(no caption)'}`).join('\n')
           for (const [sectionId, found] of prose) {

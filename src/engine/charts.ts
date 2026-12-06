@@ -77,7 +77,9 @@ const READS_AS_NUMBER = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$|^\s*[+-
  */
 export function panelLabels(panel: ChartPanel): string[] {
   const labels = panel.data.map((ref, i) => panel.labels[i] || ref)
-  return labels.some((l) => READS_AS_NUMBER.test(l)) ? labels.map((l) => `${groupOf(panel)} ${l}`) : labels
+  // A group name with no letter in it (2025) would read as a number too.
+  const name = /\p{L}/u.test(groupOf(panel)) ? groupOf(panel) : 'Run'
+  return labels.some((l) => READS_AS_NUMBER.test(l)) ? labels.map((l) => `${name} ${l}`) : labels
 }
 
 /** The rows a panel draws, and what each column holds, or why it cannot be drawn. */

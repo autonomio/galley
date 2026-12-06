@@ -355,8 +355,8 @@ export function applyClaims(paper: Paper, claims: any[], behavior: string): void
   }
 }
 
-/** A section title that names a review of the literature. */
-const REVIEWS_LITERATURE = /\b(literature|systematic|targeted|scoping|narrative)\s+review\b|\brelated\s+work\b|\breview\s+of\s+(the\s+)?literature\b/i
+/** A section title that is a review of the literature, and nothing else ("Benchmarking Systematic Review Tools" is not). */
+const REVIEWS_LITERATURE = /^((background|context)\s+and\s+)?((targeted|systematic|scoping|narrative)\s+)?(literature\s+review|review\s+of\s+(the\s+)?(literature|prior\s+work)|related\s+work|prior\s+work)\.?$/i
 
 /** An outline as a model returned it, applied: its sections, the review section in its place, its figures, its style and glossary. */
 export function applyOutline(paper: Paper, reply: any): void {

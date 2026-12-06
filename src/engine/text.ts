@@ -22,20 +22,33 @@ export interface Edit {
 }
 
 /**
- * Markup only one of the paper's outputs reads: Pandoc's raw blocks and spans ({=latex}, {=typst} …), and TeX commands
- * outside math and code. The PDF and the Word file drop them, so whatever they carry prints as nothing there.
+ * Markup only one of the paper's outputs reads: Pandoc's raw blocks and spans (```{=latex}, `…`{=typst}), and TeX
+ * commands outside math and code. The PDF and the Word file drop them, so whatever they carry prints as nothing there.
  */
 export function rawMarkup(text: string): string[] {
-  const raw = text.match(/\{=[A-Za-z]+\}/g) ?? []
-  const prose = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/\$\$[\s\S]*?\$\$/g, ' ').replace(/\$[^$\n]+\$/g, ' ')
+  const raw = [...text.matchAll(/```\s*(\{=[A-Za-z]+\})|`[^`\n]*`(\{=[A-Za-z]+\})/g)].map((m) => m[1] ?? m[2])
+  const prose = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/\\\$/g, ' ').replace(/\$\$[\s\S]*?\$\$/g, ' ').replace(/\$[^$\n]+\$/g, ' ')
   return [...raw, ...(prose.match(/\\[A-Za-z]+/g) ?? [])]
 }
 
-/** Apply an exact edit only when its old text occurs exactly once, and never one that adds markup only one output reads. */
+/** Whether a text, once changed, holds more markup that only one output reads than it did. */
+function addsRawMarkup(before: string, after: string): boolean {
+  const count = (text: string) => rawMarkup(text).reduce((seen, m) => seen.set(m, (seen.get(m) ?? 0) + 1), new Map<string, number>())
+  const had = count(before)
+  return [...count(after)].some(([m, n]) => n > (had.get(m) ?? 0))
+}
+
+/**
+ * Apply an exact edit only when its old text occurs exactly once, and never one that adds markup only one output reads,
+ * judged on the whole text so that a command inside an equation the text already has is still mathematics.
+ */
 export function applyExact(text: string, edit: Edit): string | null {
+  const after = placeExact(text, edit)
+  return after !== null && addsRawMarkup(text, after) ? null : after
+}
+
+function placeExact(text: string, edit: Edit): string | null {
   if (!edit.old) return null
-  const before = new Set(rawMarkup(edit.old))
-  if (rawMarkup(edit.new).some((m) => !before.has(m))) return null
   const first = text.indexOf(edit.old)
   if (first < 0 || text.indexOf(edit.old, first + 1) >= 0) {
     // Tolerate a quote that differs only in whitespace, when that is still unique (and short enough to match that way).

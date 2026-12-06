@@ -23,7 +23,7 @@ import { fillPlaceholders, productionRecord, type Record_ } from './record.js'
 import { software, sourceStatement } from './self.js'
 import { authorsNamed, authorYear, escapeUnknownCitations, squash } from './text.js'
 import type { Annotation, AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
-import type { AuthorNote, Claim, Family, Finding, Work } from './types.js'
+import type { AuthorNote, Claim, Family, Finding, Section, Work } from './types.js'
 
 function exec(cmd: string, args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => error ? reject(new Error(`${cmd} ${args.slice(0, 3).join(' ')}: ${stderr || error.message}`)) : resolve(stdout)))
@@ -483,6 +483,12 @@ export function availabilityBlock(paper: Paper): PrintedBlock {
   }
 }
 
+/** The sections the paper prints, in order: a section with no text and no figure prints no heading, a hole in the paper. */
+export function printedSections(paper: Paper): Section[] {
+  const s = paper.state
+  return (s.outline?.sections ?? []).filter((section) => (s.passages[section.id]?.text ?? '').trim() || s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file))
+}
+
 export async function buildManuscript(paper: Paper): Promise<{ markdown: string; refs: Record<string, unknown>[]; record: Record_ }> {
   const s = paper.state
   const record = productionRecord(paper)
@@ -512,11 +518,9 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   ].join('\n')
   const body: string[] = []
   const unknown: string[] = []
-  const sections = s.outline?.sections ?? []
+  const sections = printedSections(paper)
   const numbered = numberEquations(sections.map((section) => s.passages[section.id]?.text ?? ''))
   for (const [i, section] of sections.entries()) {
-    // A section with no text prints no heading: a numbered heading with nothing under it is a hole in the paper.
-    if (!numbered[i].trim() && !s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file)) continue
     const filled = fillPlaceholders(numbered[i], record)
     unknown.push(...filled.unknown)
     // The Limitations section prints after the conclusion without a number, so no section's number moves.
