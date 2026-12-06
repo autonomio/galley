@@ -21,9 +21,21 @@ export interface Edit {
   new: string
 }
 
-/** Apply an exact edit only when its old text occurs exactly once. */
+/**
+ * Markup only one of the paper's outputs reads: Pandoc's raw blocks and spans ({=latex}, {=typst} …), and TeX commands
+ * outside math and code. The PDF and the Word file drop them, so whatever they carry prints as nothing there.
+ */
+export function rawMarkup(text: string): string[] {
+  const raw = text.match(/\{=[A-Za-z]+\}/g) ?? []
+  const prose = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/\$\$[\s\S]*?\$\$/g, ' ').replace(/\$[^$\n]+\$/g, ' ')
+  return [...raw, ...(prose.match(/\\[A-Za-z]+/g) ?? [])]
+}
+
+/** Apply an exact edit only when its old text occurs exactly once, and never one that adds markup only one output reads. */
 export function applyExact(text: string, edit: Edit): string | null {
   if (!edit.old) return null
+  const before = new Set(rawMarkup(edit.old))
+  if (rawMarkup(edit.new).some((m) => !before.has(m))) return null
   const first = text.indexOf(edit.old)
   if (first < 0 || text.indexOf(edit.old, first + 1) >= 0) {
     // Tolerate a quote that differs only in whitespace, when that is still unique (and short enough to match that way).

@@ -515,6 +515,8 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   const sections = s.outline?.sections ?? []
   const numbered = numberEquations(sections.map((section) => s.passages[section.id]?.text ?? ''))
   for (const [i, section] of sections.entries()) {
+    // A section with no text prints no heading: a numbered heading with nothing under it is a hole in the paper.
+    if (!numbered[i].trim() && !s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file)) continue
     const filled = fillPlaceholders(numbered[i], record)
     unknown.push(...filled.unknown)
     // The Limitations section prints after the conclusion without a number, so no section's number moves.

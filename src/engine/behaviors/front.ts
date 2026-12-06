@@ -355,22 +355,29 @@ export function applyClaims(paper: Paper, claims: any[], behavior: string): void
   }
 }
 
+/** A section title that names a review of the literature. */
+const REVIEWS_LITERATURE = /\b(literature|systematic|targeted|scoping|narrative)\s+review\b|\brelated\s+work\b|\breview\s+of\s+(the\s+)?literature\b/i
+
 /** An outline as a model returned it, applied: its sections, the review section in its place, its figures, its style and glossary. */
 export function applyOutline(paper: Paper, reply: any): void {
   const s = paper.state
+  const placesReview = paper.config.literatureReview === true && s.literature?.status !== 'failed'
+  // The review section galley places is the paper's one review of the literature: an outline section reviewing it as
+  // well would print beside it with nothing written in it. Its load-bearing claims are placed below like any left out.
   const sections = (reply.sections ?? []).map((sec: any, i: number) => ({
     id: `S${i + 1}`, title: String(sec.title).replace(/^\d+(\.\d+)*\.?\s+/, ''), purpose: sec.purpose,
     claimIds: (sec.claim_ids ?? []).filter((id: string) => claim(paper, id)), words: Math.max(150, Number(sec.words) || 600),
     figureIds: (sec.figures ?? []).map((f: any) => f.id),
-  }))
+  })).filter((sec: { title: string }) => !placesReview || !REVIEWS_LITERATURE.test(sec.title))
   s.outline = { sections, style: reply.style, glossary: reply.glossary ?? [] }
   // The systematic review gets its own section after the introduction; its findings fill it once Canary is done.
-  if (paper.config.literatureReview === true && s.literature?.status !== 'failed') {
+  if (placesReview) {
     s.outline.sections = withReviewSection(s.outline.sections, paper.config.words)
     const review = s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)
     if (review && s.literature?.status === 'done') review.claimIds = s.literature.claimIds ?? []
   }
-  s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const }))).slice(0, 3)
+  s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const })))
+    .filter((f: { sectionId: string }) => sections.some((sec: { id: string }) => sec.id === f.sectionId)).slice(0, 3)
   const placed = new Set(sections.flatMap((sec: { claimIds: string[] }) => sec.claimIds))
   const missing = activeClaims(paper).filter((c) => c.loadBearing && !placed.has(c.id))
   if (missing.length) {

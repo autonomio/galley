@@ -1,0 +1,55 @@
+// What a reader of the printed paper sees: no edit may write markup the PDF and the
+// Word file drop, a chart's run never splits because its label looks like a number,
+// and no section heading prints with nothing under it.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { applyOutline } from '../../src/engine/behaviors/front.js'
+import { panelLabels } from '../../src/engine/charts.js'
+import { Paper } from '../../src/engine/paper.js'
+import { buildManuscript } from '../../src/engine/render.js'
+import { applyExact } from '../../src/engine/text.js'
+import type { ChartPanel, Claim } from '../../src/engine/types.js'
+
+let dir = ''
+afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
+
+describe('the printed paper', () => {
+  it('makes no edit that adds raw LaTeX or Typst, and still makes one that adds mathematics', () => {
+    const cell = '| Minimum | {{data.A4}} |'
+    expect(applyExact(cell, { old: '{{data.A4}}', new: '`\\galleyTableCellNumber[{{data.A4}}]`{=latex}' })).toBeNull()
+    expect(applyExact(cell, { old: '| Minimum |', new: '```{=typst}\n#v(1em)\n```\n| Minimum |' })).toBeNull()
+    expect(applyExact(cell, { old: 'Minimum', new: '\\textbf{Minimum}' })).toBeNull()
+    expect(applyExact(cell, { old: 'Minimum', new: 'Minimum $\\rho$' })).toBe('| Minimum $\\rho$ | {{data.A4}} |')
+  })
+
+  it('reads a chart label that looks like a number as text, so one run never splits into two panels', () => {
+    const panel = (labels: string[]) => ({ kind: 'hist', data: ['sim:S1:sum', 'sim:S2:sum'], labels, group: 'Rank correlation' }) as unknown as ChartPanel
+    expect(panelLabels(panel(['−0.75', '+0.75']))).toEqual(['Rank correlation −0.75', 'Rank correlation +0.75'])
+    expect(panelLabels(panel(['Old software', 'New software']))).toEqual(['Old software', 'New software'])
+  })
+
+  it('keeps one review of the literature, and prints no heading for a section with no text', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'Street trees die young.')
+    paper.config.literatureReview = true
+    paper.state.claims = [{ id: 'C1', text: 'Soil volume sets lifespan.', kind: 'contribution', seedQuote: '', origin: 'seed', need: 'internal', loadBearing: true, dependsOn: [], status: 'internal', history: [] } as Claim]
+    applyOutline(paper, {
+      sections: [
+        { id: 'S1', title: 'Introduction', purpose: 'Sets out the question.', claim_ids: [], words: 600, figures: [] },
+        { id: 'S2', title: 'Targeted Literature Review', purpose: 'Reviews prior work.', claim_ids: ['C1'], words: 600, figures: [] },
+        { id: 'S3', title: 'Discussion', purpose: 'Weighs the result.', claim_ids: [], words: 600, figures: [] },
+      ],
+      style: '', glossary: [],
+    })
+    const titles = paper.state.outline!.sections.map((sec) => sec.title)
+    expect(titles.filter((t) => /review/i.test(t))).toEqual(['Literature Review'])
+    expect(paper.state.outline!.sections.find((sec) => sec.title === 'Discussion')!.claimIds).toContain('C1')
+
+    paper.state.passages = { S1: { text: 'Why trees die.' }, S3: { text: 'What follows.' } } as unknown as typeof paper.state.passages
+    const { markdown } = await buildManuscript(paper)
+    expect(markdown).toContain('# Introduction')
+    expect(markdown).not.toContain('# Literature Review')
+  })
+})
