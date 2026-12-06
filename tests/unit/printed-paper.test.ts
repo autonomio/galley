@@ -51,5 +51,9 @@ describe('the printed paper', () => {
     const { markdown } = await buildManuscript(paper)
     expect(markdown).toContain('# Introduction')
     expect(markdown).not.toContain('# Literature Review')
+
+    // An outline whose every section reviews the literature keeps them, and still places its load-bearing claim.
+    applyOutline(paper, { sections: [{ id: 'S1', title: 'Literature Review', purpose: 'Reviews prior work.', claim_ids: [], words: 600, figures: [] }], style: '', glossary: [] })
+    expect(paper.state.outline!.sections.flatMap((sec) => sec.claimIds)).toContain('C1')
   })
 })
