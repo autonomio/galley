@@ -67,10 +67,26 @@ const TAKEN = new Set(['row', 'value', 'x', 'label', 'estimate', 'lower', 'upper
 /** Series colours that stay legible on white and apart from one another, in the order the series come. */
 const SERIES_COLORS = ['primary', 'secondary', '#7D5595']
 
+/** What pandas reads as a number, or as a missing value, in a CSV cell. */
+const READS_AS_NUMBER = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$|^\s*[+-]?(inf|infinity|nan)\s*$|^(#N\/A|#N\/A N\/A|#NA|-1\.#IND|-1\.#QNAN|1\.#IND|1\.#QNAN|<NA>|N\/A|NA|NULL|None|n\/a|null)$/i
+
+/**
+ * The labels a panel's runs print under. Astetik reads a panel's data as CSV, where a label that looks like a number
+ * (+0.75) is read as one in some stretches of a long file and as text in others, so one run splits into two panels.
+ * Where any label of a panel would read so, every label carries the panel's group name in front and reads as text.
+ */
+export function panelLabels(panel: ChartPanel): string[] {
+  const labels = panel.data.map((ref, i) => panel.labels[i] || ref)
+  // A group name with no letter in it (2025) would read as a number too.
+  const name = /\p{L}/u.test(groupOf(panel)) ? groupOf(panel) : 'Run'
+  return labels.some((l) => READS_AS_NUMBER.test(l)) ? labels.map((l) => `${name} ${l}`) : labels
+}
+
 /** The rows a panel draws, and what each column holds, or why it cannot be drawn. */
 export function panelRows(paper: Paper, panel: ChartPanel): { rows: Row[]; describe: Record<string, string> } | { problem: string } {
   const runs = new Map(runsOf(paper).map((run) => [run.id, run]))
-  const label = (i: number) => panel.labels[i] || panel.data[i]
+  const labels = panelLabels(panel)
+  const label = (i: number) => labels[i]
   const group = groupOf(panel)
   const rows: Row[] = []
   if (panel.kind === 'hist') {
@@ -224,7 +240,7 @@ export function chartManifest(panel?: ChartPanel, options: Set<string> = new Set
   const font = process.env.GALLEY_CHART_FONT
   const categories: Record<string, string> = {}
   // Each series a legend tells apart has its own colour; the two ends of a band keep apart from the mean and from each other.
-  if (panel?.kind === 'line' && panel.data.length > 1) panel.data.forEach((ref, i) => { categories[panel.labels[i] || ref] = SERIES_COLORS[i % SERIES_COLORS.length] })
+  if (panel?.kind === 'line' && panel.data.length > 1) panelLabels(panel).forEach((label, i) => { categories[label] = SERIES_COLORS[i % SERIES_COLORS.length] })
   else if (panel?.kind === 'line' && !options.has('band')) Object.assign(categories, { [LINE.mean]: 'primary', [LINE.lower]: '#6E7F96', [LINE.upper]: '#8C6E4A' })
   const facets = panel?.kind === 'hist' && panel.data.length > 1 ? panel.data.length : 1
   return {

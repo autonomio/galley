@@ -355,26 +355,36 @@ export function applyClaims(paper: Paper, claims: any[], behavior: string): void
   }
 }
 
+/** A section title that is a review of the literature, and nothing else ("Benchmarking Systematic Review Tools" is not). */
+const REVIEWS_LITERATURE = /^((background|context)\s+and\s+)?((targeted|systematic|scoping|narrative)\s+)?(literature\s+review|review\s+of\s+(the\s+)?(literature|prior\s+work)|related\s+work|prior\s+work)\.?$/i
+
 /** An outline as a model returned it, applied: its sections, the review section in its place, its figures, its style and glossary. */
 export function applyOutline(paper: Paper, reply: any): void {
   const s = paper.state
-  const sections = (reply.sections ?? []).map((sec: any, i: number) => ({
+  const placesReview = paper.config.literatureReview === true && s.literature?.status !== 'failed'
+  const outlined = (reply.sections ?? []).map((sec: any, i: number) => ({
     id: `S${i + 1}`, title: String(sec.title).replace(/^\d+(\.\d+)*\.?\s+/, ''), purpose: sec.purpose,
     claimIds: (sec.claim_ids ?? []).filter((id: string) => claim(paper, id)), words: Math.max(150, Number(sec.words) || 600),
     figureIds: (sec.figures ?? []).map((f: any) => f.id),
   }))
+  // The review section galley places is the paper's one review of the literature: an outline section reviewing it as
+  // well would print beside it with nothing written in it. Its load-bearing claims are placed below like any left out,
+  // so an outline whose every section reviews the literature keeps its sections.
+  const kept = outlined.filter((sec: { title: string }) => !placesReview || !REVIEWS_LITERATURE.test(sec.title))
+  const sections = kept.length ? kept : outlined
   s.outline = { sections, style: reply.style, glossary: reply.glossary ?? [] }
   // The systematic review gets its own section after the introduction; its findings fill it once Canary is done.
-  if (paper.config.literatureReview === true && s.literature?.status !== 'failed') {
+  if (placesReview) {
     s.outline.sections = withReviewSection(s.outline.sections, paper.config.words)
     const review = s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)
     if (review && s.literature?.status === 'done') review.claimIds = s.literature.claimIds ?? []
   }
-  s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const }))).slice(0, 3)
+  s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const })))
+    .filter((f: { sectionId: string }) => sections.some((sec: { id: string }) => sec.id === f.sectionId)).slice(0, 3)
   const placed = new Set(sections.flatMap((sec: { claimIds: string[] }) => sec.claimIds))
   const missing = activeClaims(paper).filter((c) => c.loadBearing && !placed.has(c.id))
-  if (missing.length) {
-    const last = sections.find((sec: { title: string }) => /discussion/i.test(sec.title)) ?? sections[Math.max(0, sections.length - 2)]
+  const last = sections.find((sec: { title: string }) => /discussion/i.test(sec.title)) ?? sections[Math.max(0, sections.length - 2)]
+  if (missing.length && last) {
     last.claimIds.push(...missing.map((c) => c.id))
     paper.note('outline', `Placed load-bearing claims the outline left out (${missing.map((c) => c.id).join(', ')}) in "${last.title}".`)
   }

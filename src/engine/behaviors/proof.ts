@@ -14,7 +14,7 @@ import { reviewBlocks } from '../literature.js'
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
 import { fillPlaceholders, productionRecord, type Record_ } from '../record.js'
-import { availabilityBlock, contentHash, FIGURE_WIDTHS, TABLE_LEVELS, tableKey, writeSignoff } from '../render.js'
+import { availabilityBlock, contentHash, FIGURE_WIDTHS, printedSections, TABLE_LEVELS, tableKey, writeSignoff } from '../render.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
 import { applyExact, citedKeys, squash } from '../text.js'
@@ -367,7 +367,7 @@ ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page
               else left.push(keep(d))
             } else left.push(keep(d))
           }
-          const outline = (s.outline?.sections ?? []).map((sec, i) => `${i + 1} ${sec.title}`).join('\n')
+          const outline = printedSections(paper).map((sec, i) => `${i + 1} ${sec.title}`).join('\n')
           const figures = shown.map((f, i) => `Figure ${i + 1}: ${f.caption}`).join('\n')
           const tableList = tables.map((t, i) => `Table ${i + 1}: ${t.caption || '(no caption)'}`).join('\n')
           for (const [sectionId, found] of prose) {
@@ -378,7 +378,7 @@ ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page
               behavior: 'proof', target: `${hash}:${sectionId}`, seat: 'author', family: author,
               prompt: `${HOUSE}
 
-The typeset paper shows these defects in section ${section.id} ${section.title}. Fix each with exact edits to the section's source text below: old is copied character for character from it, and {{placeholders}} stay as they are where they belong. A citation is written only as [@key], with a key the paper already cites; never as a link or as the words it prints as. How a reference prints (its authors, year or title) comes from its record, not from the prose: do not change a citation to fix it. Change nothing else.
+The typeset paper shows these defects in section ${section.id} ${section.title}. Fix each with exact edits to the section's source text below: old is copied character for character from it, and {{placeholders}} stay as they are where they belong. A citation is written only as [@key], with a key the paper already cites; never as a link or as the words it prints as. How a reference prints (its authors, year or title) comes from its record, not from the prose: do not change a citation to fix it. Write Markdown as the source text does, never raw LaTeX or Typst (no {=latex} or {=typst} blocks, no TeX commands outside math): the PDF and the Word file drop them, so an edit that adds them is not made. Change nothing else.
 
 ${found.map((d, i) => `${i + 1}. "${d.quote}": ${d.problem} Fix: ${d.fix}`).join('\n')}
 
