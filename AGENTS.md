@@ -27,5 +27,6 @@ Galley is a markdown editor meant to be adopted by any web app, Poise first. Rea
 - Storage goes through a `DocumentStore`. A new store passes `tests/unit/store-contract.test.ts` (add it to `STORES`).
 - CSS reads only `--galley-*` tokens. Raw values live in `src/styles/tokens.css`.
 - Host-specific features (chat, publishing, reviews) are toolbar actions, selection actions or plugins, never code in `src/editor`.
+- Production is the whole application: the hosted image serves the demo host with `vite preview`, so every route there is a `routes()` plugin in `vite.config.ts`, mounted in dev and preview alike (`tests/unit/hosted.test.ts`).
 - Comments say why, not what. Many of the surface's comments record a browser behaviour that broke something; keep them with the code they explain.
 - Every change ships with a test: unit tests for logic, an end-to-end test for anything a writer does.

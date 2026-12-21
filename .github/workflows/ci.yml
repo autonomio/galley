@@ -29,7 +29,19 @@ jobs:
           tar -xJf typst.tar.xz
           echo "$PWD/pandoc-3.14/bin" >> "$GITHUB_PATH"
           echo "$PWD/typst-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+      - name: Seal off analysis code on Linux, as on macOS
+        # The runner withholds user namespaces from unprivileged processes
+        # (Ubuntu's AppArmor restriction); lifting it here lets bubblewrap run
+        # the same sandbox tests macOS runs with sandbox-exec.
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 -m venv "$RUNNER_TEMP/analysis"
+          "$RUNNER_TEMP/analysis/bin/pip" install --quiet numpy scipy pandas statsmodels
+          echo "GALLEY_ANALYSIS_PYTHON=$RUNNER_TEMP/analysis/bin/python" >> "$GITHUB_ENV"
       - run: npm run check
+      - name: The Linux sandbox ran
+        run: node -e "import('./dist/engine/sandbox.js').then((m) => { if (m.seal() !== 'bwrap') { console.error('bubblewrap cannot seal code off on this runner'); process.exit(1) } })"
       - run: npm run build:demo
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
@@ -42,3 +54,12 @@ jobs:
           curl --fail -X POST http://127.0.0.1:5174/api/galley/docs | grep slug
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
             -H 'Accept: application/json' http://127.0.0.1:5174/api/galley-papers/welcome)" = 404
+          # The hosted app is the whole app: the paper routes answer, the engine
+          # runs, and every tool a paper's run uses is in the image.
+          curl --fail http://127.0.0.1:5174/api/galley-live | grep '"papers"'
+          curl --fail http://127.0.0.1:5174/api/galley-files/welcome | grep '"paper":false'
+          curl --fail http://127.0.0.1:5174/api/galley-papers/_context | grep '"seats"'
+          docker exec galley-test sh -c 'for tool in claude codex agy pandoc typst pdftotext uv git bwrap zip unzip lsof ps python3; do command -v "$tool" >/dev/null || { echo "missing $tool"; exit 1; }; done'
+          # Run as production runs it (apps-server's galley service), the image seals code off.
+          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined galley:test \
+            node -e "import('/app/dist/engine/sandbox.js').then((m) => process.exit(m.seal() === 'bwrap' ? 0 : 1))"
