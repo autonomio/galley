@@ -2,16 +2,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { CANARY_MODEL, catalogRevision, modelSpec, placeKeys, PLACES, PROVIDERS, readModelCatalog, resolveRouting, saveModelCatalog, SLOTS, type ModelCatalog, type Place, type Places, type Provider } from '../engine/model-catalog.js'
 import { discoverModels } from '../engine/model-discovery.js'
 import { testModel } from '../engine/models.js'
+import { fromAnotherSite } from './same-site.js'
 
 export function modelSettingsHandler(path: string) {
   const read = () => readModelCatalog(path)
   const save = (catalog: ModelCatalog) => saveModelCatalog(catalog, path)
-  const accounts = Object.entries(PROVIDERS).map(([provider, { name, login }]) => ({ provider, name, login }))
+  // Signing in is Settings → Accounts (accounts.ts); here a provider is only whose catalog was read.
+  const providers = Object.entries(PROVIDERS).map(([provider, { name }]) => ({ provider, name }))
   const payload = (catalog: ModelCatalog) => ({
     ...catalog,
     revision: catalogRevision(catalog),
     roles: placeKeys.map((key) => ({ key, label: PLACES[key][0], description: PLACES[key][1] })),
-    accounts,
+    providers,
     canary: CANARY_MODEL.identity,
   })
   let checking: Promise<void> | undefined
@@ -23,6 +25,7 @@ export function modelSettingsHandler(path: string) {
       res.end(JSON.stringify(body))
     }
     const route = req.url?.split('?')[0] || '/'
+    if (fromAnotherSite(req)) return send(403, { error: 'Settings are changed only from galley’s own pages.' })
     try {
       if (req.method === 'GET' && route === '/') return send(200, payload(read()))
       if (!req.headers['content-type']?.startsWith('application/json')) return send(415, { error: 'Expected JSON.' })

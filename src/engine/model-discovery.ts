@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { catalogModel, modelSpec, PROVIDERS, type CatalogModel, type Provider } from './model-catalog.js'
+import { cliEnv } from './models.js'
 
 const exec = promisify(execFile)
 
@@ -29,8 +30,7 @@ async function discover(provider: Provider): Promise<CatalogModel[]> {
     return catalog.config.models.filter((m) => /^claude-.*-\d/.test(m.id))
       .flatMap((m) => (m.thinking?.effort_options ?? []).map(({ id }) => catalogModel(provider, m.id, id)))
   }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GEMINI_API_KEY|GOOGLE_API_KEY|AGY_ADC_AUTH|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_GEMINI_BASE_URL)$/.test(key)))
-  const { stdout } = await exec('agy', ['models'], { timeout: 30_000, maxBuffer: 256_000, env })
+  const { stdout } = await exec('agy', ['models'], { timeout: 30_000, maxBuffer: 256_000, env: cliEnv('gemini') })
   return stdout.split('\n').flatMap((line) => {
     const match = /^(gemini-[a-z0-9.-]+-(low|medium|high|xhigh|max))\t/.exec(line)
     return match ? [catalogModel(provider, match[1], match[2])] : []

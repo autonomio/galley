@@ -30,10 +30,10 @@ export interface CatalogModel {
 }
 
 export const PROVIDERS = {
-  claude: { family: 'claude', name: 'Anthropic', login: 'claude auth login', prefix: 'claude-', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-  codex: { family: 'gpt', name: 'OpenAI', login: 'codex login', prefix: 'gpt-', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
-  antigravity: { family: 'gemini', name: 'Google', login: 'agy', prefix: 'gemini-', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-} satisfies Record<Provider, { family: Family; name: string; login: string; prefix: string; efforts: string[] }>
+  claude: { family: 'claude', name: 'Anthropic', prefix: 'claude-', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  codex: { family: 'gpt', name: 'OpenAI', prefix: 'gpt-', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+  antigravity: { family: 'gemini', name: 'Google', prefix: 'gemini-', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+} satisfies Record<Provider, { family: Family; name: string; prefix: string; efforts: string[] }>
 
 export function catalogModel(provider: Provider, selector: string, effort: string): CatalogModel {
   return { identity: provider === 'antigravity' ? selector : `${selector}-${effort}`, provider, selector, effort }

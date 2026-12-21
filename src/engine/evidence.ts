@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { openalexKeyPath, readSavedOpenalexKey } from './settings.js'
 import { personNames } from './text.js'
 import type { Work } from './types.js'
 
@@ -111,7 +112,7 @@ const PARTIAL_PATIENCE_MS = 30 * 60_000
 export function searchWait(stalls: number, retryInMs: number): number {
   return Math.min(5 * 60_000, retryInMs > 0 ? retryInMs + 1_000 : 30_000 * 2 ** Math.min(stalls, 4))
 }
-const KEY_HINT = 'OpenAlex has no API key here; add OPENALEX_API_KEY=… to ~/.env (a free key from openalex.org) so searches are not limited'
+const KEY_HINT = 'OpenAlex has no API key here; add one in Settings → Accounts (a free key from openalex.org) so searches are not limited'
 
 interface SidecarReply {
   progress: string
@@ -159,7 +160,7 @@ async function canarySearchOnce(question: string, items: (SearchQuery & { worksp
   for (const item of items) mkdirSync(item.workspace, { recursive: true })
   const input = JSON.stringify({ question, items, top })
   const out = await new Promise<string>((resolve, reject) => {
-    // Canary reads its key from OPENALEX_API_KEY, so a key kept in ~/.env reaches it this way.
+    // Canary reads its key from OPENALEX_API_KEY, so a key saved in Settings or kept in ~/.env reaches it this way.
     const key = openalexKey()
     const child = spawn(canaryPython(), ['-I', SIDECAR], { stdio: ['pipe', 'pipe', 'pipe'], env: key ? { ...process.env, OPENALEX_API_KEY: key } : process.env })
     let stdout = ''
@@ -189,23 +190,31 @@ export function workFromHit(hit: SearchHit): Work {
 
 const UA = process.env.GALLEY_USER_AGENT || 'scholarly-client/0.1'
 
+/** Where the OpenAlex key in use comes from: Settings, the environment, ~/.env, or Canary's own settings file. */
+export type OpenalexKeySource = 'settings' | 'environment' | 'home' | 'canary'
+
 /**
- * The OpenAlex key, wherever the person keeps it: the environment, ~/.env, or
- * Canary's own settings file (OPENALEX_API_KEY in any case). Only that one
- * line is read; nothing else in those files is touched.
+ * The OpenAlex key, wherever the person keeps it. A key saved in Settings →
+ * Accounts wins, since it was set there on purpose; then the environment,
+ * ~/.env, and Canary's own settings file (OPENALEX_API_KEY in any case). Only
+ * that one line of those files is read; nothing else in them is touched.
  */
-export function openalexKey(): string | null {
-  if (process.env.OPENALEX_API_KEY) return process.env.OPENALEX_API_KEY
-  for (const file of [join(homedir(), '.env'), join(homedir(), '.local/share/canary/.env')]) {
+export function findOpenalexKey(saved = openalexKeyPath()): { key: string; source: OpenalexKeySource } | null {
+  const own = readSavedOpenalexKey(saved)
+  if (own) return { key: own, source: 'settings' }
+  if (process.env.OPENALEX_API_KEY) return { key: process.env.OPENALEX_API_KEY, source: 'environment' }
+  for (const [file, source] of [[join(homedir(), '.env'), 'home'], [join(homedir(), '.local/share/canary/.env'), 'canary']] as const) {
     let text = ''
     try { text = readFileSync(file, 'utf8') } catch { continue }
     for (const line of text.split('\n')) {
       const value = line.match(/^\s*(?:export\s+)?openalex_api_key\s*=\s*(.*)$/i)?.[1].replace(/["'\s]/g, '')
-      if (value) return value
+      if (value) return { key: value, source }
     }
   }
   return null
 }
+
+export const openalexKey = (): string | null => findOpenalexKey()?.key ?? null
 
 /** Whether Canary searches OpenAlex with an API key. */
 export const openalexKeyed = (): boolean => !!openalexKey()
@@ -227,7 +236,7 @@ export async function openalexBudget(): Promise<{ remaining: number; limit: numb
 
 /** One line on what today's keyless budget allows, for doctor and the start of a run. */
 export function budgetLine(budget: { remaining: number; limit: number; resetSeconds: number }): string {
-  return `OpenAlex has no API key here: ${budget.remaining} of ${budget.limit} credits left today, about ${Math.floor(budget.remaining / SEARCH_CREDITS)} searches (a paper uses about 20 without a key), resetting in ${(budget.resetSeconds / 3600).toFixed(1)} h. A free key gives ten times that: add OPENALEX_API_KEY=… to ~/.env.`
+  return `OpenAlex has no API key here: ${budget.remaining} of ${budget.limit} credits left today, about ${Math.floor(budget.remaining / SEARCH_CREDITS)} searches (a paper uses about 20 without a key), resetting in ${(budget.resetSeconds / 3600).toFixed(1)} h. A free key gives ten times that: add it in Settings → Accounts.`
 }
 
 /** The registry's CSL-JSON record for a DOI (Crossref and DataCite alike), or null. */

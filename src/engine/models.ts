@@ -67,6 +67,19 @@ function scrubbed(drop: RegExp): NodeJS.ProcessEnv {
   return env
 }
 
+// A key or endpoint in the environment would decide which account a CLI
+// answers with, and the desktop app's own variables would make Claude a child
+// of its session; each CLI runs without them, so the account it is signed in
+// to, the one Settings → Accounts shows and connects, is the one that answers.
+export const CLI_ENV_DROP: Record<Family, RegExp> = {
+  claude: /^(CLAUDE|ANTHROPIC|CLAUDECODE)/,
+  gpt: /^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/,
+  gemini: /^(GEMINI_API_KEY|GOOGLE_API_KEY|AGY_ADC_AUTH|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_GEMINI_BASE_URL)$/,
+}
+
+/** The environment a family's CLI runs in: galley's own, without what CLI_ENV_DROP names. */
+export const cliEnv = (family: Family): NodeJS.ProcessEnv => scrubbed(CLI_ENV_DROP[family])
+
 interface Spawned {
   stdout: string
   stderr: string
@@ -113,8 +126,7 @@ function failure(family: Family, message: string): never {
 }
 
 async function callClaude(spec: ModelSpec, prompt: string, schema: Schema, cwd: string, timeoutMs: number) {
-  // The desktop app's own variables would make this a child of its session.
-  const env = scrubbed(/^(CLAUDE|ANTHROPIC|CLAUDECODE)/)
+  const env = cliEnv('claude')
   const args = ['-p', '--model', spec.model, '--effort', spec.effort, '--output-format', 'json',
     '--no-session-persistence', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', '',
     '--strict-mcp-config', '--json-schema', JSON.stringify(schema)]
@@ -145,7 +157,7 @@ async function callClaude(spec: ModelSpec, prompt: string, schema: Schema, cwd: 
 const CODEX_DISABLED = ['shell_tool', 'unified_exec', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins', 'hooks', 'memories', 'browser_use', 'computer_use', 'image_generation', 'skill_search']
 
 async function callCodex(spec: ModelSpec, prompt: string, schema: Schema, cwd: string, timeoutMs: number, images: string[] = [], web = false) {
-  const env = scrubbed(/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/)
+  const env = cliEnv('gpt')
   const schemaPath = join(cwd, 'schema.json')
   const lastPath = join(cwd, 'last.json')
   writeFileSync(schemaPath, JSON.stringify(schema))
@@ -220,7 +232,7 @@ async function callAgy(spec: ModelSpec, prompt: string, schema: Schema, cwd: str
 const validateFileAnswer = (schema: Schema, data: unknown): boolean => new Ajv({ strict: false }).validate(schema, data) === true
 
 async function agyRun(spec: ModelSpec, prompt: string, schema: Schema, cwd: string, timeoutMs: number, files: boolean) {
-  const env = scrubbed(/^(GEMINI_API_KEY|GOOGLE_API_KEY|AGY_ADC_AUTH|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_GEMINI_BASE_URL)$/)
+  const env = cliEnv('gemini')
   const home = env.HOME || homedir()
   const name = `galley-${randomUUID().slice(0, 12)}`
   const agents = join(home, '.gemini', 'config', 'agents')

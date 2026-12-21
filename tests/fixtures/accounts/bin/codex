@@ -1,0 +1,18 @@
+#!/bin/sh
+# Codex as the tests see it. Its device sign-in prints a link and a code, then
+# waits for the approval at OpenAI, which a line typed into it stands in for.
+state="$HOME/.fake-accounts/codex"
+case "$*" in
+  --version) echo "codex-cli 0.999.0" ;;
+  "login status")
+    if [ -f "$state" ]; then echo "Logged in using ChatGPT" >&2; else echo "Not logged in" >&2; exit 1; fi ;;
+  "login --device-auth")
+    echo "1. Open this link in your browser and sign in to your account"
+    echo "   https://auth.openai.com/codex/device"
+    echo "2. Enter this one-time code (expires in 15 minutes)"
+    echo "   ABCD-EFGHJ"
+    read -r approved
+    mkdir -p "$(dirname "$state")" && : > "$state"
+    echo "Successfully logged in" ;;
+  *) echo "the stand-in Codex was not expecting: $*" >&2; exit 2 ;;
+esac

@@ -19,7 +19,8 @@ interface Context {
   families?: Seat[]
   seats: Record<'author' | 'checker' | 'challenger' | 'verifier', Seat>
   referees: string[]
-  defaults: { venue: string; words: number; rounds: number; dial: string; citations: string; literatureReview?: boolean; simulation?: boolean }
+  /** What Settings → Papers says a new paper starts with. */
+  defaults: { author?: string; affiliation?: string; venue: string; words: number; rounds: number; dial: string; citations: string; literatureReview?: boolean; simulation?: boolean; webSources?: boolean }
   review?: { research: string; audit: string; papers: number }
 }
 /** The seed as the person wrote it, kept for reference and folded away. */
@@ -167,7 +168,12 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
   void readContext().then((c) => {
     context = c
     settings.families = c.families?.map((f) => f.family) ?? [...FAMILY_ORDER]
-    if (!settingsShown) Object.assign(settings, { venue: c.defaults.venue, words: c.defaults.words, rounds: c.defaults.rounds, dial: c.defaults.dial, citations: c.defaults.citations, simulation: !!c.defaults.simulation })
+    if (!settingsShown) {
+      Object.assign(settings, { venue: c.defaults.venue, words: c.defaults.words, rounds: c.defaults.rounds, dial: c.defaults.dial, citations: c.defaults.citations, simulation: !!c.defaults.simulation, webSources: c.defaults.webSources ?? true })
+      // The byline from Settings → Papers, unless something was typed here first.
+      settings.author ||= c.defaults.author ?? ''
+      settings.affiliation ||= c.defaults.affiliation ?? ''
+    }
     if (!reviewChosen) settings.literatureReview = softwareRole === 'introduction' || !!c.defaults.literatureReview
     if (steps()[step] === 'Settings' || steps()[step] === 'Start') render()
   }).catch((error: Error) => { hint.textContent = error.message })
@@ -549,7 +555,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       return h('label', { class: 'gw-check' }, box, h('span', { text: f.name }), h('span', { class: 'gw-mono gw-help', text: f.model }))
     }
     const families = context?.families ?? FAMILY_ORDER.map((family) => Object.values(context?.seats ?? {}).find((s) => s.family === family)).filter((s): s is Seat => !!s)
-    const literature = h('p', { class: 'gw-facts' }, 'Canary over OpenAlex · ', context ? (context.openalexKey ? h('span', { text: 'key found' }) : h('span', { class: 'gw-attention', text: 'no key: about 100 searches a day for everyone on this network' })) : 'checking…')
+    const literature = h('p', { class: 'gw-facts' }, 'Canary over OpenAlex · ', context ? (context.openalexKey ? h('span', { text: 'key found' }) : h('span', { class: 'gw-attention', text: 'no key: about 100 searches a day for everyone on this network; add one in Settings → Accounts' })) : 'checking…')
     if (thesis()) return [
       h('h2', { id: 'gw-title', class: 'gw-title', text: 'How the thesis is made' }),
       field('Author', h('div', { class: 'gw-pair' }, input('author', 'Name'), input('affiliation', 'Affiliation')), 'Set in the brief\'s byline; never sent to a model.'),
@@ -585,7 +591,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       })(), onlyModel ? 'Off: the paper\'s sources are only its world model\'s.' : 'When the scholarly index has no source for a claim, GPT searches the web for the issuer\'s own document: rules, standards, specifications, datasheets, official reports. galley keeps a copy, and each passage is verified by another family like any citation.'),
       field('Literature', onlyModel
         ? h('p', { class: 'gw-facts', text: `The world model "${worldModel?.name ?? worldModel?.file}": its ${n(worldModel?.sources ?? 0)} sources are searched for every claim; no other literature.` })
-        : h('p', { class: 'gw-facts' }, worldModel ? 'The world model first, then Canary over OpenAlex · ' : 'Canary over OpenAlex · ', context ? (context.openalexKey ? h('span', { text: 'key found: two searches per claim' }) : h('span', { class: 'gw-attention', text: 'no key: one search per claim, about 100 searches a day for everyone on this network' })) : 'checking…')),
+        : h('p', { class: 'gw-facts' }, worldModel ? 'The world model first, then Canary over OpenAlex · ' : 'Canary over OpenAlex · ', context ? (context.openalexKey ? h('span', { text: 'key found: two searches per claim' }) : h('span', { class: 'gw-attention', text: 'no key: one search per claim, about 100 searches a day for everyone on this network; add one in Settings → Accounts' })) : 'checking…')),
     ]
   }
 

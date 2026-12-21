@@ -1,4 +1,4 @@
-/* Poise Settings uses a section rail and rows of descriptions, controls and saved state. */
+/* Settings as Poise draws its own: a rail of sections with Find, and rows of descriptions, controls and saved state. */
 .gms { display: grid; grid-template-columns: calc(var(--galley-sp-unit) * 72) minmax(0, 1fr); flex: 1; min-height: 0; color: var(--galley-text); font: var(--galley-fs-row)/var(--galley-lh-ui) var(--galley-font-ui); background: var(--galley-canvas); }
 .gms [hidden] { display: none; }
 .gms :is(h1, h2, h3, p) { margin: 0; }
@@ -7,7 +7,13 @@
 .gms-nav { display: flex; flex-direction: column; gap: var(--galley-sp-3); padding: var(--galley-sp-4) var(--galley-sp-3); background: var(--galley-surface); border-right: var(--galley-line-hair) solid var(--galley-line); }
 .gms-find, .gms-select select, .gms-ghost { box-sizing: border-box; height: calc(var(--galley-sp-unit) * 7); padding: 0 var(--galley-sp-3); border: var(--galley-line-hair) solid var(--galley-edge); border-radius: var(--galley-r-card); background: var(--galley-canvas); }
 .gms-find { width: 100%; }
-.gms-go { display: flex; align-items: center; height: calc(var(--galley-sp-unit) * 7); padding: 0 var(--galley-sp-3); color: inherit; background: var(--galley-line); border-radius: var(--galley-r-card); text-decoration: none; }
+.gms-sections { display: flex; flex-direction: column; gap: var(--galley-sp-1); }
+.gms-go { display: flex; align-items: center; height: calc(var(--galley-sp-unit) * 7); padding: 0 var(--galley-sp-3); color: var(--galley-text-soft); border-radius: var(--galley-r-card); text-decoration: none; }
+.gms-go:hover { color: var(--galley-text); background: var(--galley-row-hover); }
+.gms-go[aria-current='page'] { color: var(--galley-text); background: var(--galley-line); }
+.gms-found { display: flex; flex-direction: column; gap: var(--galley-sp-1); margin: 0; padding: 0 0 var(--galley-sp-2); list-style: none; border-bottom: var(--galley-line-hair) solid var(--galley-line); }
+.gms-hit { display: flex; flex-direction: column; padding: var(--galley-sp-1) var(--galley-sp-3); color: inherit; border-radius: var(--galley-r-card); text-decoration: none; }
+.gms-hit:hover, .gms-hit:focus-visible { background: var(--galley-row-hover); }
 .gms-main { overflow: auto; }
 .gms-col { max-width: calc(var(--galley-sp-unit) * 190); padding: var(--galley-sp-6) calc(var(--galley-sp-unit) * 8) calc(var(--galley-sp-unit) * 16); }
 .gms-head { display: flex; align-items: flex-start; flex-direction: column; gap: var(--galley-sp-1); }
@@ -19,6 +25,7 @@
 .gms-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--galley-sp-2) calc(var(--galley-sp-unit) * 8); padding: var(--galley-sp-4) 0; border-bottom: var(--galley-line-hair) solid var(--galley-line); }
 .gms-row:last-child { border-bottom: 0; }
 .gms-row.is-wide { grid-template-columns: minmax(0, 1fr); }
+.gms-row.is-lit { background: var(--galley-accent-tint); transition: background var(--galley-dur-settle) var(--galley-ease-flow); }
 .gms-label, .gms-control, .gms-slot { min-width: 0; display: flex; flex-direction: column; gap: var(--galley-sp-1); }
 .gms-label h3 { font-size: var(--galley-fs-ui); font-weight: var(--galley-fw-strong); }
 .gms-label p { line-height: var(--galley-lh-body); color: var(--galley-text-muted); }
@@ -41,10 +48,37 @@
 .gms-status.is-error { color: var(--galley-failed); }
 .gms-status.is-saved::before { content: ''; width: var(--galley-sp-1); height: var(--galley-sp-1); border-radius: 50%; background: var(--galley-done); }
 .gms-row.is-wide .gms-status { grid-column: 1; }
-.gms-code { font: var(--galley-fs-micro)/var(--galley-lh-ui) var(--galley-font-mono); color: var(--galley-text-soft); }
+.gms-code { font: var(--galley-fs-micro)/var(--galley-lh-ui) var(--galley-font-mono); color: var(--galley-text-soft); overflow-wrap: anywhere; }
+.gms-field { display: flex; width: 100%; }
+.gms-input { box-sizing: border-box; width: 100%; min-width: 0; height: calc(var(--galley-sp-unit) * 7); padding: 0 var(--galley-sp-3); border: var(--galley-line-hair) solid var(--galley-edge); border-radius: var(--galley-r-card); background: var(--galley-canvas); }
+.gms-line .gms-input { flex: 1; width: auto; }
+.gms-switch { min-width: calc(var(--galley-sp-unit) * 14); height: calc(var(--galley-sp-unit) * 7); padding: 0 var(--galley-sp-3); border: var(--galley-line-hair) solid var(--galley-line); border-radius: var(--galley-r-pill); background: var(--galley-surface); color: var(--galley-text-soft); cursor: pointer; }
+.gms-switch[aria-checked='true'] { background: var(--galley-line); color: var(--galley-text); }
+.gms-switch:disabled { cursor: wait; }
+/* An account: what its CLI says, and Connect. */
+.gms-account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--galley-sp-2) var(--galley-sp-4); width: 100%; }
+.gms-account-state { display: flex; flex-direction: column; gap: var(--galley-sp-1); min-width: 0; }
+.gms-state { font-weight: var(--galley-fw-strong); }
+.gms-state.is-saved { color: var(--galley-done); }
+.gms-state.is-error { color: var(--galley-attention); }
+.gms-term { width: 100%; }
+.gms-term:empty { display: none; }
+.gms-foot { padding-top: var(--galley-sp-6); color: var(--galley-text-muted); font-size: var(--galley-fs-micro); line-height: var(--galley-lh-body); }
+/* The sign-in terminal: a framed screen xterm.js paints from the same tokens (terminal-panel.ts). */
+.gms-terminal { overflow: hidden; border: var(--galley-line-hair) solid var(--galley-edge); border-radius: var(--galley-r-card); background: var(--galley-canvas); }
+.gms-terminal-head { display: flex; align-items: center; gap: var(--galley-sp-2); padding: var(--galley-sp-1) var(--galley-sp-2) var(--galley-sp-1) var(--galley-sp-3); background: var(--galley-surface); border-bottom: var(--galley-line-hair) solid var(--galley-line); }
+.gms-terminal-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--galley-fs-micro)/var(--galley-lh-ui) var(--galley-font-mono); color: var(--galley-text-soft); }
+.gms-terminal-screen { height: calc(var(--galley-sp-unit) * 80); padding: var(--galley-sp-2); }
+/* xterm opens in this unpadded box: the fit addon sizes the terminal to the box it opens in, padding included, so on the padded screen the fitted rows would run past its bottom edge. */
+.gms-terminal-fit { height: 100%; }
+.gms-terminal-status { padding: var(--galley-sp-1) var(--galley-sp-3); border-top: var(--galley-line-hair) solid var(--galley-line); background: var(--galley-surface); font-size: var(--galley-fs-micro); color: var(--galley-text-muted); }
+.gms-terminal-status.is-saved { color: var(--galley-done); }
+.gms-terminal-status.is-error { color: var(--galley-failed); }
 @media (max-width: 720px) {
   .gms { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .gms-nav { flex-direction: row; border-right: 0; border-bottom: var(--galley-line-hair) solid var(--galley-line); }
+  .gms-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: var(--galley-line-hair) solid var(--galley-line); }
+  .gms-sections { flex-direction: row; overflow-x: auto; }
+  .gms-go { white-space: nowrap; }
   .gms-col { padding-inline: var(--galley-sp-4); }
 }
 @media (max-width: 480px) {
