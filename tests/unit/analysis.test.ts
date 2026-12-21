@@ -51,6 +51,8 @@ describe('sealing an analysis off', () => {
     const line = linux.join(' ')
     expect(line.indexOf('--ro-bind / /')).toBeGreaterThan(-1)
     expect(line.indexOf('--bind /w/A1 /w/A1')).toBeGreaterThan(line.indexOf('--ro-bind / /'))
+    // Nothing is hidden from it: its data may be anywhere, /tmp included.
+    expect(linux).not.toContain('--tmpfs')
     expect(linux.at(-1)).toBe('--')
   })
 })

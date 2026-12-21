@@ -46,9 +46,10 @@ export function analysisSeal(kind: Seal, dir: string): string[] {
   if (kind === 'sandbox-exec') {
     return [SANDBOX_EXEC, '-p', `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "${dir}") (subpath "/private/var/folders") (subpath "/private/tmp") (literal "/dev/null"))`]
   }
-  // Everything is read-only, /tmp is the run's own and empty, and dir is
-  // bound back writable over both. --unshare-all leaves no network but a
+  // Everything stays readable, as on macOS, since the data it is given can be
+  // anywhere, /tmp included; only dir is bound back writable, and its
+  // temporary files go there too. --unshare-all leaves no network but a
   // loopback, and no process outside the run to signal.
   return [BWRAP, '--unshare-all', '--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
-    '--tmpfs', '/tmp', '--bind', dir, dir, '--chdir', dir, '--']
+    '--bind', dir, dir, '--chdir', dir, '--setenv', 'TMPDIR', dir, '--']
 }
