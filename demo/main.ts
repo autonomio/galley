@@ -15,7 +15,7 @@ import { filesAction } from './files.js'
 import { fetchPapers } from './glance.js'
 import { livingPaper } from './living.js'
 import { writePaperAction } from './paper.js'
-import { mountModelSettings } from './model-settings.js'
+import { isSection, mountSettings } from './settings.js'
 import { proposalsAction } from './proposals.js'
 import { papersRail } from './rail.js'
 import { createRouter } from './route.js'
@@ -49,16 +49,18 @@ const download: EditorAction = {
   },
 }
 
-const settingsURL = new URL(location.href)
-if (papersEnabled && params.get('settings') === 'models') {
+// ?settings=<section> is Settings: accounts, models, papers or install.
+const settingsSection = params.get('settings')
+if (papersEnabled && isSection(settingsSection)) {
+  const settingsURL = new URL(location.href)
   settingsURL.searchParams.delete('settings')
+  settingsURL.searchParams.delete('setting')
   const settings = document.createElement('main')
   settings.className = 'galley gms'
   settings.dataset.galleyTheme = theme
   document.getElementById('editor')!.replaceWith(settings)
-  document.title = 'Galley — Settings · Models'
   document.documentElement.dataset.theme = theme
-  mountModelSettings(settings, settingsURL.href)
+  mountSettings(settings, settingsURL.href, settingsSection)
 } else {
   const editor = createEditor(document.getElementById('editor')!, {
     store,
@@ -132,11 +134,12 @@ if (papersEnabled && params.get('settings') === 'models') {
   if (papersEnabled) {
     const link = document.createElement('a')
     const url = new URL(location.href)
-    url.searchParams.set('settings', 'models')
+    // Settings opens on Accounts: on a new galley, signing the model CLIs in comes first.
+    url.searchParams.set('settings', 'accounts')
     link.href = url.href
     link.addEventListener('click', () => {
       const current = new URL(location.href)
-      current.searchParams.set('settings', 'models')
+      current.searchParams.set('settings', 'accounts')
       link.href = current.href
     })
     link.className = 'demo-link'

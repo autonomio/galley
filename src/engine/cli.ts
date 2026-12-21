@@ -24,6 +24,7 @@ import { defaultConfig, FAMILIES, familiesOn, FAMILY_NAMES } from './config.js'
 import { budgetLine, canaryPython, canarySearch, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
 import { activeModelFamilies, catalogRevision, modelForPlace, modelSpec, providerNames, readModelCatalog, resolveRouting, restrictRouting, SLOTS, type ModelRouting, type Place } from './model-catalog.js'
 import { codexBin, resetHintMs, testModel } from './models.js'
+import { readPaperDefaults } from './settings.js'
 import { Paper } from './paper.js'
 import { editorDir, productionRecord, syncEditor, typeset } from './render.js'
 import { runPaper, Stalled } from './scheduler.js'
@@ -496,7 +497,8 @@ async function main(): Promise<void> {
         ...describe(routing), choices, families,
         openalexKey: openalexKeyed(),
         referees: config.referees.map((r) => r.seat),
-        defaults: { venue: config.venue, words: config.words, rounds: config.rounds, dial: config.dial, citations: config.citations, literatureReview: false, simulation: false },
+        // What Settings → Papers says a new paper starts with, the author's name included: the wizard fills it in, and it reaches only the byline.
+        defaults: readPaperDefaults(),
         review: REVIEW_SETTINGS,
       }))
       return

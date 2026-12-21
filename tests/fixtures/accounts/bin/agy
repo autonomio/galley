@@ -1,0 +1,20 @@
+#!/bin/sh
+# Antigravity as the tests see it: started signed out it shows its sign-in
+# screen, and once signed in it goes on into its own app, as the real one does,
+# until it is hung up.
+state="$HOME/.fake-accounts/agy"
+case "$*" in
+  --version) echo "1.999.0" ;;
+  models)
+    echo "Fetching available models..."
+    if [ -f "$state" ]; then printf 'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'; else echo "Error: Please sign in to view available models. Launch the CLI without arguments to sign in."; fi ;;
+  "")
+    echo "Welcome to the Antigravity CLI. You are currently not signed in."
+    echo "Select login method:"
+    echo " > 1. Continue with Google"
+    read -r choice
+    mkdir -p "$(dirname "$state")" && : > "$state"
+    echo "Signed in. What should we build?"
+    while :; do sleep 1; done ;;
+  *) echo "the stand-in agy was not expecting: $*" >&2; exit 2 ;;
+esac

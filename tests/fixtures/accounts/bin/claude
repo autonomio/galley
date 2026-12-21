@@ -1,0 +1,28 @@
+#!/bin/sh
+# Claude Code as the tests see it: its version, whether it is signed in, and
+# a login that prints a link and takes the code pasted back. It keeps its
+# sign-in in $HOME, which the tests point at a folder of their own.
+state="$HOME/.fake-accounts/claude"
+case "$*" in
+  --version) echo "2.1.999 (Claude Code)" ;;
+  "auth status --json")
+    if [ -f "$state" ]; then
+      echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"writer@example.com","subscriptionType":"max"}'
+    else
+      echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}'
+      exit 1
+    fi ;;
+  "auth login --claudeai")
+    echo "Browser didn't open? Use the url below to sign in:"
+    echo "https://claude.ai/oauth/authorize?code=true&client_id=fake-client"
+    printf 'Paste code here if prompted > '
+    read -r code
+    if [ "$code" = "fake-code" ]; then
+      mkdir -p "$(dirname "$state")" && : > "$state"
+      echo "Login successful."
+    else
+      echo "Invalid code."
+      exit 1
+    fi ;;
+  *) echo "the stand-in Claude Code was not expecting: $*" >&2; exit 2 ;;
+esac

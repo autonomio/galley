@@ -10,7 +10,10 @@ import { join, resolve, sep } from 'node:path'
 import { defineConfig, type Connect, type Plugin } from 'vite'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from './src/core/software-subject.js'
 import { catalogRevision, modelCatalogPath, readModelCatalog, resolveRouting, restrictRouting } from './src/engine/model-catalog.js'
+import { openalexKeyPath, settingsPath } from './src/engine/settings.js'
+import { accountsHandler } from './src/server/accounts.js'
 import { modelSettingsHandler } from './src/server/model-settings.js'
+import { settingsHandler } from './src/server/settings.js'
 import { livePapers, liveView } from './src/engine/live.js'
 import { stopRun } from './src/engine/stop.js'
 import { galleyVitePlugin } from './src/server/vite.js'
@@ -134,7 +137,10 @@ function papersPlugin(): Plugin {
   return routes({
     name: 'galley-papers',
     mount(server) {
+      // Settings: the model accounts and their sign-in terminals, the models, and what a new paper starts with.
+      server.middlewares.use('/api/galley-accounts', accountsHandler({ openalexKey: openalexKeyPath(dir) }))
       server.middlewares.use('/api/galley-models', modelSettingsHandler(modelCatalogPath(dir)))
+      server.middlewares.use('/api/galley-settings', settingsHandler({ settings: settingsPath(dir), documents: dir, papers, engine, root: process.cwd() }))
       server.middlewares.use('/api/galley-papers', (req, res) => {
         const [slugPart, sub] = decodeURIComponent((req.url || '').replace(/^\//, '').split('?')[0]).split('/')
         if (slugPart === '_context') {

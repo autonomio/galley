@@ -1,10 +1,16 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+// Settings opens on Accounts; Models is a section beside it.
+async function openModels(page: Page): Promise<void> {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Models' }).click()
+}
 
 test('model settings save a slot and a role and carry them into the paper context', async ({ page, request }) => {
   const url = '/api/galley-models'
   const initial = await (await request.get(url)).json()
-  await page.goto('/')
-  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await openModels(page)
   await expect(page.getByRole('heading', { name: 'Models', level: 1 })).toBeVisible()
   const primary = page.getByLabel('Primary model', { exact: true })
   await expect(primary).toHaveValue(initial.slots.primary)
@@ -51,8 +57,7 @@ test('a retained conflict uses the latest settings after a catalog check and ano
     }
     return route.fulfill({ json: current })
   })
-  await page.goto('/')
-  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await openModels(page)
   await page.getByRole('group', { name: 'Author', exact: true }).getByRole('button', { name: 'Secondary' }).click()
   await expect(page.getByRole('button', { name: 'Use theirs' })).toBeVisible()
   await page.getByRole('button', { name: 'Check now' }).click()
@@ -83,8 +88,7 @@ test('undo after a conflict restores the external value that the save replaced',
     }
     return route.fulfill({ json: current })
   })
-  await page.goto('/')
-  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await openModels(page)
   const author = page.getByRole('group', { name: 'Author', exact: true })
   await author.getByRole('button', { name: 'Secondary' }).click()
   await expect(page.getByRole('button', { name: 'Use theirs' })).toBeVisible()

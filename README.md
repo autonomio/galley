@@ -30,7 +30,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5174. Documents are kept as markdown files in `.galley-data/`; set `GALLEY_DIR` to use another folder. Add `?store=local` to the URL to keep documents in the browser instead, with no server involved.
+Open http://localhost:5174. Documents are kept as markdown files in `.galley-data/`; set `GALLEY_DIR` to use another folder. **Settings** (in the bar) is where this galley is set up: **Accounts** signs the model CLIs in, each in a terminal under its row, and keeps the OpenAlex key; **Models** chooses the models and where each one runs; **Papers** sets what a new paper starts with; **This install** shows the build, the sandbox and the tools. `?settings=<section>&setting=<row>` links to any one of them. Add `?store=local` to the URL to keep documents in the browser instead, with no server involved.
 
 The address bar always says what is on screen, so any of it can be passed on as a link: `?doc=<name>` is the document, and `view=` what is open with it (`activity`, `writer`, `paper`, `files`, `choices`, `proposals`, joined by `+`); `comments=off` opens it with the comments hidden. Back and Forward walk the documents you opened. A paper's files have links of their own: `/papers/<doc>/paper.pdf` is its PDF, `/papers/<doc>/evidence.zip` one of its folders, `/papers/<doc>.zip` all of them, and `/papers/<doc>/` opens the list. Only what the paper made (its `out/` folder) is ever served.
 
@@ -127,7 +127,7 @@ src/
   surface/    the contenteditable writing surface: rendering, caret, undo, gestures
   editor/     createEditor: session (persistence), notes, marks, the comments column, toolbar, picker, motion
   stores/     DocumentStore and its HTTP, memory and local implementations
-  server/     file store, HTTP handler, Vite plugin (Node only)
+  server/     file store, HTTP handler, Settings' handlers and the sign-in terminal, Vite plugin (Node only)
   engine/     papers: behaviors, the scheduler, model transports, evidence, rendering (Node only)
   styles/     tokens.css and galley.css
 demo/         the app `npm run dev` serves
