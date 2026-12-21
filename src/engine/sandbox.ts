@@ -21,13 +21,16 @@ export function seal(): Seal | null {
   found = null
   if (platform() === 'darwin' && existsSync(SANDBOX_EXEC)) found = 'sandbox-exec'
   else if (platform() === 'linux' && existsSync(BWRAP)) {
-    // bubblewrap needs user namespaces. A host that withholds them (Ubuntu's
-    // kernel.apparmor_restrict_unprivileged_userns, a container's default
-    // seccomp) lets it start and then refuses its first mount, so it is tried
-    // once, whole, with the flags an analysis gets, before anything depends on it.
+    // bubblewrap needs user namespaces and a /proc of its own. A host that
+    // withholds the first (Ubuntu's kernel.apparmor_restrict_unprivileged_userns,
+    // a container's default seccomp) or masks parts of the second (a container's
+    // default system paths) lets it start and then refuses a mount, so it is
+    // tried once, whole, with the flags an analysis gets, before anything
+    // depends on it.
     const dir = mkdtempSync(join(tmpdir(), 'galley-seal-'))
+    const [command, ...args] = analysisSeal('bwrap', dir)
     try {
-      execFileSync(BWRAP, [...analysisSeal('bwrap', dir), 'true'], { stdio: 'ignore', timeout: 15_000 })
+      execFileSync(command, [...args, 'true'], { stdio: 'ignore', timeout: 15_000 })
       found = 'bwrap'
     } catch { /* this host cannot seal code off */ } finally { rmSync(dir, { recursive: true, force: true }) }
   }

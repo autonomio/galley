@@ -60,6 +60,6 @@ jobs:
           curl --fail http://127.0.0.1:5174/api/galley-files/welcome | grep '"paper":false'
           curl --fail http://127.0.0.1:5174/api/galley-papers/_context | grep '"seats"'
           docker exec galley-test sh -c 'for tool in claude codex agy pandoc typst pdftotext uv git bwrap zip unzip lsof ps python3; do command -v "$tool" >/dev/null || { echo "missing $tool"; exit 1; }; done'
-          # Where the host grants user namespaces, the image seals code off.
-          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined galley:test \
+          # Run as production runs it (apps-server's galley service), the image seals code off.
+          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined galley:test \
             node -e "import('/app/dist/engine/sandbox.js').then((m) => process.exit(m.seal() === 'bwrap' ? 0 : 1))"

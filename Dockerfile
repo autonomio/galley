@@ -31,8 +31,10 @@ RUN curl --fail --silent --show-error --location https://astral.sh/uv/install.sh
 # The three families' CLIs. Each is signed in once inside the container, and
 # its session is kept in the home volume below.
 RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
-RUN curl --fail --silent --show-error --location https://antigravity.google/cli/install.sh | HOME=/tmp/agy bash -s -- --skip-path --skip-aliases \
- && install -m 755 /tmp/agy/.local/bin/agy /usr/local/bin/agy \
+# Antigravity's installer checks the binary against its release manifest's
+# SHA-512. What it writes to the shell's profile stays in the throwaway home.
+RUN curl --fail --silent --show-error --location https://antigravity.google/cli/install.sh | HOME=/tmp/agy bash -s -- --dir /usr/local/bin \
+ && HOME=/tmp/agy agy --version \
  && rm -rf /tmp/agy
 WORKDIR /app
 COPY --from=build --chown=node:node /app /app
