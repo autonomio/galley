@@ -22,9 +22,10 @@ import { createRouter } from './route.js'
 
 const params = new URLSearchParams(location.search)
 const local = params.get('store') === 'local'
-// Hosted builds provide the file-backed editor. The paper engine belongs to the
-// developer host, where its three native model sessions and typesetter run.
-const papersEnabled = !local && import.meta.env.DEV
+// This host is the whole application wherever it runs: `npm run dev` and the
+// hosted image's `vite preview` serve the same paper engine (vite.config.ts).
+// Only browser storage has no engine behind it.
+const papersEnabled = !local
 const theme = (params.get('theme') === 'light' ? 'light' : 'dark') as 'light' | 'dark'
 // The address bar says what is on screen, so any of it can be passed on as a link (route.ts).
 const router = createRouter()

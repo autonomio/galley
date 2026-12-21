@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canSandbox, dependencyBatches, formatResult, readRun, runAnalysis, runPreparation } from '../../src/engine/analysis.js'
+import { analysisSeal } from '../../src/engine/sandbox.js'
 
 let dir = ''
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -35,6 +36,22 @@ describe('writing the analyses', () => {
     const p = (id: string, uses = '') => ({ id, question: `question ${id}`, method: uses ? `as in ${uses}` : 'a method', uncertainty: '', checks: [] })
     const batches = dependencyBatches([p('P1'), p('P2'), p('P3', 'P1'), p('P4'), p('P5', 'P3'), p('P6'), p('P7')], 3)
     expect(batches.map((b) => b.map((x) => x.id))).toEqual([['P1', 'P3', 'P5'], ['P2', 'P4', 'P6'], ['P7']])
+  })
+})
+
+describe('sealing an analysis off', () => {
+  it('lets it write only to its own folder and reach no network, on macOS and on Linux alike', () => {
+    const [mac, flag, policy] = analysisSeal('sandbox-exec', '/w/A1')
+    expect([mac, flag]).toEqual(['/usr/bin/sandbox-exec', '-p'])
+    expect(policy).toContain('(deny network*)(deny file-write*)(allow file-write* (subpath "/w/A1")')
+    const linux = analysisSeal('bwrap', '/w/A1')
+    expect(linux[0]).toBe('/usr/bin/bwrap')
+    expect(linux).toContain('--unshare-all')
+    // Everything read-only first, the folder bound back writable after it, then the command.
+    const line = linux.join(' ')
+    expect(line.indexOf('--ro-bind / /')).toBeGreaterThan(-1)
+    expect(line.indexOf('--bind /w/A1 /w/A1')).toBeGreaterThan(line.indexOf('--ro-bind / /'))
+    expect(linux.at(-1)).toBe('--')
   })
 })
 

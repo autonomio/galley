@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { SoftwareRole, SoftwareSubject } from '../core/software-subject.js'
+import { BWRAP, SANDBOX_EXEC, seal } from './sandbox.js'
 
 const exec = promisify(execFile)
 const asset = fileURLToPath(new URL('./assets/software-run.py', import.meta.url))
@@ -193,17 +194,18 @@ function executionBoundary(workspace: string) {
     HOME: workspace, TMPDIR: workspace, LC_ALL: 'C', CARGO_NET_OFFLINE: 'true',
     PIP_NO_INDEX: '1', npm_config_offline: 'true', GIT_CONFIG_NOSYSTEM: '1',
   }
-  if (platform() === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+  const kind = seal()
+  if (kind === 'sandbox-exec') {
     const work = `(subpath ${JSON.stringify(workspace)})`
     const toolchains = installed.length ? ` (subpath ${JSON.stringify(rust)})` : ''
     // Galley owns cancellation. A workload cannot signal the collector or
     // other processes running under the same user account.
     const policy = `(version 1)(allow default)(deny network*)(deny signal)(allow signal (target self))(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/Library/Keychains"))(allow file-read-data ${work}${toolchains})(deny file-write*)(allow file-write* ${work} (literal "/dev/null"))`
-    return { prefix: ['/usr/bin/sandbox-exec', '-p', policy], env }
+    return { prefix: [SANDBOX_EXEC, '-p', policy], env }
   }
-  if (platform() === 'linux' && existsSync('/usr/bin/bwrap')) {
+  if (kind === 'bwrap') {
     const roots = ['/bin', '/sbin', '/usr', '/lib', '/lib64', '/etc/ld.so.conf', '/etc/ld.so.cache', '/etc/os-release', ...installed.map(dirname)].filter(existsSync)
-    return { prefix: ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev',
+    return { prefix: [BWRAP, '--unshare-all', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev',
       ...roots.flatMap((path) => ['--ro-bind', path, path]), '--bind', workspace, workspace, '--',], env }
   }
   throw new Error('No isolated software execution is available on this host.')

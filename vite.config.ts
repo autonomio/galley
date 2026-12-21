@@ -7,7 +7,7 @@ import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, 
 import type { ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Connect, type Plugin } from 'vite'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from './src/core/software-subject.js'
 import { catalogRevision, modelCatalogPath, readModelCatalog, resolveRouting, restrictRouting } from './src/engine/model-catalog.js'
 import { modelSettingsHandler } from './src/server/model-settings.js'
@@ -18,6 +18,12 @@ import { galleyVitePlugin } from './src/server/vite.js'
 const dir = resolve(process.env.GALLEY_DIR || '.galley-data')
 // Where papers are written; the end-to-end tests point it at a folder of their own.
 const papers = resolve(process.env.GALLEY_PAPERS || 'papers')
+
+// The hosted image serves this host with `vite preview`. Each plugin below
+// mounts its routes there exactly as `npm run dev` does, so what runs in
+// production is the whole application, never a part of it.
+interface Routes { name: string; mount(server: { middlewares: Connect.Server }): void }
+const routes = ({ name, mount }: Routes): Plugin => ({ name, configureServer: mount, configurePreviewServer: mount })
 
 // The paper an editor document belongs to: papers/<doc>, or the paper whose
 // slug makes that document's name.
@@ -35,9 +41,9 @@ function paperForDocument(doc: string): string | null {
 // stopped, the project's folder goes, and then the document and its notes. A
 // project left without its document would stay beside every page.
 function deleteProjectPlugin(): Plugin {
-  return {
+  return routes({
     name: 'galley-delete-project',
-    configureServer(server) {
+    mount(server) {
       server.middlewares.use((req, res, next) => {
         const match = req.method === 'DELETE' ? (req.url || '').split('?')[0].match(/^\/api\/galley\/doc\/([^/]+)$/) : null
         let doc = ''
@@ -51,7 +57,7 @@ function deleteProjectPlugin(): Plugin {
         }).catch((error: Error) => { res.statusCode = 500; res.end(`the project could not be deleted: ${error.message}`) })
       })
     },
-  }
+  })
 }
 
 // A paper being written, as the editor shows it beside the text: who is
@@ -60,9 +66,9 @@ function deleteProjectPlugin(): Plugin {
 // document is here and whether it has a PDF yet, the ways into it.
 // Read from the paper's files; it never touches the run.
 function livePlugin(): Plugin {
-  return {
+  return routes({
     name: 'galley-live',
-    configureServer(server) {
+    mount(server) {
       server.middlewares.use('/api/galley-live', (req, res) => {
         const doc = decodeURIComponent((req.url || '').replace(/^\//, '').split('?')[0])
         if (!doc) {
@@ -81,16 +87,16 @@ function livePlugin(): Plugin {
         res.end(JSON.stringify(view))
       })
     },
-  }
+  })
 }
 
 // The demo host's side of galley papers: the changes agents propose for a
 // document live beside it as <slug>.proposals.json, and Accept or Decline
 // is written back there for the paper's next run.
 function proposalsPlugin(): Plugin {
-  return {
+  return routes({
     name: 'galley-proposals',
-    configureServer(server) {
+    mount(server) {
       server.middlewares.use('/api/galley-proposals', (req, res) => {
         const slug = decodeURIComponent((req.url || '').replace(/^\//, '').split('?')[0])
         if (!/^[a-z0-9][a-z0-9-]*$/i.test(slug)) { res.statusCode = 400; res.end(); return }
@@ -115,7 +121,7 @@ function proposalsPlugin(): Plugin {
         res.end(JSON.stringify(read()))
       })
     },
-  }
+  })
 }
 
 // A seed document becomes a paper, in the same document: the engine runs
@@ -125,9 +131,9 @@ function papersPlugin(): Plugin {
   // GALLEY_CLI stands a test's engine in for the real one; nothing else sets it.
   const engine = resolve('dist/engine/cli.js')
   const cli = process.env.GALLEY_CLI ? resolve(process.env.GALLEY_CLI) : engine
-  return {
+  return routes({
     name: 'galley-papers',
-    configureServer(server) {
+    mount(server) {
       server.middlewares.use('/api/galley-models', modelSettingsHandler(modelCatalogPath(dir)))
       server.middlewares.use('/api/galley-papers', (req, res) => {
         const [slugPart, sub] = decodeURIComponent((req.url || '').replace(/^\//, '').split('?')[0]).split('/')
@@ -385,7 +391,7 @@ function papersPlugin(): Plugin {
         })
       })
     },
-  }
+  })
 }
 
 // How a paper's file is sent: shown in the browser where it can be, saved where it cannot.
@@ -482,9 +488,9 @@ function paperFilesPlugin(): Plugin {
     return project && existsSync(join(project, 'out')) ? realpathSync(join(project, 'out')) : null
   }
   const inside = (out: string, path: string) => existsSync(path) && realpathSync(path).startsWith(out + sep)
-  return {
+  return routes({
     name: 'galley-files',
-    configureServer(server) {
+    mount(server) {
       server.middlewares.use('/api/galley-files', (req, res) => {
         let doc = ''
         try { doc = decodeURIComponent((req.url || '').replace(/^\//, '').split('?')[0]) } catch { /* a malformed name is no name */ }
@@ -525,7 +531,7 @@ function paperFilesPlugin(): Plugin {
         res.end()
       })
     },
-  }
+  })
 }
 
 export default defineConfig(({ command }) => {

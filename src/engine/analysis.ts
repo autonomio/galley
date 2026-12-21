@@ -12,6 +12,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { analysisSeal, seal } from './sandbox.js'
 
 /** The packages every analysis can import. */
 export const PACKAGES = ['numpy', 'scipy', 'pandas', 'statsmodels']
@@ -111,8 +112,17 @@ export async function versions(python: string): Promise<Record<string, string>> 
   } catch { return {} }
 }
 
-/** Whether code can run sealed off: macOS's sandbox. Without it, galley runs no model-written code. */
-export const canSandbox = () => process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')
+/** Whether code can run sealed off here (sandbox.ts). Without a seal, galley runs no model-written code. */
+export const canSandbox = () => seal() !== null
+
+/** Python run on a script in dir, sealed off; null when this machine has no seal. */
+function sealed(python: string, dir: string, script: string): [string, string[]] | null {
+  const kind = seal()
+  if (!kind) return null
+  const [command, ...args] = analysisSeal(kind, dir)
+  return [command, [...args, python, script, 'data.json']]
+}
+const UNSEALED = 'this machine cannot run code sealed off from the network'
 
 /**
  * The code an analysis is run inside: it loads the datasets it is given and prints what run() returns, as JSON. With a
@@ -204,8 +214,10 @@ export function runPreparation(python: string, dir: string, prep: string, data: 
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'prepare.py'), harness('', prep, 'preparation'))
   writeFileSync(join(dir, 'data.json'), JSON.stringify(data, null, 2))
+  const run = sealed(python, dir, 'prepare.py')
+  if (!run) return Promise.resolve({ ok: false, error: UNSEALED })
   return new Promise((resolve) => {
-    execFile('/usr/bin/sandbox-exec', ['-p', sandboxProfile(dir), python, 'prepare.py', 'data.json'], { cwd: dir, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { PATH: '/usr/bin:/bin', HOME: dir, MPLCONFIGDIR: dir } }, (error, stdout, stderr) => {
+    execFile(run[0], run[1], { cwd: dir, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { PATH: '/usr/bin:/bin', HOME: dir, MPLCONFIGDIR: dir } }, (error, stdout, stderr) => {
       if (error) return resolve({ ok: false, error: (stderr || error.message).split('\n').slice(-12).join('\n').slice(0, 1500) })
       try {
         const raw = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1) ?? '{}')
@@ -248,10 +260,6 @@ export function dependencyBatches<T extends { id: string; question: string; meth
   }
   if (open.length) batches.push(open)
   return batches
-}
-
-function sandboxProfile(dir: string): string {
-  return `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "${dir}") (subpath "/private/var/folders") (subpath "/private/tmp") (literal "/dev/null"))`
 }
 
 const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x) ? x : undefined
@@ -299,8 +307,10 @@ export function runAnalysis(python: string, dir: string, code: string, data: Rec
   writeFileSync(join(dir, 'analysis.py'), harness(code, prep))
   writeFileSync(join(dir, 'data.json'), JSON.stringify(data, null, 2))
   const started = Date.now()
+  const sealedRun = sealed(python, dir, 'analysis.py')
+  if (!sealedRun) return Promise.resolve({ ok: false, results: [], checks: [], error: UNSEALED, ms: 0 })
   return new Promise((resolve) => {
-    execFile('/usr/bin/sandbox-exec', ['-p', sandboxProfile(dir), python, 'analysis.py', 'data.json'], { cwd: dir, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { PATH: '/usr/bin:/bin', HOME: dir, MPLCONFIGDIR: dir } }, (error, stdout, stderr) => {
+    execFile(sealedRun[0], sealedRun[1], { cwd: dir, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { PATH: '/usr/bin:/bin', HOME: dir, MPLCONFIGDIR: dir } }, (error, stdout, stderr) => {
       const ms = Date.now() - started
       if (error) return resolve({ ok: false, results: [], checks: [], error: (stderr || error.message).split('\n').slice(-12).join('\n').slice(0, 1500), stderr, ms })
       try {
