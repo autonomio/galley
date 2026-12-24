@@ -4,14 +4,14 @@
 // the record flow's rows as Canary gives them, and a draft flow is marked and
 // flagged (#104); and the paper calls its review systematic only when Canary's
 // draft title does (#106).
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { importReview, literatureBlock, reviewAppendix, reviewFlowTypst, reviewRecords, type ReviewRecords } from '../../src/engine/literature.js'
 import { Paper } from '../../src/engine/paper.js'
 import { productionRecord } from '../../src/engine/record.js'
-import { writeSignoff } from '../../src/engine/render.js'
+import { exportEvidence, writeSignoff } from '../../src/engine/render.js'
 
 let dir = ''
 afterEach(() => { vi.unstubAllGlobals(); if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -41,14 +41,14 @@ const row = (stage: string, label: string, value: string, side = false) => ({ st
 const flow = {
   template: 'PRISMA 2020 flow diagram for new reviews which included searches of databases and registers only',
   table: [
-    row('Identification', 'Matches reported by the sources', '412'), row('Identification', 'Records fetched', '200'),
-    row('Identification', 'Matches never fetched', 'at least 212', true), row('Identification', 'Duplicates removed', '8', true), row('Identification', 'Unique records', 'at least 192'),
-    row('Screening', 'Records screened', '40'), row('Screening', 'Excluded at screening', '27 (27 by the research session)', true), row('Screening', 'Awaiting screening', '125 (3 deferred)', true),
-    row('Retrieval', 'Reports sought', '12'), row('Retrieval', 'Not retrieved', '2', true),
-    row('Eligibility', 'Reports assessed', '10'), row('Eligibility', 'Excluded after full-text review', '8', true),
+    row('Identification', 'Matches reported by the sources', '4,120'), row('Identification', 'Records fetched', '1,200'),
+    row('Identification', 'Matches never fetched', 'at least 2,920', true), row('Identification', 'Duplicates removed', '8', true), row('Identification', 'Unique records', 'at least 1,192'),
+    row('Screening', 'Records screened', '1,040'), row('Screening', 'Excluded at screening', '1,013 (1,013 by the research session)', true), row('Screening', 'Awaiting screening', '152 (3 deferred)', true),
+    row('Retrieval', 'Reports sought', '27'), row('Retrieval', 'Not retrieved', '2', true),
+    row('Eligibility', 'Reports assessed', '25'), row('Eligibility', 'Excluded after full-text review', '23', true),
     row('Included', 'Reports included', '2'), row('Included', 'Distinct studies', 'not known'),
   ],
-  update: null, final: false, differences: ['Screening reports 40 records screened, but its decisions cover 41.'],
+  update: null, final: false, differences: ['Screening reports 1040 records screened, but its decisions cover 1041.'],
   method: { requested: 'coverage-guided', recorded: 'coverage', ended_by: 'target', stopping_reason: 'Two papers answered the question.' },
 }
 // Canary's methods appendix, with the record flow, as GET /api/runs/{key}/prisma/methods gives it.
@@ -56,14 +56,19 @@ const methods = {
   question: 'What activation times have been measured?', protocol_versions: [{ version: 1 }], flow,
   sections: [
     { title: 'Original protocol', entries: [{ label: 'Question', text: 'What activation times have been measured?' }] },
-    { title: 'Searches', entries: [{ label: 'Q1 · openalex · Round 1', text: 'telecom battery frequency reserve\nSubmitted as: https://api.openalex.org/works?search=telecom+battery+frequency+reserve&per_page=200\nFilters: none in the request\nMatches reported by the source: 412\nRecords retrieved: 200\nFirst search: 2026-11-19T00:01:00+00:00\nMore results remained when fetching stopped.' }] },
+    { title: 'Searches', entries: [
+      { label: 'Q1 · openalex · Round 1', text: 'telecom battery frequency reserve\nProposed in the original protocol, recorded 2026-11-19T00:00:00+00:00.\nSubmitted as: https://api.openalex.org/works?search=telecom+battery+frequency+reserve&per_page=200&cursor=%2A\nFilters: none in the request\nPage limit for this round: 1\nMatches reported by the source: 4120\nRecords retrieved: 200\nFirst search: 2026-11-19T00:01:00+00:00\nLast search: 2026-11-19T00:01:00+00:00\nMore results remained when fetching stopped.' },
+      { label: 'Q1 · openalex · Round 2', text: 'telecom battery frequency reserve\nProposed in the original protocol, recorded 2026-11-19T00:00:00+00:00.\nSubmitted as: https://api.openalex.org/works?search=telecom+battery+frequency+reserve&per_page=200&cursor=IlsxMDBd\nFilters: none in the request\nPage limit for this round: 1\nMatches reported by the source: not recorded\nRecords retrieved: 0\nFirst search: 2026-11-19T00:05:00+00:00\nLast search: 2026-11-19T00:05:00+00:00\nRequest failed (HTTP 429).\nContinues this search from round 1.' },
+      { label: 'Q2 · openalex · Round 1', text: 'Search terms were not recorded.\nSubmitted as: https://api.openalex.org/works?filter=title.search:frequency+reserve\nFilters: filter = title.search:frequency reserve\nPage limit for this round: 1\nMatches reported by the source: 12\nRecords retrieved: 12\nFirst search: 2026-11-19T00:02:00+00:00\nLast search: 2026-11-19T00:03:00+00:00\nThe source returned its final page.' },
+      { label: 'Recorded limitation', text: 'One search stopped before its last page.' },
+    ] },
     { title: 'Screening and access', entries: [{ label: 'W9 · exclude', text: 'Not about batteries.' }] },
     { title: 'Full-text outcomes', entries: [{ label: 'Reports excluded after full-text review', text: '8' }, { label: 'Reports sought but not retrieved', text: '2' }] },
     { title: 'Reviewer roles', entries: [{ label: 'Screening', text: 'Screened by the research session (gpt-6.1-sol, reasoning effort xhigh): 40 records.' }, { label: 'Independence', text: "Independence unknown: the record does not say whether these reviewers saw each other's decisions." }] },
     { title: 'Automation and checks', entries: [{ label: 'Screening, extraction and grouping of studies into syntheses', text: 'Tool: Codex CLI\nModel: gpt-6.1-sol\nReasoning effort: xhigh\nPrompt SHA-256: 02f4b182fc2e5bcb\nThis configuration has not been evaluated. EV-dcd68a5b48ba tested a different version.' }] },
     { title: 'Record flow', entries: [
       { label: 'Flow template', text: flow.template },
-      { label: 'Screening', text: 'Records screened: 40' },
+      { label: 'Screening', text: 'Records screened: 1,040' },
       { label: 'Selection method', text: 'Requested: coverage-guided selection\nRecorded by the research session: coverage-guided selection' },
       { label: 'What ended the work', text: 'Work ended when the paper target was reached.\nTwo papers answered the question.' },
     ] },
@@ -74,20 +79,36 @@ function reviewed(records: ReviewRecords = {}, config = {}): Paper {
   dir ||= mkdtempSync(join(tmpdir(), 'galley-test-'))
   const paper = Paper.create(join(dir, `p${Math.random().toString(36).slice(2)}`), 'seed', config)
   paper.state.literature = { question: 'What activation times have been measured?', status: 'running', key: 'k1' }
-  importReview(paper, bundle, 'canary/review-bundle.json', records)
+  if (records.methods) {
+    mkdirSync(paper.path('canary'), { recursive: true })
+    writeFileSync(paper.path('canary', 'methods-appendix.json'), JSON.stringify(records.methods))
+  }
+  importReview(paper, bundle, 'canary/review-bundle.json', records.methods ? { ...records, methodsFile: 'canary/methods-appendix.json' } : records)
   return paper
 }
 const sheet = (paper: Paper) => { mkdirSync(paper.path('out'), { recursive: true }); writeSignoff(paper); return readFileSync(paper.path('out', 'signoff.md'), 'utf8') }
 
 describe('the review as Canary recorded it', () => {
   it('prints the searches, automated steps and evaluation of Canary\'s methods appendix, and says what an older record lacks', () => {
-    const appendix = reviewAppendix(reviewed({ methods }), (id) => `[@${id}]`, 'figures/review-flow.png')
+    const paper = reviewed({ methods })
+    const appendix = reviewAppendix(paper, (id) => `[@${id}]`, 'figures/review-flow.png')
     for (const text of [
-      '**Q1 · openalex · Round 1.** telecom battery frequency reserve', 'Submitted as:\\\n  <https://api.openalex.org/works?search=telecom+battery+frequency+reserve&per_page=200>',
-      'Matches reported by the source: 412', 'Records retrieved: 200', 'More results remained when fetching stopped.',
+      // Each search once, under the query as run, with each round's date, matches, records fetched and ending.
+      '- **Q1 · openalex.** telecom battery frequency reserve\\\n  Proposed in the original protocol, recorded 2026-11-19T00:00:00+00:00.\\\n  Filters: none in the request\n'
+        + '  - Round 1: Page limit for this round: 1; Matches reported by the source: 4120; Records retrieved: 200; First and last search: 2026-11-19T00:01:00+00:00; More results remained when fetching stopped.\n'
+        + '  - Round 2: Page limit for this round: 1; Matches reported by the source: not recorded; Records retrieved: 0; First and last search: 2026-11-19T00:05:00+00:00; Request failed (HTTP 429); Continues this search from round 1.',
+      // A search with no query recorded is given by its request as submitted.
+      '- **Q2 · openalex.** Search terms were not recorded.\\\n  Submitted as:\\\n  <https://api.openalex.org/works?filter=title.search:frequency+reserve>',
+      '  - Round 1: Page limit for this round: 1; Matches reported by the source: 12; Records retrieved: 12; First search: 2026-11-19T00:02:00+00:00; Last search: 2026-11-19T00:03:00+00:00; The source returned its final page.',
+      '- **Recorded limitation.** One search stopped before its last page.',
+      'is in the evidence package as canary/methods-appendix.json.',
       '**Screening, extraction and grouping of studies into syntheses.** Tool: Codex CLI', 'Reasoning effort: xhigh', 'Prompt SHA-256: 02f4b182fc2e5bcb', 'This configuration has not been evaluated.',
       'Independence unknown', '**What ended the work.** Work ended when the paper target was reached.', '[@W1] | core',
     ]) expect(appendix).toContain(text)
+    // The requests of a search with its query recorded stay in Canary's record, which goes whole into the evidence package.
+    expect(appendix).not.toContain('cursor=')
+    exportEvidence(paper, productionRecord(paper))
+    expect(JSON.parse(readFileSync(paper.path('out', 'evidence', 'canary', 'methods-appendix.json'), 'utf8'))).toEqual(methods)
     // Each screening decision stays with the bundle, and nothing is missing from this record.
     expect(appendix).not.toContain('W9 · exclude')
     expect(appendix).not.toContain('Not in the review\'s record')
@@ -109,14 +130,15 @@ describe('the review as Canary recorded it', () => {
       expect(figure).toContain(`${r.label}: *${r.value}*`)
       expect(appendix).toContain(`| ${r.side ? `*${r.label}*` : r.label} | ${r.value} |`)
     }
-    // The text's numbers are the same rows, a partial count as its lower bound; none is what the totals leave.
-    expect(lit.counts).toMatchObject({ discovered: 'at least 192', screened: 40, excludedScreening: 27, retrieved: 10, excludedFullText: 8, reviewed: 2 })
-    expect(productionRecord(paper)).toMatchObject({ 'lit.discovered': 'at least 192', 'lit.excludedScreening': 27, 'lit.excludedFullText': 8 })
+    // The text's numbers are the same rows as the figure prints them, a partial count as its lower bound; none is what
+    // the totals leave.
+    expect(lit.counts).toMatchObject({ discovered: 'at least 1,192', screened: '1,040', excludedScreening: '1,013', retrieved: 25, excludedFullText: 23, reviewed: 2 })
+    expect(productionRecord(paper)).toMatchObject({ 'lit.discovered': 'at least 1,192', 'lit.screened': '1,040', 'lit.excludedScreening': '1,013', 'lit.excludedFullText': 23 })
     expect(lit.limits!.join(' ')).toContain('of the publications it sought in full, 2 could not be read')
     // The stages disagree: the figure and its caption say it is a draft, and the sign-off sheet lists how.
     expect(figure).toContain('Draft: the stages of this record flow disagree, so it is not final.')
     expect(appendix).toContain('(a draft: its stages disagree)')
-    expect(sheet(paper)).toContain('- The record flow is a draft: its stages disagree, and its figure and table are marked so. Check each difference:\n  - Screening reports 40 records screened, but its decisions cover 41.')
+    expect(sheet(paper)).toContain('- The record flow is a draft: its stages disagree, and its figure and table are marked so. Check each difference:\n  - Screening reports 1040 records screened, but its decisions cover 1041.')
   })
 
   it('calls the review systematic only when Canary\'s draft title does', async () => {

@@ -68,7 +68,10 @@ Return question.`,
         writeFileSync(paper.path('canary', 'review-bundle.json'), JSON.stringify(data))
         // Canary's methods appendix with its record flow, and its draft title, kept beside the bundle they describe.
         const records = await reviewRecords(lit.key)
-        if (records.methods) writeFileSync(paper.path('canary', 'methods-appendix.json'), JSON.stringify(records.methods))
+        if (records.methods) {
+          writeFileSync(paper.path('canary', 'methods-appendix.json'), JSON.stringify(records.methods))
+          records.methodsFile = 'canary/methods-appendix.json'
+        }
         for (const missing of records.unavailable ?? []) paper.journal({ event: 'literature_record_unavailable', key: lit.key, missing })
         importReview(paper, data, 'canary/review-bundle.json', records)
         placeReview(paper)

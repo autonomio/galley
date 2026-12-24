@@ -371,7 +371,7 @@ export interface LiteratureReview {
    */
   counts?: { discovered: FlowCount; screened: FlowCount; retrieved: FlowCount; reviewed: FlowCount; core: number; supporting: number; cited: number; queries: number; findings: number; audited: number; minutes: number; excludedScreening?: FlowCount; excludedFullText?: FlowCount }
   /** Canary's methods appendix as the paper prints it (#100): its parts in Canary's order and words, and what its record lacks. */
-  methods?: { sections: MethodsSection[]; missing: string[] }
+  methods?: { sections: MethodsSection[]; missing: string[]; file?: string }
   /** Canary's record flow (#104): the rows of its count table as given, its template, and whether its stages agree. */
   flow?: RecordFlow
   /** Canary's draft title of the review (#106, provisional): systematic only when its record shows the work finished. */

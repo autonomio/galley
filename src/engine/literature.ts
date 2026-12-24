@@ -176,8 +176,11 @@ export async function reviewBundle(key: string): Promise<any> {
   return call(`/api/runs/${encodeURIComponent(key)}/bundle`)
 }
 
-/** What Canary records of a finished review for its report, besides the bundle: what importReview prints from. */
-export interface ReviewRecords { methods?: any; title?: any; unavailable?: string[] }
+/**
+ * What Canary records of a finished review for its report, besides the bundle: what importReview prints from, and
+ * where in the paper folder its methods appendix is kept whole.
+ */
+export interface ReviewRecords { methods?: any; title?: any; unavailable?: string[]; methodsFile?: string }
 
 /**
  * Canary's methods appendix of a finished review, with its record flow, and the draft title of its checklist. A Canary
@@ -188,7 +191,7 @@ export async function reviewRecords(key: string): Promise<ReviewRecords> {
   const unavailable: string[] = []
   const read = async (route: string, what: string) => {
     try {
-      const data = await call(`/api/runs/${encodeURIComponent(key)}/prisma/${route}`)
+      const data = await call(`/api/runs/${encodeURIComponent(key)}/${route}`)
       if (data && typeof data === 'object') return data
       unavailable.push(`${what}: Canary answered with no record`)
     } catch (error) {
@@ -196,9 +199,9 @@ export async function reviewRecords(key: string): Promise<ReviewRecords> {
     }
     return null
   }
-  const methods = await read('methods', 'Canary\'s methods appendix')
+  const methods = await read(CANARY_RECORD.routes.methods, 'Canary\'s methods appendix')
   // The checklist is read for its draft title alone.
-  const checklist = await read('checklist', 'Canary\'s draft title of the review')
+  const checklist = await read(CANARY_RECORD.routes.checklist, 'Canary\'s draft title of the review')
   const title = typeof checklist?.title?.systematic === 'boolean' ? checklist.title : null
   if (checklist && !title) unavailable.push('Canary\'s draft title of the review: its checklist has none')
   return { methods, title, unavailable }
@@ -387,7 +390,7 @@ export function importReview(paper: Paper, data: any, bundlePath: string, record
     cited: cited.size, queries: lit.protocol.queries.length, findings: claimIds.length, audited, minutes: Math.round(n(run.seconds) / 60),
   }
   lit.flow = recordFlow(records.methods?.flow)
-  lit.methods = records.methods && typeof records.methods === 'object' ? methodsOf(records.methods, lit.flow) : undefined
+  lit.methods = records.methods && typeof records.methods === 'object' ? { ...methodsOf(records.methods, lit.flow), ...(records.methodsFile ? { file: records.methodsFile } : {}) } : undefined
   lit.title = typeof records.title?.systematic === 'boolean'
     ? { text: typeof records.title.text === 'string' ? records.title.text : null, systematic: records.title.systematic, unfinished: (records.title.unfinished ?? []).map(String) }
     : undefined
@@ -419,19 +422,44 @@ export function importReview(paper: Paper, data: any, bundlePath: string, record
   if (section) section.claimIds = claimIds
 }
 
-/** Each of galley's counts of the record flow, as the stage and label of the row Canary gives for it (#104). */
-const FLOW_COUNTS = {
-  discovered: ['Identification', 'Unique records'],
-  screened: ['Screening', 'Records screened'],
-  excludedScreening: ['Screening', 'Excluded at screening'],
-  retrieved: ['Eligibility', 'Reports assessed'],
-  excludedFullText: ['Eligibility', 'Excluded after full-text review'],
-  reviewed: ['Included', 'Reports included'],
+/**
+ * Every name galley reads Canary's record of a review by, where the record carries nothing else to go on: its routes,
+ * the titles of the parts of its methods appendix, the stage and label of the record flow's rows and entries, and the
+ * lines of each search round. Kept in one place so that the contract test of the recorded review (#96) watches each
+ * one: a Canary that renames one is caught there, where galley would otherwise fall back without a word.
+ */
+export const CANARY_RECORD = {
+  routes: { methods: 'prisma/methods', checklist: 'prisma/checklist' },
+  parts: { searches: 'Searches', outcomes: 'Full-text outcomes', roles: 'Reviewer roles', automation: 'Automation and checks', flow: 'Record flow' },
+  /**
+   * Parts the paper prints elsewhere or not at all: each screening decision, record by record (a working record, kept
+   * whole in canary/methods-appendix.json); the eligibility rules, which the appendix gives from the same records; the
+   * studies, syntheses and declarations, which the paper reports from Canary's own records of them; and the findings,
+   * which the paper states with their passages and citations.
+   */
+  elsewhere: ['Screening and access', 'Eligibility', 'Current eligibility', 'Reports and studies', 'Syntheses', 'Disclosures', 'Claims and supporting passages'],
+  flowEntries: { ended: 'What ended the work', template: 'Flow template', cutoff: 'Search cut-off' },
+  /** Each of galley's counts of the record flow, as the stage and label of the row Canary gives for it (#104). */
+  flowCounts: {
+    discovered: ['Identification', 'Unique records'],
+    screened: ['Screening', 'Records screened'],
+    excludedScreening: ['Screening', 'Excluded at screening'],
+    retrieved: ['Eligibility', 'Reports assessed'],
+    excludedFullText: ['Eligibility', 'Excluded after full-text review'],
+    reviewed: ['Included', 'Reports included'],
+  },
+  notRetrieved: ['Retrieval', 'Not retrieved'],
+  /** A search round's entry: its label ends in " · Round 9", and its first line is the query as run. */
+  search: {
+    round: ' · Round ', noTerms: 'Search terms were not recorded.', proposed: 'Proposed in ', filters: 'Filters: ', submitted: 'Submitted as: ',
+    first: 'First search: ', last: 'Last search: ',
+  },
 } as const
+const FLOW_COUNTS = CANARY_RECORD.flowCounts
 
 /**
  * A count of the record flow as its row gives it, without the breakdown in brackets the table and figure print beside
- * it: a number, or Canary's words for one it cannot give exactly ("at least 1142", "not known").
+ * it: a number, or Canary's words for it as the figure prints them ("1,054", "at least 1,142", "not known").
  */
 function flowCount(flow: RecordFlow, stage: string, label: string): FlowCount | undefined {
   const row = flow.table.find((r) => r.stage === stage && r.label === label)
@@ -439,6 +467,9 @@ function flowCount(flow: RecordFlow, stage: string, label: string): FlowCount | 
   const value = row.value.replace(/\s*\(.*\)\s*$/, '').trim()
   return /^\d+$/.test(value) ? Number(value) : value
 }
+
+/** A count as a number, its thousands unmarked, or NaN where Canary could give none exactly. */
+const countNumber = (value: FlowCount | undefined): number => typeof value === 'number' ? value : /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(String(value ?? '').trim()) ? Number(String(value).replace(/,/g, '')) : NaN
 
 /** Canary's record flow, as the paper keeps it: its rows as given, or undefined when Canary rebuilt none. */
 function recordFlow(flow: any): RecordFlow | undefined {
@@ -453,19 +484,14 @@ function recordFlow(flow: any): RecordFlow | undefined {
   }
 }
 
-/**
- * Parts of Canary's methods appendix the paper prints elsewhere or not at all: each screening decision, record by
- * record (a working record, kept with the bundle beside the paper); the eligibility rules, which the appendix gives
- * from the same records; the studies, syntheses and declarations, which the paper reports from Canary's own records of
- * them; and the findings, which the paper states with their passages and citations.
- */
-const ELSEWHERE = new Set(['Screening and access', 'Eligibility', 'Current eligibility', 'Reports and studies', 'Syntheses', 'Disclosures', 'Claims and supporting passages'])
+/** Parts of Canary's methods appendix the paper prints elsewhere or not at all. */
+const ELSEWHERE = new Set<string>(CANARY_RECORD.elsewhere)
 /** Canary's part of its appendix that counts the records, which the paper draws as the figure and its table. */
-const FLOW_PART = 'Record flow'
+const FLOW_PART = CANARY_RECORD.parts.flow
 
 /** What ended the review's work, as Canary's record flow says it: how it ended, any stop it recorded, what remained. */
 function endedBy(lit: LiteratureReview): string {
-  const ended = lit.methods?.sections.find((section) => section.title === FLOW_PART)?.entries.find((e) => e.label === 'What ended the work')
+  const ended = lit.methods?.sections.find((section) => section.title === FLOW_PART)?.entries.find((e) => e.label === CANARY_RECORD.flowEntries.ended)
   return ended ? runOn(ended.text) : ''
 }
 
@@ -478,7 +504,7 @@ function methodsOf(methods: any, flow?: RecordFlow): { sections: MethodsSection[
       title: section.title,
       entries: (Array.isArray(section.entries) ? section.entries : [])
         // The flow's counts are its figure and table, and each search's cut-off ends that search's own entry.
-        .filter((e: any) => section.title !== FLOW_PART || !(stages.has(e?.label) || /^Search cut-off\b/.test(String(e?.label ?? ''))))
+        .filter((e: any) => section.title !== FLOW_PART || !(stages.has(e?.label) || String(e?.label ?? '').startsWith(CANARY_RECORD.flowEntries.cutoff)))
         .map((e: any) => ({ label: String(e?.label ?? ''), text: typeof e?.text === 'string' ? e.text : JSON.stringify(e?.text ?? ''), ...(typeof e?.url === 'string' && e.url ? { url: e.url } : {}) })),
     }))
     .filter((section: MethodsSection) => section.entries.length || section.title === FLOW_PART)
@@ -486,11 +512,11 @@ function methodsOf(methods: any, flow?: RecordFlow): { sections: MethodsSection[
   // What the appendix prints from the record, named where a record saved before it existed lacks it.
   const missing = [
     Array.isArray(methods.protocol_versions) && methods.protocol_versions.length ? '' : 'the dated protocol and its amendments',
-    titles.has('Searches') ? '' : 'each search as run: its source, query, dates, matches and records fetched',
+    titles.has(CANARY_RECORD.parts.searches) ? '' : 'each search as run: its source, query, dates, matches and records fetched',
     flow ? '' : 'the record flow: the records at each stage, the selection method and what ended the work',
-    titles.has('Full-text outcomes') ? '' : 'the reports excluded after full-text review, and those not retrieved',
-    titles.has('Reviewer roles') ? '' : 'who carried out each step of the review',
-    titles.has('Automation and checks') ? '' : 'the software, model, reasoning effort and prompt of each automated step, and the evaluation that covers it',
+    titles.has(CANARY_RECORD.parts.outcomes) ? '' : 'the reports excluded after full-text review, and those not retrieved',
+    titles.has(CANARY_RECORD.parts.roles) ? '' : 'who carried out each step of the review',
+    titles.has(CANARY_RECORD.parts.automation) ? '' : 'the software, model, reasoning effort and prompt of each automated step, and the evaluation that covers it',
   ].filter(Boolean)
   return { sections, missing }
 }
@@ -546,7 +572,7 @@ function processLimits(data: any, lit: LiteratureReview): string[] {
   if (sources.length === 1) limits.push(`It searched one bibliographic source, ${sources[0]}, so work ${sources[0]} does not index is not included.`)
   else if (sources.length) limits.push(`It searched ${sources.length} sources (${sources.join(', ')}), so work none of them indexes is not included.`)
   // The publications it could not read are the record flow's count of them, where Canary rebuilt one.
-  const flowed = lit.flow ? flowCount(lit.flow, 'Retrieval', 'Not retrieved') : undefined
+  const flowed = lit.flow ? flowCount(lit.flow, ...CANARY_RECORD.notRetrieved) : undefined
   const unread = flowed === undefined ? (Array.isArray(research.access?.excluded) ? research.access.excluded.length : 0) : /[1-9]/.test(String(flowed)) ? flowed : 0
   // The declared access decides; a run that declared none is read by its access record, which only retrieval of
   // public full texts makes.
@@ -559,7 +585,7 @@ function processLimits(data: any, lit: LiteratureReview): string[] {
   if (lit.stopping) limits.push(`It stopped screening by the rule it recorded: ${sentence(lit.stopping)}`)
   const target = Number(coverage.target_papers ?? run.minimum_papers ?? run.target_papers ?? declared.target_papers)
   const scarcity = tidy(String(coverage.scarcity_statement ?? ''))
-  const reviewed = Number(lit.counts?.reviewed)
+  const reviewed = countNumber(lit.counts?.reviewed)
   if (lit.counts && reviewed < target) limits.push(`It included ${shown(lit.counts.reviewed)} papers read in full, fewer than its target of ${thousands(target)}${scarcity ? `: ${sentence(scarcity)}` : '.'}`)
   const searches = Object.values(coverage.search_progress?.queries ?? {}) as any[]
   const cut = searches.filter((q) => q?.truncated === true).length
@@ -702,6 +728,47 @@ const entryItem = (e: MethodsSection['entries'][number]) => {
 const methodsPart = (section: MethodsSection) => `**${md(section.title)}.**\n\n${section.entries.map(entryItem).join('\n')}`
 
 /**
+ * Canary's searches with each search once and its rounds under it. Canary records an entry for each round, and the
+ * rounds of one search are its pages and its retries: each is printed with its date, the matches the source reported,
+ * the records fetched and how it ended, in Canary's words, under the query as run. Where the evidence package holds
+ * Canary's record whole (kept names that file), the request each round was submitted as stays there, unless Canary
+ * recorded no query, when the request stands for it. An entry that is not a round is printed as Canary gives it.
+ */
+function searchesPart(section: MethodsSection, kept?: string): string {
+  const S = CANARY_RECORD.search
+  type Round = { round: string; lines: string[] }
+  const groups = new Map<string, Round[]>()
+  const items: (MethodsSection['entries'][number] | { query: string })[] = []
+  for (const e of section.entries) {
+    const at = e.label.lastIndexOf(S.round)
+    if (at < 0) { items.push(e); continue }
+    const query = e.label.slice(0, at)
+    if (!groups.has(query)) { groups.set(query, []); items.push({ query }) }
+    groups.get(query)!.push({ round: e.label.slice(at).replace(/^ · /, ''), lines: e.text.split('\n').map((line) => line.trim()).filter(Boolean) })
+  }
+  if (!groups.size) return methodsPart(section)
+  const search = (query: string) => {
+    const rounds = groups.get(query)!
+    const terms = rounds[0].lines[0] ?? S.noTerms
+    const asRun = terms !== S.noTerms
+    // What every round of the search shares is said once: the query, where it was proposed, its filters, and the
+    // request it was submitted as where no query was recorded.
+    const shared = (line: string) => rounds.every((r) => r.lines.includes(line))
+    const head = [terms, ...rounds[0].lines.slice(1).filter((line) => shared(line) && (line.startsWith(S.proposed) || line.startsWith(S.filters) || (!asRun && line.startsWith(S.submitted))))]
+    const own = (r: Round) => {
+      let lines = r.lines.filter((line, i) => !(i === 0 && line === terms) && !head.includes(line) && !(kept && asRun && line.startsWith(S.submitted)))
+      const first = lines.find((line) => line.startsWith(S.first))
+      const last = lines.find((line) => line.startsWith(S.last))
+      if (first && last && first.slice(S.first.length) === last.slice(S.last.length)) lines = lines.filter((line) => line !== last).map((line) => line === first ? `First and last search: ${first.slice(S.first.length)}` : line)
+      return lines.length ? `  - ${md(r.round)}: ${lines.map((line) => md(line.replace(/\.$/, ''))).join('; ')}.` : `  - ${md(r.round)}.`
+    }
+    const lines = head.map((line) => md(line).replace(/^[-+=]/, '\\$&').replace(/ (?=\S{40,})/g, '\\\n  '))
+    return `- **${md(query)}.** ${lines.join('\\\n  ')}\n${rounds.map(own).join('\n')}`
+  }
+  return `**${md(section.title)}.** Each search is given once, with each of its rounds.${kept ? ` Canary's whole record of each round, with the request as it was submitted, is in the evidence package as ${md(kept)}.` : ''}\n\n${items.map((item) => 'query' in item ? search(item.query) : entryItem(item)).join('\n')}`
+}
+
+/**
  * The parts of the review's appendix written from Canary's records: its question, its eligibility rules and, where
  * Canary rebuilt no record flow to say what ended the work, why its search stopped. Canary writes them for its own
  * agents, so they can read as instructions; a reading that finds one printed so has it written again from the same
@@ -761,20 +828,23 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   }
   // Canary's parts in its order, with the record flow after the searches whose records it counts.
   const sections = lit.methods.sections.filter((section) => section.title !== FLOW_PART)
-  const searches = sections.findIndex((section) => section.title === 'Searches')
+  const searches = sections.findIndex((section) => section.title === CANARY_RECORD.parts.searches)
   const flowPart = lit.methods.sections.find((section) => section.title === FLOW_PART) ?? { title: FLOW_PART, entries: [] }
   const flowAt = searches >= 0 ? searches + 1 : sections.length
   const missing = lit.methods.missing
+  // Canary's whole record, each request as submitted included, goes with the paper in its evidence package.
+  const kept = lit.methods.file && existsSync(paper.path(lit.methods.file)) ? lit.methods.file : undefined
+  const printed = (section: MethodsSection) => section.title === CANARY_RECORD.parts.searches ? searchesPart(section, kept) : methodsPart(section)
   return [
     `The literature review reported in this paper was carried out with Canary${lit.searchedOn ? `, which began its searches on ${lit.searchedOn}` : ''}. ${kind} This appendix gives its question and eligibility, then its methods as Canary recorded them, in Canary's words, and every publication it included, so that it can be checked and repeated.`,
     unfinished,
     part('review-question'),
     part('review-eligibility'),
-    ...sections.slice(0, flowAt).map(methodsPart),
+    ...sections.slice(0, flowAt).map(printed),
     // A Canary that rebuilt no record flow: the records are counted from its totals, as before.
     lit.flow ? flowAppendix(lit.flow, flowPart, flowFigure, numbers) : narrowed(c, flowFigure, numbers),
     part('review-stopping'),
-    ...sections.slice(flowAt).map(methodsPart),
+    ...sections.slice(flowAt).map(printed),
     // A review saved before Canary recorded a part says so, rather than leaving it out silently.
     missing.length ? `**Not in the review's record.** Canary's record of this review does not include ${missing.length > 1 ? `${missing.slice(0, -1).join('; ')}; or ${missing.at(-1)}` : missing[0]}, so this appendix does not give ${missing.length > 1 ? 'them' : 'it'}.` : '',
     publications,
@@ -809,6 +879,6 @@ function flowAppendix(flow: RecordFlow, section: MethodsSection, flowFigure: str
     `**${FLOW_PART}.** ${flowFigure ? `Figure ${numbers.figure} shows the flow of records, and Table ${numbers.table}` : `Table ${numbers.table}`} gives the count at each stage, as Canary rebuilt them from its saved searches and decisions${flow.template ? `, in the form of the ${md(flow.template)}` : ''}.${draft}`,
     flowFigure ? `![The review's record flow, as Canary rebuilt it from its saved searches and decisions${flow.final ? '' : ' (a draft: its stages disagree)'}.](${flowFigure}){#fig-review-flow width=95%}` : '',
     `| Stage | What is counted | Number |\n|:---|:---|---:|\n${rows.join('\n')}\n\n: Records at each stage of the review, as Canary's record flow gives them; the counts in italics are the side boxes of the figure${flow.final ? '' : ' (a draft: the stages disagree)'}.`,
-    section.entries.filter((e) => !(flow.template && e.label === 'Flow template')).map(entryItem).join('\n'),
+    section.entries.filter((e) => !(flow.template && e.label === CANARY_RECORD.flowEntries.template)).map(entryItem).join('\n'),
   ].filter(Boolean).join('\n\n')
 }

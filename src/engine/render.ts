@@ -1526,6 +1526,9 @@ export function exportEvidence(paper: Paper, record: Record_, out = paper.path('
     writeFileSync(join(root, 'simulations', `${r.id}.json`), JSON.stringify({ id: r.id, title: r.title, purpose: r.purpose, assumptions: r.assumptions, spec: r.result.spec, provenance: r.result.provenance, outputs: r.result.outputs, events: r.result.events, numbers: r.result.numbers, series: r.result.series }, null, 2))
   }
   // The systematic review's protocol and counts, beside Canary's own bundle in the paper folder.
+  // Canary's methods appendix goes whole, every search request as submitted included: the paper's appendix prints it in short.
+  const methods = s.literature?.status === 'done' && s.literature.methods?.file ? paper.path(s.literature.methods.file) : ''
+  if (methods && existsSync(methods)) { mkdirSync(join(root, dirname(s.literature!.methods!.file!)), { recursive: true }); copyFileSync(methods, join(root, s.literature!.methods!.file!)) }
   if (s.literature?.status === 'done') writeFileSync(join(root, 'literature-review.json'), JSON.stringify({ question: s.literature.question, canary_run: s.literature.key, searched: s.literature.searchedOn, models: s.literature.models, protocol: s.literature.protocol, counts: s.literature.counts, record_flow: s.literature.flow, draft_title: s.literature.title, disagreements: s.literature.contradictions, open_questions: s.literature.gaps, findings: s.literature.claimIds }, null, 2))
   // Measurements carry their exact specification, so anyone holding the data can recompute every number.
   const measurements = Object.values(s.measurements ?? {})
