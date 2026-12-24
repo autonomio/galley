@@ -1,7 +1,8 @@
 // The open document's persistence: which document is current, the versions
 // its saves are based on, the two save queues (text and notes), debouncing,
-// and unload beacons. No DOM: the editor feeds it text and renders what it
-// reports, and tests drive it against a memory store.
+// unload beacons, and the copy of unsaved text a reload keeps. No DOM: the
+// editor feeds it text and renders what it reports, and tests drive it
+// against a memory store.
 import { isConflict } from '../core/errors.js'
 import { merge3, mergeAnnotations } from '../core/merge.js'
 import { createSerializedSaveQueue, type SerializedSaveQueue } from '../core/save-queue.js'
@@ -44,6 +45,19 @@ export interface SessionDelays {
   annotations: number
 }
 
+/** Where this tab keeps, by document, text a reload would otherwise lose. */
+export interface UnsavedCopies {
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  key(slug: string): string
+}
+
+/** Text not saved when the page went, and the saved text it was typed on. */
+interface UnsavedCopy {
+  baseVersion: Version
+  baseContent: string
+  content: string
+}
+
 interface DocumentSnapshot {
   baseVersion: Version
   /** The text `baseVersion` names: what this snapshot was edited from, for a merge. */
@@ -83,6 +97,9 @@ export class DocumentSession {
   // else wrote first can merge both changes instead of failing.
   private readonly docBases = new Map<string, string>()
   private readonly annotationBases = new Map<string, string>()
+  // This session's last save of each document that landed as typed, and the
+  // latest revision taken by then: what later snapshots were typed on.
+  private readonly lastSaved = new Map<string, { version: Version, content: string, revision: number }>()
   private docRevision = 0
   private annotationsRevision = 0
   private saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -98,6 +115,8 @@ export class DocumentSession {
     readonly store: DocumentStore,
     private readonly events: SessionEvents,
     private readonly delays: SessionDelays = { save: 500, annotations: 400 },
+    /** Where text a reload would lose is kept until this tab opens the document again; null keeps none. */
+    private readonly unsaved: UnsavedCopies | null = null,
   ) {
     this.documentQueue = createSerializedSaveQueue(
       (snapshot) => this.persistDocument(snapshot),
@@ -309,6 +328,9 @@ export class DocumentSession {
     if (result.stale === true) return
     this.docVersions.set(snapshot.slug, result.version)
     this.docBases.set(snapshot.slug, content)
+    if (!merged) this.lastSaved.set(snapshot.slug, { version: result.version, content, revision: this.docRevision })
+    // Saved now, the text a reload would have lost is no longer at risk.
+    this.dropUnsaved(snapshot.slug)
     if (merged) {
       if (this.slug === snapshot.slug) this.events.rebased?.(snapshot.slug, snapshot.content, content)
       // A notice of its own: the save that follows would clear a save notice at once.
@@ -439,6 +461,9 @@ export class DocumentSession {
   /** Drop everything pending, unsaved. */
   async discard(): Promise<void> {
     this.clearTimers()
+    // Given up on purpose: a copy kept at an earlier unload must not bring it back.
+    const doc = this.documentQueue.pending()
+    if (doc) this.dropUnsaved(doc.slug)
     await Promise.all([this.documentQueue.discard(), this.annotationsQueue.discard()])
   }
 
@@ -456,15 +481,17 @@ export class DocumentSession {
   }
 
   /**
-   * Hand pending saves to the store's beacon while the page unloads. Only
-   * dirty, immutable snapshots are sent; per-client revisions make that
-   * safe even when an older request is still in flight.
+   * Hand pending saves to the store's beacon while the page unloads, and
+   * keep the pending text in this tab too (keepUnsaved). Only dirty,
+   * immutable snapshots are sent; per-client revisions make that safe even
+   * when an older request is still in flight.
    */
   sendBeacons(): void {
     this.clearTimers()
+    const doc = this.documentQueue.pending()
+    if (doc) this.keepUnsaved(doc)
     const beacon = this.store.beacon?.bind(this.store)
     if (!beacon) return
-    const doc = this.documentQueue.pending()
     if (doc) {
       const context = { clientId: this.clientId, revision: doc.revision, baseVersion: doc.baseVersion }
       if (!beacon({ kind: 'document', slug: doc.slug, content: doc.content, context })) {
@@ -480,6 +507,68 @@ export class DocumentSession {
         console.warn('[galley] the notes unload save was not queued')
       }
     }
+  }
+
+  // ── Text a reload would lose ──────────────────────────────────────
+  //
+  // A beacon can be refused (too large, or someone else saved first), and
+  // once the page is gone nothing hears of it. So the pending text is also
+  // kept in this tab, and the document's next open here merges it into what
+  // is stored. The copy goes with the next save of the document that lands.
+
+  private keepUnsaved(doc: DocumentSnapshot): void {
+    if (!this.unsaved) return
+    // A save of ours that landed after this snapshot was taken holds text it
+    // was typed on, newer than its own base. Merged from the older base, the
+    // line typed on in both would read as a conflict.
+    const saved = this.lastSaved.get(doc.slug)
+    const base = saved && saved.revision >= doc.revision ? saved : { version: doc.baseVersion, content: doc.baseContent }
+    const copy: UnsavedCopy = { baseVersion: base.version, baseContent: base.content, content: doc.content }
+    try {
+      this.unsaved.storage.setItem(this.unsaved.key(doc.slug), JSON.stringify(copy))
+    } catch (error) {
+      console.warn('[galley] the unsaved text could not be kept for a reload:', error)
+    }
+  }
+
+  /**
+   * The text to open `data` with: what this tab had not saved of it when the
+   * page last went, merged into the stored text, or else the stored text.
+   */
+  recover(data: DocRead): string {
+    const copy = this.readUnsaved(data.slug)
+    if (!copy) return data.content
+    const merged = data.version === copy.baseVersion
+      ? { text: copy.content, conflicts: 0 }
+      : merge3(copy.baseContent, copy.content, data.content)
+    if (merged.conflicts) {
+      // Nothing is offered unasked over a change made elsewhere.
+      console.warn('[galley] text a reload left unsaved overlaps a change made elsewhere since; the saved text stands')
+      this.dropUnsaved(data.slug)
+      return data.content
+    }
+    // Already saved, as when the beacon landed after all: nothing to bring back.
+    if (merged.text === data.content) this.dropUnsaved(data.slug)
+    return merged.text
+  }
+
+  private readUnsaved(slug: string): UnsavedCopy | null {
+    if (!this.unsaved) return null
+    try {
+      const raw = this.unsaved.storage.getItem(this.unsaved.key(slug))
+      if (!raw) return null
+      const copy = JSON.parse(raw) as Partial<UnsavedCopy>
+      if (isVersion(copy.baseVersion) && typeof copy.baseContent === 'string' && typeof copy.content === 'string') {
+        return { baseVersion: copy.baseVersion, baseContent: copy.baseContent, content: copy.content }
+      }
+    } catch { /* unreadable: nothing comes back */ }
+    this.dropUnsaved(slug)
+    return null
+  }
+
+  private dropUnsaved(slug: string): void {
+    if (!this.unsaved) return
+    try { this.unsaved.storage.removeItem(this.unsaved.key(slug)) } catch { /* storage unavailable: nothing was kept */ }
   }
 
   private clearSaveTimer(): void {

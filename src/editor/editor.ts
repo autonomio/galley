@@ -86,7 +86,11 @@ export interface EditorOptions {
   open?: string
   /** Prefix for browser storage keys. Default `galley`. */
   storagePrefix?: string
-  /** Where undo history and the last-opened document are kept; null to keep neither. */
+  /**
+   * Where undo history and text a reload left unsaved (`history`, this tab's;
+   * default sessionStorage) and the last-opened document (`local`) are kept;
+   * null to keep none.
+   */
   storage?: {
     history?: HistoryStore | null
     local?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
@@ -205,6 +209,9 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
     : browserStorage(() => window.localStorage)
   const lastOpenKey = `${prefix}-last`
   const historyKey = (slug: string) => `${prefix}-history:${slug}`
+  // Text a reload would lose is kept beside this tab's undo history, which
+  // outlives a reload the same way and is never shared with another tab.
+  const unsaved = historyStore ? { storage: historyStore, key: (slug: string) => `${prefix}-unsaved:${slug}` } : null
   const ask = async (message: string) => (options.confirm ? options.confirm(message) : window.confirm(message))
   const comments = options.comments !== false
 
@@ -282,7 +289,7 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       refreshOpenNote()
       events.emit('annotations', { annotations: session.annotations })
     },
-  }, { save: options.saveDelay ?? 500, annotations: 400 })
+  }, { save: options.saveDelay ?? 500, annotations: 400 }, unsaved)
   const me = options.me ?? 'You'
 
   const surface = createSurface(docEl, {
@@ -665,16 +672,19 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       // losing undo steps must never trap navigation.
       const historyOutcome = persistHistory()
       session.open(data)
+      // What this tab had not saved of it when the page last went comes back,
+      // merged into the stored text, before the undo history that ends in it.
+      const text = session.recover(data)
       surface.setEditable(!session.frozen)
       motion.finish()
-      surface.setText(data.content)
+      surface.setText(text)
       // History is per document: undo must never walk back into the
       // previous document's text and save it over this one.
       surface.history.reset()
       let restored: HistoryEntry | null = null
       if (historyStore) {
         try {
-          const history = readHistory(historyStore, historyKey(data.slug), data.content)
+          const history = readHistory(historyStore, historyKey(data.slug), text)
           if (history) {
             surface.history.import(history)
             restored = history.current
@@ -686,10 +696,12 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       try { localStore?.setItem(lastOpenKey, data.slug) } catch { /* ignore */ }
       renderPicker()
       session.markSaved()
-      status.setWords(countWords(data.content))
+      status.setWords(countWords(text))
       // markSaved cleared the notice persistHistory just reported; the new
       // document inherits it so the loss stays visible.
       if (historyOutcome !== 'kept') notify({ source: 'save', level: 'attention', message: historyNotice(historyOutcome) })
+      // Text that came back is saved like any edit; that save clears its copy.
+      if (text !== data.content) session.scheduleSave(text)
       surface.focus()
       surface.placeCaretAtEnd()
       if (restored) surface.setCaret(restored.line, restored.offset)
@@ -1007,11 +1019,14 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
   // The page takes up the new font only after the event, so the next frame.
   if (document.fonts) listen(document.fonts, 'loadingdone', () => requestAnimationFrame(() => renderOverlay()))
   // A bfcache entry can be evicted without a second pagehide, so persist on
-  // every transition.
+  // every transition. The unsaved text goes first: this tab's storage may
+  // fill, and it matters more than undo steps.
   listen(window, 'pagehide', () => {
-    persistHistory()
     session.sendBeacons()
+    persistHistory()
   })
+  // A save that failed offline goes the moment the connection is back.
+  listen(window, 'online', () => { void session.flush() })
 
   let markReady!: () => void
   const ready = new Promise<void>((resolve) => { markReady = resolve })
