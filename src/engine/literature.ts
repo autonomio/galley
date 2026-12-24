@@ -220,7 +220,8 @@ const doiOf = (doi: unknown) => typeof doi === 'string' && doi ? doi.replace(/^h
 /**
  * The finished bundle into the paper: each finding the audit upheld becomes a
  * background claim, each of its sources a verified citation with the passage
- * Canary quoted, and the protocol and counts are kept for the section.
+ * Canary quoted and where in the full text it stands, and the protocol and
+ * counts are kept for the section.
  */
 export function importReview(paper: Paper, data: any, bundlePath: string): void {
   const s = paper.state
@@ -234,15 +235,19 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
   const references = new Map<string, any>((answer.references ?? []).map((r: any) => [r.id, r]))
   const evidence = new Map<string, any>((answer.evidence ?? []).map((e: any) => [e.id, e]))
   const checks = new Map<string, any>((answer.source_checks ?? []).map((c: any) => [c.claim_id, c]))
+  // Where a quoted passage stands: the paragraph of the full text Canary read, as its bundle names it, with its page.
+  const where = (id: string) => passages.get(id)?.page ? `${id} (p. ${passages.get(id).page})` : id
   const claimIds: string[] = []
   const cited = new Set<string>()
   let audited = 0
   for (const finding of answer.claims ?? []) {
     const assessment = String(checks.get(finding.id)?.assessment ?? '')
-    // A finding the independent audit did not uphold stays out of the paper.
-    if (assessment && !/^supported$|partial|qualif/i.test(assessment)) continue
-    // Every passage Canary quoted from a source for this finding, so the citation carries what the finding states.
-    const bySource = new Map<string, { quotes: { text: string; relation: string }[]; interpretation: string; ref: any }>()
+    // Only a finding the independent audit upheld as stated comes into the paper. One it never checked has no verdict to
+    // rest a verified citation on, and one it upheld in part would be stated whole: both stay out, as rejected ones do.
+    if (!/^supported$/i.test(assessment)) continue
+    // Every passage Canary quoted from a source for this finding, so the citation carries what the finding states, and
+    // the paragraphs of the full text they come from.
+    const bySource = new Map<string, { quotes: { text: string; relation: string }[]; paragraphs: string[]; interpretation: string; ref: any }>()
     for (const id of finding.evidence_ids ?? []) {
       const e = evidence.get(id)
       if (!e) continue
@@ -250,18 +255,19 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
       const ref = references.get(refId)
       const text = tidy(String(e.quote ?? ''))
       if (!ref?.paper || text.length < 20) continue
-      const entry = bySource.get(refId) ?? { quotes: [], interpretation: String(e.interpretation ?? ''), ref }
+      const entry = bySource.get(refId) ?? { quotes: [], paragraphs: [], interpretation: String(e.interpretation ?? ''), ref }
       if (!entry.quotes.some((q) => q.text === text)) entry.quotes.push({ text, relation: String(e.relation ?? 'supports') })
+      if (e.paragraph_id && !entry.paragraphs.includes(String(e.paragraph_id))) entry.paragraphs.push(String(e.paragraph_id))
       bySource.set(refId, entry)
     }
     if (!bySource.size) continue
-    if (assessment) audited++
+    audited++
     const uncertainty = String(finding.uncertainty?.class ?? finding.uncertainty_class ?? 'moderate') as Claim['uncertainty']
     const claim: Claim = {
       id: nextId(s.claims.map((c) => c.id), 'C'), text: tidy(String(finding.text)), kind: 'background', seedQuote: '', origin: 'review',
-      need: 'external', loadBearing: false, dependsOn: [], status: assessment && !/^supported$/i.test(assessment) ? 'narrowed' : 'supported',
+      need: 'external', loadBearing: false, dependsOn: [], status: 'supported',
       uncertainty: ['low', 'moderate', 'high'].includes(uncertainty ?? '') ? uncertainty : 'moderate',
-      history: [{ at: new Date().toISOString(), behavior: 'literature-review', from: '', to: tidy(String(finding.text)), reason: `finding ${finding.id} of Canary run ${lit.key}; independent audit: ${assessment || 'not reached'}` }],
+      history: [{ at: new Date().toISOString(), behavior: 'literature-review', from: '', to: tidy(String(finding.text)), reason: `finding ${finding.id} of Canary run ${lit.key}; independent audit: ${assessment}` }],
     }
     s.claims.push(claim)
     claimIds.push(claim.id)
@@ -275,10 +281,11 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
       }
       s.works[work.id] = work
       cited.add(work.id)
-      const citation: Citation = {
+      const citation: Citation & { locator: string } = {
         id: nextId(s.citations.map((c) => c.id), 'K'), claimId: claim.id, workId: work.id, passage: passageOf(best.quotes),
         role: relation === 'contradicts' ? 'contrast' : 'support', status: 'verified', chosenBy: 'auto',
-        verdict: { outcome: claim.status === 'narrowed' ? 'narrower' : 'supported', reason: `Canary literature review: ${tidy(best.interpretation) || 'verbatim passage from the full text'}`, family: 'gpt' },
+        verdict: { outcome: 'supported', reason: `Canary literature review: ${tidy(best.interpretation) || 'verbatim passage from the full text'}`, family: 'gpt' },
+        locator: `full text: ${best.paragraphs.map(where).join(', ')}`,
       }
       s.citations.push(citation)
     }
