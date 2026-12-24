@@ -55,8 +55,8 @@ export function reAnchor(a: Annotation, lines: readonly string[], all: readonly 
 
   // One search for both shapes. Occurrences of the snippet in the joined
   // document bucket by the line they start on, already left to right; the
-  // outward line order above then picks the nearest line, earliest on a
-  // tie. Single-line and multi-line notes are found the same way.
+  // outward line order above then picks the nearest line. Single-line and
+  // multi-line notes are found the same way.
   const starts: number[] = []
   let acc = 0
   for (const text of lines) { starts.push(acc); acc += text.length + 1 }
@@ -83,16 +83,19 @@ export function reAnchor(a: Annotation, lines: readonly string[], all: readonly 
     }
   }
 
-  // Never re-anchor on top of another annotation's span; prefer the next
+  // Never re-anchor on top of another annotation's span; prefer another
   // free occurrence on that line, then keep searching outward.
   const taken = new Set(all
     .filter((x) => x.id !== a.id)
     .map((x) => `${x.range.start_line}:${x.range.start_offset}`))
 
+  // On a line, the free occurrence nearest where the note was, earliest on a
+  // tie: text typed before it on its line moves it along, and the first
+  // occurrence would put it on other words that repeat its own.
+  const distance = (c: AnnotationRange) => Math.abs(c.start_offset - a.range.start_offset)
   for (const i of order) {
-    for (const candidate of byLine.get(i) ?? []) {
-      if (!taken.has(`${candidate.start_line}:${candidate.start_offset}`)) return candidate
-    }
+    const free = (byLine.get(i) ?? []).filter((c) => !taken.has(`${c.start_line}:${c.start_offset}`))
+    if (free.length) return free.reduce((best, c) => (distance(c) < distance(best) ? c : best))
   }
   // No free occurrence. Orphan the note rather than park it on top of
   // another one: two marks over the same characters is how a note ends up

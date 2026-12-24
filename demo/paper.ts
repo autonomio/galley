@@ -18,29 +18,42 @@ async function openWhenWritten(editor: Editor, paper: string): Promise<void> {
 
 export function writePaperAction(link?: Router): EditorAction {
   let dialog: HTMLDialogElement | null = null
-  const opened = (d: HTMLDialogElement) => {
+  const opened = (d: HTMLDialogElement, slug: string) => {
     dialog = d
+    d.dataset.doc = slug
     link?.shown('paper', true)
     d.addEventListener('close', () => {
-      if (dialog === d) dialog = null
+      // A window that gave way to another document's leaves the link to that one.
+      if (dialog !== d) return
+      dialog = null
       link?.shown('paper', false)
     })
   }
 
-  // A second start while the first still asks whether there is a project (a double click, a link and a click) is the same start.
+  // A second start for the same document while the first still asks whether there is a project (a double click, a
+  // link and a click) is the same start; one for another document is a start of its own.
   let starting: Promise<void> | null = null
+  let startingFor: string | null = null
   function start(editor: Editor): Promise<void> {
-    starting ??= begin(editor).finally(() => { starting = null })
+    if (!starting || startingFor !== editor.slug) {
+      startingFor = editor.slug
+      const begun: Promise<void> = begin(editor).finally(() => { if (starting === begun) starting = null })
+      starting = begun
+    }
     return starting
   }
 
   async function begin(editor: Editor): Promise<void> {
     const slug = editor.slug
-    if (!slug || dialog) return
+    if (!slug || dialog?.dataset.doc === slug) return
     // Only a document with no project yet starts one; any other answer leads to the project's status and settings.
     const existing = await fetch(`/api/galley-papers/${encodeURIComponent(slug)}`)
+    // Another document opened while this asked: the window is not this one's to open, under its link or with its text.
+    if (editor.slug !== slug || dialog?.dataset.doc === slug) return
+    // The window is of the document on screen: another document's gives way, whether or not this one has one to show.
+    dialog?.close()
     if (existing.status !== 404) {
-      opened(openPaperStatus(slug, (manuscript) => { void editor.open(manuscript) }))
+      opened(openPaperStatus(slug, (manuscript) => { void editor.open(manuscript) }), slug)
       return
     }
     const text = editor.text().trim()
@@ -49,14 +62,15 @@ export function writePaperAction(link?: Router): EditorAction {
       return
     }
     const title = text.split('\n').find((line) => line.trim())?.replace(/^#+\s*/, '').trim().slice(0, 80) || slug
-    opened(openPaperWizard({ slug, title, text, onStart: (paper) => { void openWhenWritten(editor, paper) } }))
+    opened(openPaperWizard({ slug, title, text, onStart: (paper) => { void openWhenWritten(editor, paper) } }), slug)
   }
 
   link?.view('paper', {
     set: (on, editor) => {
       if (!on) { dialog?.close(); return }
+      const slug = editor.slug
       // A link to a window that does not open (a seed still too short) leaves the link as it is on screen.
-      if (!dialog) void start(editor).then(() => { if (!dialog) link.shown('paper', false) })
+      if (dialog?.dataset.doc !== slug) void start(editor).then(() => { if (!dialog && editor.slug === slug) link.shown('paper', false) })
     },
   })
 

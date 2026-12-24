@@ -74,16 +74,20 @@ export function proposalsAction(link?: Router): EditorAction {
 
   async function open(editor: Editor): Promise<void> {
     const slug = editor.slug
-    if (!slug || panel) return
-    panel = document.createElement('div')
-    panel.className = 'demo-proposals'
-    document.body.append(panel)
+    if (!slug || panel?.dataset.doc === slug) return
+    // The panel is of the document on screen: another document's (Back or Forward between two) gives way to it.
+    panel?.remove()
+    const own = document.createElement('div')
+    own.className = 'demo-proposals'
+    own.dataset.doc = slug
+    panel = own
+    document.body.append(own)
     const render = async () => {
-      if (!panel) return
+      if (panel !== own) return
       // A failed read still draws the panel, Close and all, or it would stay open with no way to shut it.
       const all = await load(slug).catch(() => null)
       const pending = (all ?? []).filter((p) => p.state === 'pending')
-      if (!panel) return
+      if (panel !== own) return
       panel.replaceChildren()
       const head = document.createElement('div')
       head.className = 'demo-proposals-head'
