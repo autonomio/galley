@@ -46,7 +46,8 @@ export function productionRecord(paper: Paper): Record_ {
     'run.findings': s.findings.length,
     'run.findings_material': material.length,
     'run.findings_resolved': material.filter(resolved).length,
-    'run.findings_adjudicated': s.findings.filter((f) => f.status === 'adjudicated').length,
+    // A finding adjudication could not settle is marked adjudicated too, but the author's fallback settled it, not adjudication.
+    'run.findings_adjudicated': s.findings.filter((f) => f.status === 'adjudicated' && !f.adjudication?.fallback).length,
     // How each material finding was settled; together they account for every one.
     'run.findings_fixed': material.filter((f) => agreed(f, 'fixed')).length,
     'run.findings_rebutted': material.filter((f) => agreed(f, 'rebutted')).length,
