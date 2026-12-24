@@ -7,8 +7,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { outline, plan } from '../../src/engine/behaviors/front.js'
 import { describeClaim } from '../../src/engine/behaviors/common.js'
+import { literatureReview } from '../../src/engine/behaviors/literature.js'
 import { writeSignoff } from '../../src/engine/render.js'
-import { declaration, importReview, REVIEW_SECTION, REVIEW_SETTINGS, reviewRun, withReviewSection } from '../../src/engine/literature.js'
+import { declaration, importReview, REVIEW_SECTION, REVIEW_SETTINGS, withReviewSection } from '../../src/engine/literature.js'
 import { Paper } from '../../src/engine/paper.js'
 import { productionRecord } from '../../src/engine/record.js'
 import { runPaper, type Behavior } from '../../src/engine/scheduler.js'
@@ -34,6 +35,7 @@ const bundle = {
         { id: 'C01', text: 'Larger soil volumes  are associated with higher street-tree survival.', uncertainty: { class: 'low' }, evidence_ids: ['E1', 'E2', 'E3'] },
         { id: 'C02', text: 'Pit size effects depend on species.', uncertainty: { class: 'high' }, evidence_ids: ['E4'] },
         { id: 'C03', text: 'Mulch doubles survival.', uncertainty: { class: 'moderate' }, evidence_ids: ['E5'] },
+        { id: 'C04', text: 'Soil volume matters in every city.', uncertainty: { class: 'moderate' }, evidence_ids: ['E3'] },
       ],
       evidence: [
         { id: 'E1', paragraph_id: 'W1-p0001', quote: 'Trees with more than 15 m3 of soil survived at higher rates over ten years.', relation: 'supports', interpretation: 'Ten-year cohort.' },
@@ -43,7 +45,7 @@ const bundle = {
         { id: 'E5', paragraph_id: 'W2-p0002', quote: 'Mulched trees survived somewhat better in the first year only.', relation: 'supports', interpretation: 'First year.' },
       ],
       passages: [
-        { id: 'W1-p0001', reference_id: 'W1' }, { id: 'W1-p0002', reference_id: 'W1' }, { id: 'W2-p0001', reference_id: 'W2' },
+        { id: 'W1-p0001', reference_id: 'W1', page: 4 }, { id: 'W1-p0002', reference_id: 'W1' }, { id: 'W2-p0001', reference_id: 'W2' },
         { id: 'W3-p0001', reference_id: 'W3' }, { id: 'W2-p0002', reference_id: 'W2' },
       ],
       references: [ref('W1', '10.1/one'), ref('W2', '10.1/two'), ref('W3', '10.1/three')],
@@ -82,7 +84,7 @@ describe('systematic review', () => {
     writeSignoff(paper)
     expect(readFileSync(paper.path('out', 'signoff.md'), 'utf8')).toContain('55 read in full')
   })
-  it('turns the findings the audit upheld into claims with one verified citation per source, and keeps the protocol and counts', () => {
+  it('turns only the findings the audit upheld into claims, with one verified citation per source where its full text says it, and keeps the protocol and counts', () => {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
     const paper = Paper.create(join(dir, 'p'), 'seed', { literatureReview: true })
     const s = paper.state
@@ -90,20 +92,21 @@ describe('systematic review', () => {
     s.literature = { question: 'How does soil volume affect street-tree survival?', status: 'running', key: 'galley-test-run' }
     importReview(paper, bundle, 'canary/review-bundle.json')
 
+    // The finding upheld in part (C02), the rejected one (C03) and the one never checked (C04) stay out.
     const review = s.claims.filter((c) => c.origin === 'review')
     expect(review.map((c) => [c.text, c.status, c.uncertainty])).toEqual([
       ['Larger soil volumes are associated with higher street-tree survival.', 'supported', 'low'],
-      ['Pit size effects depend on species.', 'narrowed', 'high'],
     ])
     const first = s.citations.filter((c) => c.claimId === review[0].id)
-    expect(first.map((c) => [c.workId, c.status, c.passage])).toEqual([
-      ['W1', 'verified', 'Trees with more than 15 m3 of soil survived at higher rates over ten years. … Survival rose with soil volume.'],
-      ['W2', 'verified', 'Soil volume predicted survival in all three cities studied here.'],
+    expect(first.map((c) => [c.workId, c.status, c.passage, (c as { locator?: string }).locator])).toEqual([
+      ['W1', 'verified', 'Trees with more than 15 m3 of soil survived at higher rates over ten years. … Survival rose with soil volume.', 'full text: W1-p0001 (p. 4), W1-p0002'],
+      ['W2', 'verified', 'Soil volume predicted survival in all three cities studied here.', 'full text: W2-p0001'],
     ])
+    expect(s.citations).toHaveLength(2)
     expect(s.works.W1.doi).toBe('10.1/one')
     expect(s.literature.status).toBe('done')
     expect(s.literature.models).toEqual({ research: 'gpt-6.1-sol', audit: 'gpt-6-astra' })
-    expect(s.literature.counts).toMatchObject({ discovered: 4200, screened: 90, reviewed: 50, core: 31, supporting: 19, cited: 3, queries: 2, findings: 2, audited: 2, minutes: 36 })
+    expect(s.literature.counts).toMatchObject({ discovered: 4200, screened: 90, reviewed: 50, core: 31, supporting: 19, cited: 2, queries: 2, findings: 1, audited: 1, minutes: 36 })
     expect(s.literature.protocol?.concepts).toEqual(['street trees (urban trees)'])
     expect(s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)?.claimIds).toEqual(review.map((c) => c.id))
     expect(productionRecord(paper)['lit.reviewed']).toBe(50)
@@ -133,17 +136,27 @@ describe('systematic review', () => {
   })
 
   it('waits while a review finalizes after its research ends, and takes an answer from fewer papers than the target as an answer', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed', { literatureReview: true, off: ['position', 'review-idea'] })
+    paper.state.brief = { hasSubject: true, concern: 'c', contribution: 'k', objectType: 'finding', field: 'Ecology', audience: 'a' }
+    paper.state.literature = { question: 'q', status: 'running', key: 'k' }
     const states = [
       { status: 'finalizing', live: true, ended_at: '2026-12-01T17:55:28Z', answered: false, papers_covered: 11 },
       { status: 'partial', live: false, ended_at: '2026-12-01T17:55:28Z', answered: true, papers_covered: 11 },
-      { status: 'failed', live: false, answered: false, papers_covered: 0 },
     ]
-    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, text: async () => JSON.stringify(states.shift()) }))
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', async (url: string) => ({ ok: true, status: 200, text: async () => JSON.stringify(url.endsWith('/bundle') ? bundle : states.shift()) }))
     try {
-      expect(await reviewRun('k')).toMatchObject({ status: 'finalizing', ended: false })
-      expect(await reviewRun('k')).toMatchObject({ status: 'partial', ended: true, answered: true })
-      expect(await reviewRun('k')).toMatchObject({ status: 'failed', ended: true, answered: false })
-    } finally { vi.unstubAllGlobals() }
+      const review = literatureReview.ready(paper)[0].run()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await review
+      expect(states).toEqual([])
+      expect(paper.state.literature.status).toBe('done')
+      expect(paper.state.literature.claimIds).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('declares the question to Canary as data, with the fixed review settings', () => {

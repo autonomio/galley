@@ -8,7 +8,7 @@ import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { obj, str } from '../schema.js'
 import { briefBlock, live, now, seatFamily } from './common.js'
-import { aimSettled } from './front.js'
+import { aimSettled, placeReview } from './front.js'
 import { STANCE_REVIEW } from './thesis.js'
 
 export const literatureReview: Behavior = {
@@ -40,7 +40,9 @@ Return question.`,
         }
         const lit = s.literature
         if (!lit.key) {
-          lit.key = await submitReview(lit.question, `galley: ${s.plan?.workingTitle || s.slug}`)
+          const { key, note } = await submitReview(lit.question, `galley: ${s.plan?.workingTitle || s.slug}`)
+          if (note) paper.note('literature-review', note, true)
+          lit.key = key
           lit.submittedAt = now()
           paper.journal({ event: 'literature_submitted', key: lit.key, question: lit.question })
           paper.say(`… literature-review: Canary run ${lit.key} started: ${lit.question}`)
@@ -65,6 +67,7 @@ Return question.`,
         mkdirSync(paper.path('canary'), { recursive: true })
         writeFileSync(paper.path('canary', 'review-bundle.json'), JSON.stringify(data))
         importReview(paper, data, 'canary/review-bundle.json')
+        placeReview(paper)
         paper.journal({ event: 'literature_done', key: lit.key, findings: lit.claimIds?.length ?? 0, reviewed: lit.counts?.reviewed ?? 0, cited: lit.counts?.cited ?? 0 })
         paper.save()
       },

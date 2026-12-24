@@ -10,6 +10,7 @@ import { applyExact, dropUnknownCitations, words } from '../text.js'
 import type { Figure, Passage, Section } from '../types.js'
 import { activeClaims, briefBlock, citableKeys, claimsBlock, keyFor, live, manuscriptBlock, noteForAuthors, now, planHeld, seatFamily, sectionName, sectionText } from './common.js'
 import { verifyCitationsSettled } from './truth.js'
+import { awaitsReview } from './front.js'
 import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES } from '../literature.js'
 import { simulationSeries } from '../simulations.js'
 import { fillPlaceholders, productionRecord } from '../record.js'
@@ -43,8 +44,9 @@ export const draft: Behavior = {
     if (!live(paper) || !s.outline || !planHeld(paper)) return []
     const evidenceOff = paper.config.off.includes('find-evidence')
     return s.outline.sections
-      // The review section waits for Canary's findings; every other section, for its evidence.
-      .filter((section) => !s.passages[section.id] && (section.id === REVIEW_SECTION ? s.literature?.status === 'done' : evidenceOff || verifyCitationsSettled(paper, section.claimIds)))
+      // The review section waits for Canary's findings, and the outline's own review of the literature for Canary to end;
+      // every other section, for its evidence.
+      .filter((section) => !s.passages[section.id] && (section.id === REVIEW_SECTION ? s.literature?.status === 'done' : !awaitsReview(paper, section) && (evidenceOff || verifyCitationsSettled(paper, section.claimIds))))
       .map((section): Target => ({
         key: `draft:${section.id}`, label: `${section.id} ${section.title}`,
         run: async () => {
