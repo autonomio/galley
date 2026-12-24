@@ -79,6 +79,9 @@ ${found.map((d, i) => `${i + 1}. [${d.category ? `${d.category}, ${CATEGORIES[d.
   return judged.filter((x) => x.holds).map((x) => x.d)
 }
 
+/** A finding the review loop acts on: every one a referee reports now breaks the paper; a minor one is an earlier engine's. */
+export const breaking = (f: Finding) => f.severity !== 'minor'
+
 /**
  * Settled: answered and, for a material finding, the answer verified by the referee who raised it, or decided by a
  * third family in the text. galley never sets a finding aside on its own: a finding left aside is settled only by

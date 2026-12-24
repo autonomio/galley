@@ -1,12 +1,13 @@
-// No referee finding is dropped: a rejected answer is answered again at full
-// effort, a verdict that cannot tell is asked again, a decision must land in the
-// text, and a limitation, or what adjudication cannot settle, is left for the
-// authors beside the text, never written into the paper.
+// A referee's finding reaches the author only once a third family confirms it
+// breaks the paper, and no confirmed finding is dropped: a rejected answer is
+// answered again at full effort, a verdict that cannot tell is asked again, a
+// decision must land in the text, and a limitation, or what adjudication cannot
+// settle, is left for the authors beside the text, never written into the paper.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { adjudicate, handleFinding, resolved, respond, verifyDisposition } from '../../src/engine/behaviors/review.js'
+import { adjudicate, handleFinding, referee, resolved, respond, verifyDisposition } from '../../src/engine/behaviors/review.js'
 import { Paper } from '../../src/engine/paper.js'
 import { importProposalDecisions } from '../../src/engine/render.js'
 import type { Disposition, Finding } from '../../src/engine/types.js'
@@ -34,6 +35,30 @@ const finding = (id: string, quote: string, dispositions: Disposition[], status:
 })
 
 describe('referee findings', () => {
+  it('sends a referee\'s confirmed breaking finding on to the author, and drops one the third family does not confirm, with a note', async () => {
+    const paper = paperWith([])
+    const s = paper.state
+    s.frame = { title: 'T', abstract: 'A', keywords: [], limitations: '', opens: '' }
+    const asked: { target: string; seat: string }[] = []
+    paper.ask = (async (o: { target: string; seat: string }) => {
+      asked.push(o)
+      return o.target.endsWith(':confirm')
+        ? { verdicts: [{ n: 1, holds: true, reason: 'The bench record spreads from 180 to 260 ms.' }, { n: 2, holds: false, reason: 'A matter of wording.' }] }
+        : { verdict: 'major_revision', summary: 'One number is wrong.', findings: [
+          { category: '1', section_id: 'S1', quote: 'The bench always switches in 200 ms.', evidence: 'switchover: 180 to 260 ms', question: 'The record does not show a fixed 200 ms.', alternatives: '', decision: 'State the range.', edit: null },
+          { category: '3', section_id: 'S1', quote: 'The meter resolves 10 ms.', evidence: 'The meter resolves 10 ms.', question: 'The sentence reads awkwardly.', alternatives: '', decision: 'Reword it.', edit: null },
+        ] }
+    }) as Paper['ask']
+    const methods = referee.ready(paper)[0]
+    await methods.run()
+
+    // The methods referee is GPT's; its findings are confirmed by Gemini, which is neither its family nor the author's.
+    expect(asked.map((o) => [o.target, o.seat])).toEqual([['r1:methods', 'referee:methods'], ['r1:methods:confirm', 'challenger']])
+    expect(s.findings.map((f) => [f.id, f.category, f.severity, f.status])).toEqual([['F1-methods-1', 1, 'critical', 'open']])
+    expect(s.notes.map((n) => n.text)).toEqual([expect.stringContaining('The sentence reads awkwardly. (A matter of wording.)')])
+    expect(respond.ready(paper).map((t) => t.key)).toEqual(['respond:F1-methods-1.0'])
+  })
+
   it('answers a rejected finding again at full effort, and gives a finding the reply left out its next attempt', async () => {
     const paper = paperWith([finding('F1', 'always switches in 200 ms', [rejected()]), finding('F2', 'resolves 10 ms', [rejected()])])
     const asked: { light?: boolean }[] = []

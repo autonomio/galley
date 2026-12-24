@@ -1,7 +1,7 @@
-// The referees read the whole manuscript. The author answers each material
-// finding, the referee who raised it verifies the answer, and the adjudicator
-// settles what stays disputed.
-// Minor findings are fixed in place by whoever saw them, with no thread.
+// The referees read the whole manuscript for what breaks it, and a family other
+// than the referee's and the author's confirms each finding before anyone
+// answers it. The author answers each confirmed finding, the referee who raised
+// it verifies the answer, and the adjudicator settles what stays disputed.
 import { adjudicatorFor, familiesOn } from '../config.js'
 import { adjudicationAssignment, modelForPlace, modelSpec, type CatalogModel, type Place } from '../model-catalog.js'
 import type { Paper } from '../paper.js'
@@ -9,9 +9,9 @@ import { HOUSE, STYLE } from '../prompts.js'
 import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, nobj, nstr, obj, str } from '../schema.js'
 import { applyExact, dropUnknownCitations, sameClaim, squash } from '../text.js'
-import type { Disposition, Family, Finding } from '../types.js'
+import type { Category, Disposition, Family, Finding } from '../types.js'
 import { fillPlaceholders, productionRecord } from '../record.js'
-import { resolved } from '../findings.js'
+import { breaking, breakingRubric, confirmBreaking, REPORT_BREAKING, resolved } from '../findings.js'
 import { activeClaims, briefBlock, citableKeys, citationEvidenceBlock, claimsBlock, live, manuscriptBlock, nextClaimId, now, placeholderLegend, seatFamily, sectionName, sectionText } from './common.js'
 import { setPassage } from './write.js'
 
@@ -29,7 +29,6 @@ export function refereesFor(paper: Paper, round: number): { seat: string; family
 }
 
 export { resolved }
-const material = (f: Finding) => f.severity !== 'minor'
 
 /** An attempt that produced no answer still counts: the next runs at full effort, and the last goes to adjudication. */
 function unanswered(f: Finding, family: Family, why: string): void {
@@ -73,26 +72,29 @@ export const referee: Behavior = {
     const round = s.round + 1
     if (round > paper.config.rounds) return []
     if (s.findings.some((f) => !resolved(f) && f.assignee !== 'humans')) return []
-    if (round > 1 && !s.findings.some((f) => f.round === round - 1 && material(f))) return []
+    if (round > 1 && !s.findings.some((f) => f.round === round - 1 && breaking(f))) return []
     return refereesFor(paper, round).map((ref): Target => ({
       key: `referee:r${round}:${ref.seat}`, label: `round ${round}, ${ref.seat} (${ref.family})`,
       run: async () => {
         const assignedModel = paper.config.routing && modelForPlace(paper.config.routing, ref.seat as Place)
-        const previous = s.findings.filter((f) => f.round < round && material(f)).map((f) => `- [${f.seat}] ${f.question} → ${f.status}${f.dispositions.length ? `: ${f.dispositions[f.dispositions.length - 1].text}` : ''}`).join('\n')
+        const previous = s.findings.filter((f) => f.round < round && breaking(f)).map((f) => `- [${f.seat}] ${f.question} → ${f.status}${f.dispositions.length ? `: ${f.dispositions[f.dispositions.length - 1].text}` : ''}`).join('\n')
         const reply = await paper.ask<any>({
           behavior: 'referee', target: `r${round}:${ref.seat}`, seat: `referee:${ref.seat}`, family: ref.family, assignedModel,
           prompt: `${HOUSE}
 
 ${ref.brief}
 
-Review this manuscript for ${paper.config.venue}. Report findings, most severe first, at most 12.
-- severity: minor (wording or small clarity issue), material (a reader would be misled, or the argument has a gap), critical (a load-bearing claim is wrong or unsupported).
+Review this manuscript for ${paper.config.venue}. Whatever your seat reads for, ask of each thing you would raise one question: is it breaking?
+${breakingRubric()}
+${REPORT_BREAKING} Give at most 12, the most consequential first.
+- category: 1, 2, 3 or 4, as above.
 - section_id: the [S…] section the finding is in, or null if it concerns the whole paper.
-- quote: exact text from the manuscript the finding is about, copied character for character (at most 40 words), or an empty string for whole-paper findings.
-- question: what is wrong or missing. alternatives: what else could be true or done. evidence: what in the manuscript or its cited passages shows it; never invent sources. decision: what should change.
+- quote: the exact sentence or element of the manuscript the finding is about, copied character for character (at most 40 words).
+- evidence: the exact words that show it breaks, copied as they stand: the analysis record, the cited passage, or the other place of the manuscript it contradicts; never invent sources.
+- question: what is wrong. alternatives: what else could be true or done. decision: what should change.
 - edit: when the fix is local, the exact replacement { old (copied from the manuscript, unique), new }; else null.
-Also give verdict (accept, minor_revision, major_revision, reject) and a two-sentence summary. Do not report a finding just to have one.
-Numbers about this manuscript's own production are filled in from its final record when it is typeset; never ask for them to be qualified as provisional or interim. A sentence that narrates how the manuscript is being produced, describes what happens if a step of a system fails or is skipped, or comments on the text itself instead of stating the work is a material finding: ask for it to be cut.
+Also give verdict (accept, minor_revision, major_revision, reject) and a two-sentence summary.
+Numbers about this manuscript's own production are filled in from its final record when it is typeset; never ask for them to be qualified as provisional or interim.
 ${previous ? `\nEarlier rounds raised these, and they were resolved as shown; do not repeat them unless the resolution is wrong:\n${previous}` : ''}
 
 ${briefBlock(paper)}
@@ -104,24 +106,22 @@ WHAT EACH CITATION RESTS ON:
 ${citationEvidenceBlock(paper) || '(no citations)'}`,
           schema: obj({
             verdict: enm(['accept', 'minor_revision', 'major_revision', 'reject']), summary: str(),
-            findings: arr(obj({ severity: enm(['minor', 'material', 'critical']), section_id: nstr(), quote: str(), question: str(), alternatives: str(), evidence: str(), decision: str(), edit: nobj({ old: str(), new: str() }) })),
+            findings: arr(obj({ category: enm(['1', '2', '3', '4']), section_id: nstr(), quote: str(), question: str(), alternatives: str(), evidence: str(), decision: str(), edit: nobj({ old: str(), new: str() }) })),
           }),
         })
         const sections = new Set(s.outline?.sections.map((sec) => sec.id))
         let n = s.findings.filter((f) => f.round === round && f.seat === ref.seat).length
-        for (const raw of (reply.findings ?? []).slice(0, 12)) {
-          const finding: Finding = {
+        const reported = ((reply.findings ?? []) as any[]).slice(0, 12).map((raw) => ({ raw, category: Number(raw.category) as Category, quote: String(raw.quote ?? ''), evidence: String(raw.evidence ?? ''), problem: String(raw.question ?? '') }))
+        // Only a finding a family other than the referee's and the author's confirms goes on to the author.
+        for (const { raw, category } of await confirmBreaking(paper, { behavior: 'referee', target: `r${round}:${ref.seat}:confirm`, finder: ref.family }, reported)) {
+          s.findings.push({
             id: `F${round}-${ref.seat}-${++n}`, at: new Date().toISOString(), round, seat: ref.seat, family: ref.family, model: paper.modelFor({ seat: `referee:${ref.seat}`, family: ref.family, assignedModel }).model, assignedModel,
-            severity: raw.severity, sectionId: raw.section_id && sections.has(raw.section_id) ? raw.section_id : null,
+            // A false or unsupported statement is critical, as a wrong or unsupported load-bearing claim was; a
+            // contradiction or a part a reader cannot use is material.
+            severity: category <= 2 ? 'critical' : 'material', category, sectionId: raw.section_id && sections.has(raw.section_id) ? raw.section_id : null,
             quote: raw.quote ?? '', question: raw.question, alternatives: raw.alternatives, evidence: raw.evidence, decision: raw.decision,
             edit: raw.edit && raw.edit.old ? raw.edit : null, status: 'open', assignee: 'agents', origin: 'agent', dispositions: [],
-          }
-          // A minor finding is fixed in place when its edit fits; otherwise the author answers it like any other.
-          if (finding.severity === 'minor') {
-            const applied = finding.edit && applyAnywhere(paper, finding.edit, finding.sectionId, { family: ref.family, seat: `referee:${ref.seat}`, behavior: 'referee' }, `minor fix from ${finding.id}`)
-            if (applied) finding.status = 'applied'
-          }
-          s.findings.push(finding)
+          })
         }
         paper.journal({ event: 'review', round, seat: ref.seat, family: ref.family, verdict: reply.verdict, summary: reply.summary })
         paper.save()
@@ -250,7 +250,7 @@ export const verifyDisposition: Behavior = {
     if (!live(paper)) return []
     // An answer waits for its first verdict, or for a second one at full effort when the first could not tell.
     const recheck = (f: Finding) => lastDisposition(f)?.verification?.outcome === 'uncertain' && !lastDisposition(f)?.verification?.rechecked
-    const pending = s.findings.filter((f) => material(f) && ['fixed', 'rebutted', 'limitation'].includes(f.status) && lastDisposition(f) && (!lastDisposition(f)!.verification || recheck(f)))
+    const pending = s.findings.filter((f) => breaking(f) && ['fixed', 'rebutted', 'limitation'].includes(f.status) && lastDisposition(f) && (!lastDisposition(f)!.verification || recheck(f)))
     const groups = new Map<string, Finding[]>()
     for (const f of pending) {
       const key = `${f.assignedModel?.identity ?? (paper.config.routing ? `${f.seat}:${f.family}:${f.model}` : f.family)}|${recheck(f)}`

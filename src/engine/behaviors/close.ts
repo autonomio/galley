@@ -1,5 +1,6 @@
 // Closing: calibrate the checks on planted defects, profile the finished
 // paper against the standard, typeset it, and mark it ready for submission.
+import { breaking } from '../findings.js'
 import type { Paper } from '../paper.js'
 import { BLUEPRINT, HOUSE, placeholderGuide, STYLE } from '../prompts.js'
 import { contentHash, typeset as render } from '../render.js'
@@ -94,14 +95,14 @@ ${order.map((it) => {
   },
 }
 
-/** Whether the referee loop has nothing left to do. */
+/** Whether the referee loop has nothing left to do: every finding settled, and the last round run or one that found nothing breaking. */
 export function reviewDone(paper: Paper): boolean {
   const s = paper.state
   if (!s.frame) return false
   if (paper.config.off.includes('referee')) return true
   if (s.findings.some((f) => !resolved(f) && f.assignee !== 'humans')) return false
   if (s.round >= paper.config.rounds) return true
-  return s.round >= 1 && !s.findings.some((f) => f.round === s.round && f.severity !== 'minor')
+  return s.round >= 1 && !s.findings.some((f) => f.round === s.round && breaking(f))
 }
 
 /** A claim's standing, weakest first: of two claims that say the same, the ledger keeps the stronger. */

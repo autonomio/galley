@@ -248,7 +248,14 @@ export interface Finding {
   family: Family
   model: string
   assignedModel?: import('./model-catalog.js').CatalogModel
+  /**
+   * A referee reports only what breaks the paper: critical when the paper states something false or unsupported
+   * (categories 1 and 2), material for a contradiction or a part a reader cannot use (3 and 4), and for what a person
+   * raises. A minor finding is an earlier engine's.
+   */
   severity: 'minor' | 'material' | 'critical'
+  /** How a referee's finding breaks the paper; a person's finding and an earlier engine's have none. */
+  category?: Category
   sectionId: string | null
   quote: string
   question: string
