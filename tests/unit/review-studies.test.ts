@@ -173,5 +173,6 @@ describe('the studies and syntheses of a paper that is the literature review', (
     const block = studiesBlock(rated)
     expect(block).toContain('Its findings in the claim ledger: C1.')
     expect(block).toContain('Certainty of the evidence, written only as {{lit.certainty1}}, which reads: "Certainty of the evidence for Total blood loss (GRADE): Moderate".')
+    expect(block).toContain('not a hedge or a caveat on the paper\'s claims')
   })
 })
