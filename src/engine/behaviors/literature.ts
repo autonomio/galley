@@ -3,7 +3,7 @@
 // the ledger. For a paper it runs in the background, alongside the rest; only
 // drafting the review section waits for it. A thesis is formulated from it.
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { awaitReview, importReview, REVIEW_SECTION, reviewBundle, submitReview } from '../literature.js'
+import { awaitReview, importReview, REVIEW_SECTION, reviewBundle, reviewRecords, submitReview } from '../literature.js'
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { obj, str } from '../schema.js'
@@ -67,7 +67,14 @@ Return question.`,
         const data = await reviewBundle(lit.key)
         mkdirSync(paper.path('canary'), { recursive: true })
         writeFileSync(paper.path('canary', 'review-bundle.json'), JSON.stringify(data))
-        importReview(paper, data, 'canary/review-bundle.json')
+        // Canary's methods appendix with its record flow, and its draft title, kept beside the bundle they describe.
+        const records = await reviewRecords(lit.key)
+        if (records.methods) {
+          writeFileSync(paper.path('canary', 'methods-appendix.json'), JSON.stringify(records.methods))
+          records.methodsFile = 'canary/methods-appendix.json'
+        }
+        for (const missing of records.unavailable ?? []) paper.journal({ event: 'literature_record_unavailable', key: lit.key, missing })
+        importReview(paper, data, 'canary/review-bundle.json', records)
         await readStudies(paper)
         placeReview(paper)
         paper.journal({ event: 'literature_done', key: lit.key, findings: lit.claimIds?.length ?? 0, reviewed: lit.counts?.reviewed ?? 0, cited: lit.counts?.cited ?? 0 })
