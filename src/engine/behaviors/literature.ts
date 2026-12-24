@@ -8,7 +8,7 @@ import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { obj, str } from '../schema.js'
 import { briefBlock, live, now, seatFamily } from './common.js'
-import { aimSettled } from './front.js'
+import { aimSettled, placeReview } from './front.js'
 import { STANCE_REVIEW } from './thesis.js'
 
 export const literatureReview: Behavior = {
@@ -67,6 +67,7 @@ Return question.`,
         mkdirSync(paper.path('canary'), { recursive: true })
         writeFileSync(paper.path('canary', 'review-bundle.json'), JSON.stringify(data))
         importReview(paper, data, 'canary/review-bundle.json')
+        placeReview(paper)
         paper.journal({ event: 'literature_done', key: lit.key, findings: lit.claimIds?.length ?? 0, reviewed: lit.counts?.reviewed ?? 0, cited: lit.counts?.cited ?? 0 })
         paper.save()
       },

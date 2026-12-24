@@ -199,8 +199,8 @@ export function passageOf(quotes: { text: string; relation: string }[], max = 16
   return parts.join(' … ')
 }
 
-/** The review's place in the outline: after the introduction, its words taken evenly from the other sections. */
-export function withReviewSection(sections: Section[], totalWords: number): Section[] {
+/** The review's place in the outline: after the introduction unless placed `at` another, its words taken evenly from the other sections. */
+export function withReviewSection(sections: Section[], totalWords: number, at = 1): Section[] {
   if (sections.some((s) => s.id === REVIEW_SECTION)) return sections
   const share = Math.min(1800, Math.max(700, Math.round(totalWords * 0.15)))
   const rest = sections.reduce((n, s) => n + s.words, 0)
@@ -211,7 +211,7 @@ export function withReviewSection(sections: Section[], totalWords: number): Sect
     id: REVIEW_SECTION, title: 'Literature Review', words: share, claimIds: [], figureIds: [],
     purpose: 'Reports the literature review of prior work carried out for this paper: how the literature was searched, screened and read, what it establishes, where studies disagree or are silent, and where this paper stands relative to it.',
   }
-  return [...scaled.slice(0, 1), review, ...scaled.slice(1)]
+  return [...scaled.slice(0, at), review, ...scaled.slice(at)]
 }
 
 const nextId = (ids: string[], prefix: string) => `${prefix}${Math.max(0, ...ids.filter((id) => id.startsWith(prefix)).map((id) => Number(id.slice(prefix.length)) || 0)) + 1}`
