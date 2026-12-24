@@ -44,10 +44,11 @@ const DECISIONS = [
 ]
 
 // The routes the fixture holds. The runs list, the run and the bundle keep only what galley reads (reads.ts): the first
-// two carry this machine's paths and process ids, and the bundle is large. The PRISMA routes are kept whole.
+// two carry this machine's paths and process ids, and the bundle is large. The other routes are kept whole.
 const ROUTES = ['/api/runs', '/api/runs/{key}', '/api/runs/{key}/bundle', '/api/runs/{key}/prisma/checklist', '/api/runs/{key}/prisma/methods',
   '/api/runs/{key}/prisma/protocol', '/api/runs/{key}/prisma/report', '/api/runs/{key}/studies', '/api/runs/{key}/syntheses',
-  '/api/runs/{key}/analyses', '/api/runs/{key}/review-decisions']
+  '/api/runs/{key}/analyses', '/api/runs/{key}/assessments', '/api/runs/{key}/missing-results', '/api/runs/{key}/certainty',
+  '/api/runs/{key}/review-decisions']
 const TRIMMED = new Set(['/api/runs', '/api/runs/{key}', '/api/runs/{key}/bundle'])
 
 // galley's engine is TypeScript that imports its siblings as .js, which Node cannot resolve; Vite loads it as the tests do.

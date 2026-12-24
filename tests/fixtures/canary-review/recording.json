@@ -8,7 +8,7 @@
     "commit": "67149ea8064eba35799ee087b5683e6779b72ea3",
     "engine_sources_matching": "34 of 34"
   },
-  "recorded_at": "2026-12-24T17:43:39.043Z",
+  "recorded_at": "2026-12-24T18:26:35.478Z",
   "decisions": [
     "disclosure:registration",
     "disclosure:support",
@@ -26,6 +26,9 @@
     "/api/runs/{key}/studies": "studies.json",
     "/api/runs/{key}/syntheses": "syntheses.json",
     "/api/runs/{key}/analyses": "analyses.json",
+    "/api/runs/{key}/assessments": "assessments.json",
+    "/api/runs/{key}/missing-results": "missing-results.json",
+    "/api/runs/{key}/certainty": "certainty.json",
     "/api/runs/{key}/review-decisions": "review-decisions.json"
   }
 }

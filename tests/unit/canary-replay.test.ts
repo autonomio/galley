@@ -14,7 +14,8 @@ afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 describe('the recorded Canary review', () => {
   it('answers galley as Canary would, and keeps what galley sent', async () => {
     dir = mkdtempSync(join(tmpdir(), 'galley-replay-'))
-    const replay = await replayCanary()
+    // As an older Canary, without the certainty route.
+    const replay = await replayCanary(undefined, { without: ['/api/runs/{key}/certainty'] })
     try {
       expect(await reviewRun(replay.key)).toMatchObject({ ended: true, answered: true })
       const paper = Paper.create(join(dir, 'p'), 'seed', { literatureReview: 'load-bearing' })

@@ -43,12 +43,13 @@ export interface Replay {
 /**
  * Serves the recording in place of Canary's service and points galley at it until closed. A review submitted to it is
  * the recorded one, and a decision sent to it is accepted, but neither changes what it answers: a test checks what
- * galley sent in `requests`. Anything the recording does not hold is a 404, as Canary answers one.
+ * galley sent in `requests`. Anything the recording does not hold is a 404, as Canary answers one; so are the routes
+ * `without` names, as an older Canary that lacks them answers.
  */
-export async function replayCanary(dir = FIXTURE): Promise<Replay> {
+export async function replayCanary(dir = FIXTURE, { without = [] }: { without?: string[] } = {}): Promise<Replay> {
   const { key, routes } = recording(dir)
   const run = `/api/runs/${encodeURIComponent(key)}`
-  const files = new Map(Object.entries(routes).map(([route, file]) => [route.replace('{key}', encodeURIComponent(key)), file]))
+  const files = new Map(Object.entries(routes).filter(([route]) => !without.includes(route)).map(([route, file]) => [route.replace('{key}', encodeURIComponent(key)), file]))
   const requests: Replay['requests'] = []
   const server = createServer((req, res) => {
     const chunks: Buffer[] = []
