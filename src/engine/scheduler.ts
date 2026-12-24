@@ -101,6 +101,8 @@ export async function runPaper(paper: Paper, ladder: Behavior[], options: RunOpt
   const behaviors = branch(ladder, paper.config.mode)
   paper.say = log
   paper.ladder = behaviors.map(({ id, stage, improver, title }) => ({ id, stage, improver, title }))
+  // Anyone watching sees the run under way from its start, not from its first call.
+  paper.writeProgress()
   // The editor's copy is a convenience: keeping it in step never stops a paper.
   const sync = () => {
     if (!options.sync) return
@@ -124,8 +126,9 @@ export async function runPaper(paper: Paper, ladder: Behavior[], options: RunOpt
   } finally {
     clearInterval(heartbeat)
     if (syncing) clearInterval(syncing)
-    paper.writeProgress()
     sync()
+    // The run's last word on where it stands, after the editor's last changes: it stays once the process is gone.
+    paper.writeProgress(true)
   }
 }
 
