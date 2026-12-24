@@ -3,6 +3,9 @@
 //
 //   galley write <seed.md> [dir]     start a paper from a seed and run it to the end
 //       --mode thesis --stance <extend|contest|reframe>   formulate a thesis instead, handed back as a brief
+//       --literature-review <yes|load-bearing>   add a literature review (targeted), in support or as the paper itself
+//         targeted: Canary screens the records that cover most of the question, reads at least the target number
+//         of full papers (50), and stops by a recorded rule. It does not screen every record its searches find.
 //   galley new <dir> <seed.md>       start a paper without running it
 //   galley run <dir> [--until id]    run (or resume) a paper; picks up notes you wrote in the editor
 //   galley status <dir>              where a paper stands
@@ -20,12 +23,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { LADDER } from './behaviors/index.js'
 import { answerChoice, leaveAnswer, takeAnswers } from './behaviors/truth.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from '../core/software-subject.js'
-import { defaultConfig, FAMILIES, familiesOn, FAMILY_NAMES } from './config.js'
+import { defaultConfig, FAMILIES, familiesOn, specFor } from './config.js'
 import { budgetLine, canaryPython, canarySearch, latestCanary, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
 import { activeModelFamilies, catalogRevision, modelForPlace, modelSpec, providerNames, readModelCatalog, resolveRouting, restrictRouting, SLOTS, type ModelRouting, type Place } from './model-catalog.js'
 import { codexBin, resetHintMs, testModel } from './models.js'
 import { readPaperDefaults } from './settings.js'
-import { Paper } from './paper.js'
+import { FAMILY_WORDS, Paper } from './paper.js'
+import { familyModels } from './live.js'
 import { editorDir, productionRecord, syncEditor, typeset } from './render.js'
 import { runPaper, Stalled } from './scheduler.js'
 import { DOES } from './self.js'
@@ -35,7 +39,7 @@ import { datasetFromRecord, isDatasetRecord, readRecord } from './records.js'
 import { keepWorldModel, loadWorldModelFile, worldModelName, worldModelSummary } from './worldmodel.js'
 import { reviewDone } from './behaviors/close.js'
 import { finishedPaper, serious } from './behaviors/common.js'
-import { REVIEW_SETTINGS } from './literature.js'
+import { modelName, REVIEW_SETTINGS } from './literature.js'
 import type { Family } from './types.js'
 
 const [command, ...args] = process.argv.slice(2)
@@ -160,7 +164,7 @@ function statusData(paper: Paper): Record<string, unknown> {
       const left = Math.round((Date.parse(e.at) + e.wait_ms - Date.now()) / 1000)
       const hint = resetHintMs(String(e.message ?? ''))
       const resetsIn = hint === null ? null : Math.max(0, Math.round((Date.parse(e.at) + hint - Date.now()) / 1000))
-      if (left > 0) waiting = { family: e.family, name: e.identity ?? FAMILY_NAMES[e.family as Family] ?? e.family, seconds: left, resetsIn }
+      if (left > 0) waiting = { family: e.family, name: e.identity ?? FAMILY_WORDS[e.family as Family] ?? e.family, seconds: left, resetsIn }
       break
     }
   }
@@ -196,7 +200,10 @@ function statusData(paper: Paper): Record<string, unknown> {
       // The model families the paper may use, and who sits where for them; a change takes effect at the next step.
       families: paper.config.routing ? activeModelFamilies(paper.config.routing) : familiesOn(paper.config),
       availableFamilies: paper.config.routing ? activeModelFamilies({ ...paper.config.routing, enabled: undefined }) : FAMILIES,
-      seats: Object.fromEntries(Object.entries(paper.config.seats).map(([seat, family]) => [seat, paper.config.routing ? modelForPlace(paper.config.routing, seat as Place).identity : FAMILY_NAMES[family]])),
+      // Each family by the models the paper's settings give it, as the wizard names the families before a paper starts.
+      models: Object.fromEntries(FAMILIES.map((family) => [family, paper.config.routing ? familyModels(paper.config.routing, family) : modelName(specFor(paper.config, family).model)])),
+      // Without routing, a seat runs on the paper's model for its family, not on a fixed label for the family.
+      seats: Object.fromEntries(Object.entries(paper.config.seats).map(([seat, family]) => [seat, modelName(paper.config.routing ? modelForPlace(paper.config.routing, seat as Place).selector : specFor(paper.config, family).model)])),
     },
   }
 }
@@ -535,7 +542,7 @@ async function main(): Promise<void> {
         const family = modelSpec(model).family
         return { family, name: model.selector, model: model.identity }
       }
-      const families = [...new Map(SLOTS.map((slot) => info(routing.slots[slot])).map((seat) => [seat.family, { ...seat, name: FAMILY_NAMES[seat.family] }])).values()]
+      const families = [...new Map(SLOTS.map((slot) => info(routing.slots[slot])).map((seat) => [seat.family, { ...seat, name: familyModels(routing, seat.family) }])).values()]
       const describe = (assignments: ModelRouting) => {
         const seatInfo = (place: Place) => info(modelForPlace(assignments, place))
         return {
@@ -579,8 +586,11 @@ async function main(): Promise<void> {
     case 'doctor':
       await doctor()
       return
-    default:
-      console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'))
+    default: {
+      // The help is the comment at the top of this file, all of it, so a command listed there is never cut off.
+      const source = readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1)
+      console.log(source.slice(0, source.findIndex((l) => !l.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'))
+    }
   }
 }
 

@@ -469,7 +469,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       h('div', { class: 'gw-dataset-row' }, h('span', { class: 'gw-label', text: 'Sources' }),
         segmented([['Only this world model', true], ['Also the literature and the web', false]], wm.only, (v) => { wm.only = v; render() }, 'Where the sources come from')),
       h('p', { class: 'gw-help', text: wm.only
-        ? 'Every source the paper cites comes from this world model: no literature search, no systematic review, no web sources. What it does not support, the paper states as its own argument or as open.'
+        ? 'Every source the paper cites comes from this world model: no literature search or literature review, no web sources. What it does not support, the paper states as its own argument or as open.'
         : 'The world model is searched first, then the literature through Canary and, where neither has a source, the web.' }))
   }
 
@@ -561,7 +561,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       field('Author', h('div', { class: 'gw-pair' }, input('author', 'Name'), input('affiliation', 'Affiliation')), 'Set in the brief\'s byline; never sent to a model.'),
       field('Models', h('div', { class: 'gw-stack' }, ...families.map(familyBox)), 'Choose the families for this thesis. The exact models come from Settings → Models.'),
       field('Seats', h('table', { class: 'gw-seats' }, h('tbody', {}, seatRow('author', seats.author), seatRow('challenger', seats.challenger))), 'The author formulates the thesis; the challenger, from another family, tests it for its direction.'),
-      field('Literature', literature, `A literature review by Canary, its question leaning toward the direction you chose: at least ${context?.review?.papers ?? 50} full papers read and every finding audited by a second model. A thesis is formulated from the literature only.`),
+      field('Literature', literature, `A literature review (targeted) by Canary, its question leaning toward the direction you chose. Canary screens the records that cover most of the question, reads at least ${context?.review?.papers ?? 50} full papers, and stops by a recorded rule. It does not screen every record its searches find. Every finding is audited in a separate session. A thesis is formulated from the literature only.`),
     ]
     settingsShown = true
     return [
@@ -570,7 +570,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       field('Declarations', h('div', { class: 'gw-stack' }, area('funding', 'Funding'), area('competingInterests', 'Competing interests'), area('acknowledgements', 'Acknowledgements')), 'Printed as you write them; never sent to a model. Left empty, they stay out of the paper, and the sign-off sheet asks for them.'),
       field('Venue', h('span', {}, input('venue', 'Venue', 'gw-venues'), h('datalist', { id: 'gw-venues' }, ...['preprint (arXiv)', 'preprint (bioRxiv)', 'preprint (medRxiv)', 'preprint (SSRN)', 'preprint (EdArXiv)', 'journal article'].map((v) => h('option', { value: v })))), 'Shapes the outline and how the referees read the paper.'),
       field('Length', segmented([3000, 5000, 7000, 9000].map((w) => [`${n(w)} words`, w] as [string, number]), settings.words, (v) => { settings.words = v; render() }, 'Length')),
-      field('Also include', h('div', { class: 'gw-choices' }, onlyModel ? h('p', { class: 'gw-help', text: 'No systematic review: the paper\'s sources are only its world model\'s.' }) : toggle('literatureReview', 'Systematic literature review', `Canary searches OpenAlex, screens the candidates, reads at least ${context?.review?.papers ?? 50} full papers and has every finding audited by a second model.`, 'A review section after the introduction, beside the paper\'s own contribution; it runs alongside the other steps.', 'The paper is the systematic review: its thesis and contribution are what the review establishes, and the plan waits for the review to finish.'), toggle('simulation', 'Monte Carlo simulation', 'The author designs the simulation the argument needs (plain, correlated or sequential Monte Carlo) and galley runs it on this machine; every simulated number in the paper is filled in from the run.', 'Its results support the paper\'s own contribution where they help.', 'The paper\'s thesis rests on what the simulation shows: its contribution claims are claims about the results, and the paper is built around the model.'))),
+      field('Also include', h('div', { class: 'gw-choices' }, onlyModel ? h('p', { class: 'gw-help', text: 'No literature review: the paper\'s sources are only its world model\'s.' }) : toggle('literatureReview', 'Literature review (targeted)', `Canary screens the records that cover most of the question, reads at least ${context?.review?.papers ?? 50} full papers, and stops by a recorded rule. It does not screen every record its searches find. It searches OpenAlex, and every finding is audited in a separate session against the passages it rests on.`, 'A review section after the introduction, beside the paper\'s own contribution; it runs alongside the other steps.', 'The paper is the literature review: its thesis and contribution are what the review establishes, it states the review\'s limits, and the plan waits for the review to finish.'), toggle('simulation', 'Monte Carlo simulation', 'The author designs the simulation the argument needs (plain, correlated or sequential Monte Carlo) and galley runs it on this machine; every simulated number in the paper is filled in from the run.', 'Its results support the paper\'s own contribution where they help.', 'The paper\'s thesis rests on what the simulation shows: its contribution claims are claims about the results, and the paper is built around the model.'))),
       field('Review', segmented([['1 round', 1], ['2 rounds', 2]], settings.rounds, (v) => { settings.rounds = v; render() }, 'Referee rounds'), `Four referee seats a round: ${context?.referees.join(', ') ?? 'methods, field, citations, editor'}, from the families that did not write the text. About 50 min a round.`),
       field('Your part', choice('dial', [
         ['autonomous', 'Autonomous', 'Nothing waits for you. You review the finished paper.'],
@@ -643,7 +643,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       ...(subject ? [[softwareRole === 'instrument' ? 'Use as an instrument' : 'Introduce our software', `${subject.name} · ${subject.commit.slice(0, 12)} · ${softwareRole === 'instrument' ? 'capture study results' : 'run validation, benchmarks and profiling'}`, `${m('author')} · this machine`, null] as [string, string, string, null]] : []),
       ['Place the idea', onlyModel ? '7 searches of the world model: closest work, bottleneck, consensus' : `7 literature searches${worldModel ? ' of the world model, then' : ''} through Canary: closest work, bottleneck, consensus`, m('checker'), 3],
       ['Challenge the idea', 'seven impact factors; three directions; one chosen', `${m('challenger')} · ${m('checker')}`, 10],
-      ...(settings.literatureReview && !onlyModel ? [['Systematic review', `Canary: search plan, screening, at least ${context?.review?.papers ?? 50} full papers read, every finding audited without a fixed time limit; ${reviewRole === 'load-bearing' ? 'the paper\'s main contribution, so the plan waits for it' : 'alongside the steps below'}`, `${context?.review?.research ?? 'gpt-6.1-sol'} research · ${context?.review?.audit ?? 'gpt-6.1-sol'} audit`, 40, reviewRole !== 'load-bearing'] as [string, string, string, number, boolean]] : []),
+      ...(settings.literatureReview && !onlyModel ? [['Literature review (targeted)', `Canary: search plan, screening, at least ${context?.review?.papers ?? 50} full papers read, every finding audited without a fixed time limit; ${reviewRole === 'load-bearing' ? 'the paper\'s main contribution, so the plan waits for it' : 'alongside the steps below'}`, `${context?.review?.research ?? 'gpt-6.1-sol'} research · ${context?.review?.audit ?? 'gpt-6.1-sol'} audit`, 40, reviewRole !== 'load-bearing'] as [string, string, string, number, boolean]] : []),
       ...(datasets.length ? [['Measure your data', 'the analyses the claims need, computed on this machine', `${m('author')} · this machine`, 3] as [string, string, string, number]] : []),
       ...(settings.simulation ? [['Simulate', `the author writes the Monte Carlo model and the basis of every input; galley runs it on this machine${simulationRole === 'load-bearing' ? '; the paper\'s main contribution rests on it' : ''}`, `${m('author')} · this machine`, 5] as [string, string, string, number]] : []),
       ['Plan and outline', 'thesis, claims, sections, figures', m('author'), 8],
@@ -679,7 +679,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
     const plan: [string, string, string, number][] = [
       ['Read your seed', 'its concern, its subject and its field', m('author'), 1],
       ['Place the idea', '7 literature searches through Canary: closest work, bottleneck, consensus', m('checker'), 3],
-      ['Literature review', `Canary, its question leaning ${flow.toLowerCase()}: search plan, screening, at least ${context?.review?.papers ?? 50} full papers read, every finding audited`, `${context?.review?.research ?? 'gpt-6.1-sol'} research · ${context?.review?.audit ?? 'gpt-6.1-sol'} audit`, 40],
+      ['Literature review (targeted)', `Canary, its question leaning ${flow.toLowerCase()}: search plan, screening, at least ${context?.review?.papers ?? 50} full papers read, every finding audited`, `${context?.review?.research ?? 'gpt-6.1-sol'} research · ${context?.review?.audit ?? 'gpt-6.1-sol'} audit`, 40],
       ['Formulate the thesis', `${name.toLowerCase()}: the field's positions mapped from the review, one thesis taken against them, what it holds under, depends on and opens`, m('author'), 5],
       ['Test it', 'searches for work already stating it; another family\'s verdict for its direction; formulated again once if it misses', `${m('challenger')} · Canary`, 5],
       ['Write the brief', 'into this document, with a PDF beside it', 'this machine', 1],
@@ -732,7 +732,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
         body: JSON.stringify({
           text, materials, datasets: sets, modelRevision: context?.modelRevision,
           ...(!thesis() && softwareLink.trim() ? { softwareCommit: softwareSubject(softwareLink)?.url, softwareRole } : {}),
-          // With only its world model, the paper has no systematic review and no web sources.
+          // With only its world model, the paper has no literature review and no web sources.
           settings: { ...settings,
             families: settings.families.length < (context?.families?.length ?? FAMILY_ORDER.length) ? settings.families : undefined,
             ...(model?.only ? { literatureReview: false, webSources: false } : {}),
@@ -811,22 +811,27 @@ const ago = (seconds: number) => seconds < 90 ? `${seconds} s` : seconds < 5400 
 /** What the project was started with: its options, people and materials. */
 function settingRows(d: StatusData): [string, string][] {
   const part = (v: boolean | string) => v === 'load-bearing' ? 'yes, the main contribution' : v ? 'yes, supporting' : 'no'
-  const models: [string, string] = ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => FAMILY_LABEL[f] ?? f).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`]
+  const models: [string, string] = ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => familyLabel(d, f)).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`]
   if (d.mode === 'thesis') {
     const stance = STANCES.find(([value]) => value === d.stance)
     return [['Direction', stance ? `${stance[1]}: ${stance[2].toLowerCase()}` : 'extend'], ['Authors', d.settings.authors.join('; ') || 'not set'], models]
   }
   return [
-    ['Literature review', part(d.settings.literatureReview)],
+    ['Literature review (targeted)', part(d.settings.literatureReview)],
     ['Simulation', part(d.settings.simulation)],
     ['Length', `${d.settings.words.toLocaleString('en-US')} words · ${d.settings.rounds} referee round${d.settings.rounds === 1 ? '' : 's'} · ${d.settings.venue}`],
     ['Authors', d.settings.authors.join('; ') || 'not set'],
     ['Materials', d.settings.materials.join('; ') || 'none'],
-    ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => FAMILY_LABEL[f] ?? f).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`],
+    ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => familyLabel(d, f)).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`],
   ]
 }
 
-const FAMILY_LABEL: Record<string, string> = { claude: 'Claude Opus 5.5', gpt: 'GPT-6.2 Sol', gemini: 'Gemini 4 Carbon' }
+const FAMILY_NAME: Record<string, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
+/**
+ * A family by the models the paper's settings give it, as galley status lists them beside the settings and as the
+ * families are named before a paper starts; by its name where none is known, as from an engine that lists none.
+ */
+const familyLabel = (d: StatusData, family: string) => (d.settings as { models?: Record<string, string> }).models?.[family] || FAMILY_NAME[family] || family
 
 /** Where a paper stands, kept current while the window is open. The dialog is returned so a host can tell when it closes. */
 export function openPaperStatus(slug: string, open?: (manuscript: string) => void): HTMLDialogElement {
@@ -849,7 +854,7 @@ export function openPaperStatus(slug: string, open?: (manuscript: string) => voi
     const available = d.settings.availableFamilies ?? FAMILY_ORDER
     const boxes = available.map((family) => {
       const on = current.includes(family)
-      const box = h('input', { type: 'checkbox', 'aria-label': FAMILY_LABEL[family], ...(on ? { checked: true } : {}), ...(on && current.length <= 2 ? { disabled: true } : {}) })
+      const box = h('input', { type: 'checkbox', 'aria-label': familyLabel(d, family), ...(on ? { checked: true } : {}), ...(on && current.length <= 2 ? { disabled: true } : {}) })
       box.addEventListener('change', async () => {
         const next = box.checked ? available.filter((x) => x === family || current.includes(x)) : current.filter((x) => x !== family)
         note.textContent = 'Saving …'
@@ -857,7 +862,7 @@ export function openPaperStatus(slug: string, open?: (manuscript: string) => voi
         note.textContent = response.ok ? 'Saved. The paper follows from its next step.' : `Not saved: ${await response.text()}`
         void load()
       })
-      return h('label', { class: 'gw-check' }, box, h('span', { text: FAMILY_LABEL[family] }))
+      return h('label', { class: 'gw-check' }, box, h('span', { text: familyLabel(d, family) }))
     })
     return h('div', { class: 'gw-field' }, h('div', { class: 'gw-label', text: 'Models' }), h('div', { class: 'gw-stack' }, ...boxes), note)
   }

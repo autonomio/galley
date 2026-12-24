@@ -23,7 +23,7 @@ export const MODELS: Section = {
   what: 'The three models, where each one runs, and the catalog they come from.',
   rows: [
     { key: 'slots', label: 'Models', text: 'primary secondary tertiary model test' },
-    { key: 'canary', label: 'Systematic literature review', text: 'Canary research audit model' },
+    { key: 'canary', label: 'Literature review (targeted)', text: 'Canary research audit model' },
     { key: 'catalog', label: 'Model catalog', text: 'check now providers catalog' },
   ],
   mount,
@@ -150,7 +150,7 @@ function mount(ctx: SectionContext): void {
       control.append(choices, element('span', 'gms-note', current === 'independent' ? 'Third model from the three slots' : known.slots[current]))
     }
 
-    const canary = ctx.row(ctx.group('Set by Canary'), 'canary', 'Systematic literature review', 'Canary uses the same model for its research and audit sessions.')
+    const canary = ctx.row(ctx.group('Set by Canary'), 'canary', 'Literature review (targeted)', 'Canary uses the same model for its research and audit sessions.')
     canary.control.append(element('span', 'gms-note', known.canary))
 
     const catalog = ctx.group('Catalog')

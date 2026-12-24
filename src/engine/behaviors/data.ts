@@ -3,8 +3,8 @@
 // preparation, and each analysis with its method, its uncertainty and the checks
 // of its assumptions); a statistician from another family reviews the plan; the
 // analyses run as real code on this machine, sealed off from the network; and the
-// statistician reads what they gave against the plan while the code can still be
-// written again.
+// statistician reads what they gave against the plan, for what would break the
+// paper, while the code can still be written again.
 // Every number the paper states about the data is filled in from what that code
 // printed, with its interval and its n; an analysis that did not run is never
 // described. Without a Python and a sandbox, galley's built-in operations measure
@@ -13,13 +13,14 @@ import { createHash } from 'node:crypto'
 import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionsPath, query, readConnections } from '../databases.js'
-import { canSandbox, dependencyBatches, ensureAnalysisEnv, formatResult, runAnalysis, runPreparation, versions, type AnalysisRun, type MissingEstimate } from '../analysis.js'
+import { canSandbox, dependencyBatches, ensureAnalysisEnv, findingsTable, formatResult, runAnalysis, runPreparation, versions, type AnalysisResult, type AnalysisRun, type MissingEstimate } from '../analysis.js'
+import { breakingRubric, confirmBreaking, REPORT_BREAKING } from '../findings.js'
 import { analyze, datasetRows, dimsText, estimateText, preparedText, pValue, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
 import { RateLimited } from '../models.js'
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, enm, nobj, nstr, obj, str } from '../schema.js'
-import type { PlannedAnalysis } from '../types.js'
+import type { Category, PlannedAnalysis } from '../types.js'
 import { briefBlock, live, seatFamily } from './common.js'
 
 const OPS = ['count', 'mean', 'median', 'sd', 'min', 'max', 'quantile', 'share', 'proportion', 'group_count', 'group_mean', 'correlation', 'mean_difference'] as const
@@ -72,10 +73,47 @@ export function findingsProblem(item: PlannedAnalysis, run: AnalysisRun): string
   return crowded.length ? `estimate ${crowded.join(', ')} ${crowded.length > 1 ? 'are each one number' : 'is one number'}, but several findings report ${crowded.length > 1 ? 'them' : 'it'}: return one finding for ${crowded.length > 1 ? 'each' : 'it'}, and what else the analysis computes as a table` : ''
 }
 
+/**
+ * A family the plan gives for more groups than this is kept whole as a table. A finished paper has printed a table of
+ * its own from a family over 80 groups, so a family of that size is still stated finding by finding.
+ */
+export const MAX_GROUPS = 100
+/**
+ * The most findings an analysis reports; what it prints past them is kept whole as a table. The furthest finding a
+ * finished paper has cited stood 379th among its analysis's findings.
+ */
+export const MAX_FINDINGS = 400
+
+/**
+ * A run as the paper may cite it: a family planned for more than MAX_GROUPS groups, and the findings an analysis
+ * prints past its first MAX_FINDINGS, are kept whole as tables in its folder (dir). Every seat sees what such a table
+ * holds, never its rows, as with any table, and the estimates it holds count as given.
+ */
+export function asTables(item: PlannedAnalysis, run: AnalysisRun, dir: string): AnalysisRun {
+  if (!run.ok) return run
+  const groups = (k: number) => new Set(run.results.flatMap((r) => r.estimate === k && r.group ? [r.group] : [])).size
+  const families = (item.estimates ?? []).flatMap((e, i) => e.per && groups(i + 1) > MAX_GROUPS ? [i + 1] : [])
+  const tables = [...(run.tables ?? [])]
+  let results = run.results
+  for (const k of families) {
+    tables.push(findingsTable(dir, `estimate ${k} by group`, `The findings of planned estimate (${k}) for each of its ${groups(k)} groups, kept whole as a table: a family over more than ${MAX_GROUPS} groups is not stated finding by finding.`, results.filter((r) => r.estimate === k)))
+    results = results.filter((r) => r.estimate !== k)
+  }
+  if (results.length > MAX_FINDINGS) {
+    // The cap falls on the families: the one finding of an estimate of one number is kept wherever the code printed it.
+    const single = (r: AnalysisResult) => !!r.estimate && item.estimates?.[r.estimate - 1]?.per === ''
+    let room = MAX_FINDINGS - results.filter(single).length
+    const kept = new Set(results.filter((r) => single(r) || room-- > 0))
+    tables.push(findingsTable(dir, `findings past ${MAX_FINDINGS}`, `The findings this analysis printed past its first ${MAX_FINDINGS}, kept whole as a table: an analysis states at most ${MAX_FINDINGS} findings.`, results.filter((r) => !kept.has(r))))
+    results = results.filter((r) => kept.has(r))
+  }
+  return results === run.results ? run : { ...run, results, tables }
+}
+
 /** The planned estimates, or groups of one, a run did not give: the code's reason where it gave one. */
 export function missingEstimates(item: PlannedAnalysis, run: AnalysisRun): MissingEstimate[] {
   const estimates = item.estimates ?? []
-  const given = new Set(run.results.map((r) => r.estimate))
+  const given = new Set([...run.results.map((r) => r.estimate), ...(run.tables ?? []).flatMap((t) => t.estimates ?? [])])
   // What the code said it could not give: an estimate of one number it gave has nothing missing, while a family can
   // miss some of its groups beside the ones it gave.
   const said = (run.missing ?? []).filter((m) => Number.isInteger(m.estimate) && m.estimate >= 1 && m.estimate <= estimates.length && (estimates[m.estimate - 1].per || !given.has(m.estimate)))
@@ -109,22 +147,37 @@ export function resultsText(item: PlannedAnalysis, run: AnalysisRun): string {
   ].filter(Boolean).join('\n')
 }
 
-/** What a statistician found reading an analysis's results: what is wrong in them, and the plan's description where it is wrong about what ran. */
-export interface Reading { defects: string[]; described: Pick<PlannedAnalysis, 'method' | 'uncertainty' | 'assumptions' | 'checks'> | null }
+/**
+ * What a statistician found reading an analysis's results: what another model confirmed would break the paper, how
+ * many defects the statistician reported before that, and the plan's description where it is wrong about what ran.
+ */
+export interface Reading { defects: string[]; reported: number; described: Pick<PlannedAnalysis, 'method' | 'uncertainty' | 'assumptions' | 'checks'> | null }
+
+/** What the results reading asks would break. */
+const REPORTED = 'the paper that will report these results'
 
 /**
  * A statistician from another family reads the analyses that ran against their plan, while their code can still be
- * written again: what is wrong in their results, and where the plan describes something other than what ran.
+ * written again: what in their results would break the paper, each confirmed by another model before anything is
+ * written again for it, and where the plan describes something other than what ran.
  */
 async function readResults(paper: Parameters<Behavior['ready']>[0], items: PlannedAnalysis[], runs: Record<string, AnalysisRun>, context: string): Promise<Record<string, Reading>> {
   const ran = items.filter((i) => runs[i.id]?.ok)
   if (!ran.length) return {}
+  const target = `results:${ran.map((i) => i.id).join(',')}`
+  const finder = { seat: 'checker', family: seatFamily(paper, 'checker') }
   const reply = await paper.ask<any>({
-    behavior: 'analyze', target: `results:${ran.map((i) => i.id).join(',')}`, seat: 'checker', family: seatFamily(paper, 'checker'),
+    behavior: 'analyze', target, seat: finder.seat, family: finder.family,
     prompt: `${HOUSE}
 
-You are a statistician. The analyses below were planned, reviewed and have now run as code on the authors' data, and the paper is about to be planned on what they gave. Read each one's results against its plan now, while its code can still be written again. For each analysis give its id and:
-- defects: each thing wrong in what it computed or reports, one sentence each, saying what would be right. Look for an interval of the wrong kind, level or width; an interval that says nothing (such as 0% to 100%); an interval on a number that is not estimated (an exact count, or a single observed instance); an n that is not the number of observations behind its number; an assumption check whose verdict contradicts its own statistic, p or note; a reason for a missing estimate that the data contradicts; a result that departs from a sound plan; a number its method cannot give. Leave out what holds and matters of style; an empty list when the results hold.
+You are a statistician. The analyses below were planned, reviewed and have now run as code on the authors' data, and the paper is about to be planned on what they gave. Read each one's results against its plan now, while its code can still be written again, and ask of each thing you would raise one question: is it breaking?
+${breakingRubric(REPORTED)}
+Of the four, the results are read for two:
+- 1, a number the paper would report from them that is false: an interval of the wrong kind, level or width, or one its method does not give (such as 0% to 100% put in place of one it could not compute); an interval on a number that is not estimated (an exact count, or a single observed instance); an n that is not the number of observations behind its number; a number its method cannot give; an assumption check whose verdict contradicts its own statistic, p or note; a reason for a missing estimate that the data contradicts;
+- 2, a conclusion the paper would draw from them that they do not support: a result that departs from a sound plan, or rests on a check that does not hold, in a way that changes what it shows.
+${REPORT_BREAKING}
+For each analysis give its id and:
+- defects: each breaking defect, with category (1 or 2), quote (the finding, check or table below that it concerns, copied exactly as it is printed), evidence (the words that show it is wrong, copied exactly: the line of the plan, or the code's own output) and problem (what is wrong and what would be right, in one sentence). An empty list is the expected answer for a sound analysis.
 - described: null when the plan describes what ran. Where the code did right but the plan's description is wrong about what ran (its method, its uncertainty, its assumptions or its checks, or a guess about the data that the results settle otherwise), give the method, uncertainty, assumptions and checks as they should stand, so that the paper's methods say what ran.
 
 ${context}
@@ -132,10 +185,24 @@ ${context}
 ${ran.map((i) => `${planText([i])}\nWhat it gave:\n${resultsText(i, runs[i.id])}`).join('\n\n')}
 
 ${briefBlock(paper)}`,
-    schema: obj({ analyses: arr(obj({ id: str(), defects: arr(str()), described: nobj({ method: str(), uncertainty: str(), assumptions: arr(str()), checks: arr(str()) }) })) }),
+    schema: obj({ analyses: arr(obj({ id: str(), defects: arr(obj({ category: enm(['1', '2']), quote: str(), evidence: str(), problem: str() })), described: nobj({ method: str(), uncertainty: str(), assumptions: arr(str()), checks: arr(str()) }) })) }),
   })
-  return Object.fromEntries((reply.analyses ?? []).filter((x: any) => ran.some((i) => i.id === x.id)).map((x: any) => [x.id, {
-    defects: (x.defects ?? []).map(String).filter(Boolean),
+  const read: any[] = (reply.analyses ?? []).filter((x: any) => ran.some((i) => i.id === x.id))
+  // Each defect names its analysis, so the notes of what was confirmed or dropped say which analysis it is in.
+  const found = read.flatMap((x) => (x.defects ?? []).filter((d: any) => d?.problem).map((d: any) => ({
+    id: String(x.id), category: Number(d.category) as Category, quote: String(d.quote ?? ''), evidence: String(d.evidence ?? ''), said: String(d.problem), problem: `${x.id}: ${d.problem}`,
+  })))
+  // Nothing is written again for what the statistician found until a model other than theirs and the author's
+  // confirms it. A confirmation that cannot be had confirms nothing, so nothing is changed, and the authors are told.
+  let confirmed: typeof found = []
+  try { confirmed = await confirmBreaking(paper, { behavior: 'analyze', target: `${target}:confirm`, finder, paper: REPORTED }, found) } catch (error) {
+    // A provider's limit outlasting every wait ends the run as anywhere else; only a failed confirmation is noted here.
+    if (error instanceof RateLimited) throw error
+    paper.note('analyze', `No model could confirm what a statistician found in what ${[...new Set(found.map((d) => d.id))].join(', ')} gave (${(error as Error).message.slice(0, 300)}), so nothing was changed for it: ${found.map((d) => d.problem).join(' ')}`, true)
+  }
+  return Object.fromEntries(read.map((x) => [x.id, {
+    defects: confirmed.filter((d) => d.id === x.id).map((d) => `${d.said} (on "${d.quote}"; evidence: "${d.evidence}")`),
+    reported: found.filter((d) => d.id === x.id).length,
     described: x.described?.method ? { method: String(x.described.method), uncertainty: String(x.described.uncertainty ?? ''), assumptions: (x.described.assumptions ?? []).map(String), checks: (x.described.checks ?? []).map(String) } : null,
   }]))
 }
@@ -392,7 +459,7 @@ ${briefBlock(paper)}`,
           prompt: `${HOUSE}
 
 Write the Python for each planned analysis below, exactly as the plan says. ${prep ? `Each is a function def run(prepared, data): prepared is what the shared preparation below returned, and data maps dataset ids (${ids}) to the raw DataFrames. Start from prepared and call the shared methods; never redefine them, and never prepare the data again.` : `Each is a function def run(data): where data maps dataset ids (${ids}) to pandas DataFrames with the columns the profiles give. Apply the preparation steps first.`} Import only numpy, scipy, pandas and statsmodels; read no files, use no network, draw nothing. Return {"findings": [...], "tables": [...],${numbered(items) ? ' "missing": [...],' : ''} "checks": [...]}:
-- findings: ${numbered(items) ? `what the analysis's planned estimates call for, and nothing else: one finding for an estimate of one number, and one for each group of an estimate given per group. Each finding: estimate (the number of the planned estimate it reports), name` : 'each number the analysis computes that the paper may state. Each finding: name'} (short, unique within the analysis), value (a number computed from the data), unit ("share" for a proportion between 0 and 1, otherwise the unit), n (the observations behind it), count (for a share: how many met it), ci_low, ci_high, ci_level (the interval the plan asks for, computed by the method it names) and method (one plain sentence);
+- findings: ${numbered(items) ? `what the analysis's planned estimates call for, and nothing else: one finding for an estimate of one number, and one for each group of an estimate given per group. Each finding: estimate (the number of the planned estimate it reports), group (for an estimate given per group: the group it is for), name` : 'each number the analysis computes that the paper may state. Each finding: name'} (short, unique within the analysis), value (a number computed from the data), unit ("share" for a proportion between 0 and 1, otherwise the unit), n (the observations behind it), count (for a share: how many met it), ci_low, ci_high, ci_level (the interval the plan asks for, computed by the method it names) and method (one plain sentence);
 - tables: everything else the analysis computes that a reader may want whole, such as the full grid of a sweep or a curve at every point. Each table: name, about (one sentence: what it holds), dims (the columns that place a row: the settings or groups) and rows (a pandas DataFrame, or a list of dicts). Tables are kept whole in the evidence package; the paper cites only the findings;
 ${numbered(items) ? '- missing: each planned estimate, or group of one, the data cannot give: estimate (its number), group (for a group of an estimate given per group) and why;\n' : ''}- each check: assumption, method, statistic, p, holds (true or false) and note (what follows for the analysis).
 Never write a number from the profiles into the code, and never return a finding or a table the code did not compute from the data.
@@ -415,10 +482,11 @@ ${briefBlock(paper)}`,
         // The analyses a statistician read again once their code was written again.
         const reread = new Set<string>()
         const reading = `${context}${preparedText(a.prepare) ? `\nThe shared preparation every analysis started from, as it ran:\n${preparedText(a.prepare)}` : ''}`
-        // A statistician reads what ran against its plan while the code can still be written again: what is wrong goes
-        // back through the one rewrite every analysis has, and what the last reading still finds stays on the record. A
-        // statistician who cannot be reached, past every wait for a provider's limits, or whose reply leaves an analysis
-        // out, leaves it unread, and the authors are told: what already ran is never thrown away for want of a reading.
+        // A statistician reads what ran against its plan while the code can still be written again: what another model
+        // confirms would break the paper goes back through the one rewrite every analysis has, and what it confirms in
+        // the last reading stays on the record. A statistician who cannot be reached, past every wait for a provider's
+        // limits, or whose reply leaves an analysis out, leaves it unread, and the authors are told: what already ran is
+        // never thrown away for want of a reading.
         const read = async (group: PlannedAnalysis[], last: boolean) => {
           let readings: Record<string, Reading> = {}
           let why = 'the reply left it out'
@@ -440,7 +508,8 @@ ${briefBlock(paper)}`,
             runs[item.id] = { ...run, ok: false, error: `it ran, but a statistician reading what it gave against its plan found it wrong: ${found.defects.map((d, i) => `(${i + 1}) ${d}`).join(' ')}` }
           }
           if (unread.length) paper.note('analyze', `No statistician could read what ${unread.join(', ')} gave${last ? ' when written again' : ''}: ${why}`, true)
-          if (Object.keys(readings).length) paper.journal({ event: 'results-read', analyses: Object.keys(readings), defects: Object.fromEntries(Object.entries(readings).filter(([, r]) => r.defects.length).map(([id, r]) => [id, r.defects.length])), described: Object.keys(readings).filter((id) => readings[id].described), last })
+          const counts = (n: (r: Reading) => number) => Object.fromEntries(Object.entries(readings).filter(([, r]) => n(r)).map(([id, r]) => [id, n(r)]))
+          if (Object.keys(readings).length) paper.journal({ event: 'results-read', analyses: Object.keys(readings), reported: counts((r) => r.reported), defects: counts((r) => r.defects.length), described: Object.keys(readings).filter((id) => readings[id].described), last })
         }
         // Analyses that build on one another are written together; the rest a few to a call, side by side.
         const attempt = async (items: PlannedAnalysis[], errors?: Record<string, string>) => {
@@ -458,9 +527,10 @@ ${briefBlock(paper)}`,
               // Every analysis is given every dataset, so a private one among them keeps its single observations from
               // every seat, the checker's included.
               const ran = hidden ? withoutSingleObservations(executed) : executed
-              // Findings are held to the plan; a run whose findings are not is written again, with what is wrong.
+              // Findings are held to the plan; a run whose findings are not is written again, with what is wrong. What no
+              // paper states finding by finding is then kept whole as a table, before any seat reads the run.
               const problem = findingsProblem(item, ran)
-              const run = problem ? { ...ran, ok: false, error: problem } : ran
+              const run = problem ? { ...ran, ok: false, error: problem } : asTables(item, ran, paper.path('analysis', item.id))
               runs[item.id] = { ...run, code, attempts: (runs[item.id]?.attempts ?? 0) + 1 }
             }
             await read(group, !!errors)

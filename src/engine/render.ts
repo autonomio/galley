@@ -7,12 +7,14 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
-import { claim, finishedPaper, keyFor, ledgerAppendix } from './behaviors/common.js'
+import { claim, finishedPaper, keyFor, ledgerAppendix, serious } from './behaviors/common.js'
+import { FINDINGS_PER_READING } from './behaviors/review.js'
 import { blockText, type PrintedBlock } from './blocks.js'
 import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
-import type { Paper } from './paper.js'
-import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst } from './literature.js'
+import { CATEGORIES } from './findings.js'
+import { FAMILY_WORDS, type Paper } from './paper.js'
+import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst, TARGETED } from './literature.js'
 import { worldModelOf } from './worldmodel.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
 import { methodWords, runsOf, sizeOf } from './simulations.js'
@@ -22,7 +24,7 @@ import { fillPlaceholders, modelCalls, productionRecord, type Call, type Record_
 import { software, sourceStatement } from './self.js'
 import { authorsNamed, authorYear, escapeUnknownCitations, squash } from './text.js'
 import type { Annotation, AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
-import type { AuthorNote, Citation, Claim, Family, Finding, Section, Work } from './types.js'
+import type { AuthorNote, Citation, Claim, Family, Finding, ProofDefect, Section, Work } from './types.js'
 
 function exec(cmd: string, args: string[], cwd: string, warnings?: Set<string>): Promise<string> {
   return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
@@ -112,9 +114,6 @@ const listed = (items: string[]) => items.length > 1 ? `${items.slice(0, -1).joi
 /** The models some calls ran on, named as a reader knows them, in the order they first answered. */
 const namesOf = (calls: Call[]) => [...new Set(calls.map((c) => modelName(c.model)))]
 
-/** Each family as the production record's table names it. */
-const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
-
 /** The model behind something an agent did: the last call of its family that could have made it, no later than it was made. */
 function madeBy(calls: Call[], family: Family, made: (c: Call) => boolean, before?: string): string | undefined {
   return calls.findLast((c) => c.family === family && made(c) && (!before || c.at <= before))?.model
@@ -128,6 +127,44 @@ const about = (f: Finding, behavior: string) => (c: Call) => c.behavior === beha
 
 /** A finding adjudication settled: the author's fallback for one it could not settle is marked adjudicated too. */
 const adjudicated = (f: Finding) => f.status === 'adjudicated' && !!f.adjudication && !f.adjudication.fallback
+
+/** A call that confirmed what a reading found (findings.ts): its target is the reading's, marked as the confirmation. */
+const confirming = (c: Call) => c.target.endsWith(':confirm') || c.target.startsWith('confirm-')
+
+/** The reading a confirmation judged: the last call before it of the same behavior, on the target it confirms. */
+function readingOf(calls: Call[], c: Call): Call | undefined {
+  const target = c.target.endsWith(':confirm') ? c.target.slice(0, -':confirm'.length) : c.target.replace(/^confirm-/, 'reading-')
+  return calls.findLast((r) => r.behavior === c.behavior && r.target === target && r.at <= c.at)
+}
+
+/** What a call answered, from its record in the calls folder; nothing where that record is gone. */
+function answerOf(paper: Paper, c: Call | undefined): any {
+  if (!c?.call) return undefined
+  try { return JSON.parse(readFileSync(paper.path('calls', c.call), 'utf8')).output } catch { return undefined }
+}
+
+/**
+ * How the findings the referees raised were confirmed before the author answered them, from the call records: the
+ * models that confirmed them, how many went on confirmed, how many went on unconfirmed because no such model was on,
+ * and how many the referees reported were dropped unconfirmed (what each confirmed reading reported less what went on
+ * from it; null where a reading's record is gone). A finding an earlier engine raised carries no category and was never
+ * confirmed: those are given apart, by the round of each.
+ */
+function refereeConfirmation(paper: Paper, calls: Call[]): { by: string[]; kept: number; unconfirmed: number; dropped: number | null; earlier: number[] } {
+  const confirms = calls.filter((c) => c.behavior === 'referee' && confirming(c))
+  const readings = new Set(confirms.map((c) => c.target.slice(0, -':confirm'.length)))
+  const reading = (f: Finding) => `r${f.round}:${f.seat}`
+  const agents = paper.state.findings.filter((f) => f.origin === 'agent')
+  const raised = agents.filter((f) => f.category)
+  const kept = raised.filter((f) => readings.has(reading(f)))
+  let dropped: number | null = 0
+  for (const target of readings) {
+    const reported = answerOf(paper, calls.findLast((c) => c.behavior === 'referee' && c.target === target))?.findings
+    // Of what a reading reports, only the first FINDINGS_PER_READING go on to be confirmed.
+    dropped = dropped === null || !Array.isArray(reported) ? null : dropped + Math.max(0, Math.min(reported.length, FINDINGS_PER_READING) - kept.filter((f) => reading(f) === target).length)
+  }
+  return { by: namesOf(confirms), kept: kept.length, unconfirmed: raised.length - kept.length, dropped, earlier: agents.filter((f) => !f.category).map((f) => f.round) }
+}
 
 /**
  * How the family that settled a finding by adjudication stands to the families that raised and answered it. A finding
@@ -158,8 +195,9 @@ function settlers(calls: Call[], findings: Finding[]): [number, string][] {
 /**
  * Each check a family made of its own family's work, from the call records: a seat other than the author's judging the
  * author's work (a web search judges nothing, and adjudication is taken finding by finding), the verifier judging
- * passages the checker chose, the checker choosing among directions the challenger proposed, and an adjudication by
- * the family that raised or answered the finding.
+ * passages the checker chose, the checker choosing among directions the challenger proposed, a confirmation by the
+ * family whose reading found what it confirmed (a routing can give one family two models), and an adjudication by the
+ * family that raised or answered the finding.
  */
 function ownWork(paper: Paper, calls: Call[]): string[] {
   const sharing = (judging: (c: Call) => boolean, making: (c: Call) => boolean) => {
@@ -170,6 +208,7 @@ function ownWork(paper: Paper, calls: Call[]): string[] {
     [sharing((c) => c.seat !== 'author' && c.behavior !== 'web-sources' && c.behavior !== 'adjudicate', (c) => c.seat === 'author'), (its) => `judged work ${its} own family wrote`],
     [sharing((c) => c.behavior === 'verify', (c) => c.behavior === 'find-evidence'), (its) => `verified passages ${its} own family chose`],
     [sharing((c) => c.behavior === 'select-direction', (c) => c.behavior === 'reformulate'), (its) => `chose among directions ${its} own family proposed`],
+    [namesOf(calls.filter((c) => confirming(c) && readingOf(calls, c)?.family === c.family)), (its) => `confirmed what ${its} own family found`],
     ...(['raised', 'answered'] as const).map((how): [string[], (its: string) => string] => {
       const found = paper.state.findings.filter((f) => adjudicated(f) && settledBy(f) === how)
       return [deciders(calls, found), (its) => `decided findings ${its} own family ${how}`]
@@ -218,11 +257,20 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
     ['review-idea', 'challenged the idea before drafting'], ['verify', `verified ${everyCitation} against the passage it rests on`],
   ])
   const authorFamilies = new Set(calls.filter((c) => c.seat === 'author').map((c) => c.family))
-  const reports = of('referee')
+  // A call that confirmed referee findings is no referee report: it is named below, as the confirmation it was.
+  const reports = of('referee').filter((c) => !confirming(c))
   // Each answer is judged by the family that raised the finding, or the stand-in referee of one a person raised.
   const verdicts = of('verify-disposition')
   const byRaiser = verdicts.length > 0 && verdicts.every((c) => c.target.split(',').every((id) => paper.state.findings.find((f) => f.id === id)?.family === c.family))
   const refereeing = reports.length ? ` Referee reports came from ${listed(namesOf(reports))}${reports.some((c) => authorFamilies.has(c.family)) ? '' : ', never from the family that drafted the text'}${byRaiser ? ', and each answer to a material finding was verified by the referee family that raised it' : ''}.` : ''
+  // A finding the referees raise goes on to the author only once a model other than the one that raised it confirms it.
+  // In a review split by an engine upgrade, the rounds before it confirmed nothing, so their findings are told apart.
+  const check = refereeConfirmation(paper, calls)
+  const rounds = [...new Set(check.earlier)].sort((a, b) => a - b).map(String)
+  const before = check.earlier.length && (check.by.length || check.unconfirmed) ? ` ${check.earlier.length} finding${check.earlier.length === 1 ? '' : 's'} the referees raised in round${rounds.length === 1 ? '' : 's'} ${listed(rounds)}, before the review confirmed findings, went to the author unconfirmed.` : ''
+  const unconfirmed = check.unconfirmed ? ` ${check.unconfirmed} finding${check.unconfirmed === 1 ? '' : 's'} the referees raised went to the author unconfirmed: no model other than the referee's and the author's was on to confirm ${check.unconfirmed === 1 ? 'it' : 'them'}.` : ''
+  const dropped = check.dropped ? `; ${check.dropped} ${check.kept ? 'more ' : ''}that they reported ${check.dropped === 1 ? 'was' : 'were'} dropped unconfirmed` : ''
+  const confirmed = check.by.length ? ` Before it was answered, each ${before || unconfirmed ? 'other ' : ''}finding the referees raised was confirmed by a model other than the one that raised it (${listed(check.by)})${dropped}.` : ''
   // Lighter settings are stated only for the calls that ran on them, and the rest only if the calls show full settings.
   const light = lighterCalls(paper, calls)
   const answers = light.filter((c) => c.behavior === 'respond').length
@@ -242,7 +290,7 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
   const simulated = sims.length ? ` The Monte Carlo simulation${sims.length > 1 ? 's' : ''} (${sims.map((r) => `${r.id}, ${methodWords(r.result.method)} with ${sizeOf(r.result)}, seed ${r.result.provenance.seed}`).join('; ')}) ran on ${theAuthors(paper, true)} machine with galley's simulation engine${designers.length ? `, from a specification ${listed(designers)} wrote` : ''}; every simulated number in the text is filled in from that run at the precision its Monte Carlo error supports, and the evidence package holds each specification with its results, so every number can be reproduced.` : ''
   // Canary can audit a review with the model that carried it out; the statement then says so.
   const sameAudit = !!lit?.models && lit.models.audit === lit.models.research
-  const review = lit ? ` The literature review ${paper.config.literatureReview === 'load-bearing' ? 'this paper reports' : 'reported in its own section'} was carried out with Canary: ${modelName(lit.models?.research)} planned the search of OpenAlex, screened the candidates, read the full texts and quoted the passages behind each finding, and ${sameAudit ? 'the same model' : modelName(lit.models?.audit)} audited every finding against those passages; the review's citations rest on them.` : ''
+  const review = lit ? ` The literature review (targeted) ${paper.config.literatureReview === 'load-bearing' ? 'this paper reports' : 'reported in its own section'} was carried out with Canary: ${modelName(lit.models?.research)} planned the search of OpenAlex, screened the candidates, read the full texts and quoted the passages behind each finding, and ${sameAudit ? 'the same model' : modelName(lit.models?.audit)} audited every finding against those passages; the review's citations rest on them.` : ''
   // A paper built on a world model says so, and whether it searched anything else.
   const checker = listed(namesOf(of('find-evidence')))
   const sources = wm
@@ -254,7 +302,7 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
   const reviewApart = !lit || (!!lit.models && !sameAudit)
   const safeguard = own.length ? ` Some checks were made by the family whose work they judged: ${own.join('; ')}.`
     : reviewApart ? ' No model reviewed its own work.' : ' Outside the literature review, no model reviewed its own work.'
-  return `This manuscript was produced with ${software()} from a seed text written by ${theAuthors(paper)}.${work}${refereeing}${settled}${sources}${fromWeb}${review}${simulated}${safeguard} The production journal that accompanies this manuscript records every step, model call, verdict and decision with its time, and the evidence package holds each claim with the verbatim passage and verdict behind every citation. Table ${table} gives the run in numbers.
+  return `This manuscript was produced with ${software()} from a seed text written by ${theAuthors(paper)}.${work}${refereeing}${before}${unconfirmed}${confirmed}${settled}${sources}${fromWeb}${review}${simulated}${safeguard} The production journal that accompanies this manuscript records every step, model call, verdict and decision with its time, and the evidence package holds each claim with the verbatim passage and verdict behind every citation. Table ${table} gives the run in numbers.
 
 | Production record | |
 |:---|:---|
@@ -263,7 +311,7 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
 | Claims | ${record['run.claims']} (${record['run.claims_seed']} from the seed, ${Number(record['run.claims_review'] ?? 0) ? `${record['run.claims_review']} from the literature review, ` : ''}${record['run.claims_added']} added; ${record['run.claims_narrowed']} narrowed; ${record['run.claims_unsupported']} stated as hypotheses) |
 | Works screened for citations | ${record['run.works_screened']} |
 | Claim–source pairs | ${record['run.citations_verified']} verified against the source's passage, ${record['run.citations_rejected']} rejected |
-${sims.length ? `| Simulations | ${sims.map((r) => { const noted = r.result.provenance.checks.filter((c) => !c.ok).length; return `${r.id}: ${methodWords(r.result.method)}, ${sizeOf(r.result)}; ${r.result.provenance.ok ? 'every check passed' : `${noted} ${noted === 1 ? 'check' : 'checks'} noted`}` }).join('; ')} |\n` : ''}${lit ? `| Literature review | ${count('lit.discovered')} records found, ${count('lit.screened')} screened, ${count('lit.retrieved')} read in full, ${count('lit.reviewed')} included; ${count('lit.findings')} findings, ${count('lit.audited')} audited |\n` : ''}| Referee findings | ${findingsSummary(paper, record, calls, theAuthors(paper))} |
+${sims.length ? `| Simulations | ${sims.map((r) => { const noted = r.result.provenance.checks.filter((c) => !c.ok).length; return `${r.id}: ${methodWords(r.result.method)}, ${sizeOf(r.result)}; ${r.result.provenance.ok ? 'every check passed' : `${noted} ${noted === 1 ? 'check' : 'checks'} noted`}` }).join('; ')} |\n` : ''}${lit ? `| Literature review (targeted) | ${count('lit.discovered')} records found, ${count('lit.screened')} screened, ${count('lit.retrieved')} read in full, ${count('lit.reviewed')} included; ${count('lit.findings')} findings, ${count('lit.audited')} audited |\n` : ''}| Referee findings | ${findingsSummary(paper, record, calls, theAuthors(paper))} |
 | Verifier calibration | ${record['run.calibration'] === 'none to check' ? 'no verified citations to check' : `${record['run.calibration']} planted defective citations caught${String(record['run.calibration_controls']).endsWith(' of 0') ? '' : `; ${record['run.calibration_controls']} unaltered controls accepted`}`} |
 
 : The production record of this manuscript.
@@ -802,6 +850,8 @@ function findingThread(paper: Paper, f: Finding, lines: string[], fallbackHeadin
 }
 
 const NOTE_KIND: Record<AuthorNote['kind'], string> = { unverified: 'no verified source', limitation: 'limitation', caution: 'caution' }
+// A note galley wrote itself, from a record, is galley's, as the live view names it: no seat or model made it.
+const GALLEY_AUTHOR: AnnotationAuthor = { name: 'Galley', kind: 'agent' }
 
 /** A note an agent left for the authors: a comment beside the passage it concerns, never printed, theirs to resolve. */
 function authorNoteThread(paper: Paper, n: AuthorNote, lines: string[], fallbackHeading: string, existing: Annotation | undefined): Annotation {
@@ -811,7 +861,8 @@ function authorNoteThread(paper: Paper, n: AuthorNote, lines: string[], fallback
   const replies = [...theirOwn(existing?.replies), ...childAnswers(paper, `note-${n.id}`)].sort(byTime)
   const note: Annotation = {
     id: `galley-note-${n.id}`, ...place, comment: n.text, created_at: n.at, updated_at: replies.at(-1)?.created_at ?? n.at,
-    author: agentAuthor(`${n.seat.charAt(0).toUpperCase()}${n.seat.slice(1)}`, n.family, madeBy(modelCalls(paper), n.family, (c) => c.behavior === n.behavior && c.seat === n.seat, n.at)),
+    author: n.seat === 'galley' || !n.family ? GALLEY_AUTHOR
+      : agentAuthor(`${n.seat.charAt(0).toUpperCase()}${n.seat.slice(1)}`, n.family, madeBy(modelCalls(paper), n.family, (c) => c.behavior === n.behavior && c.seat === n.seat, n.at)),
     labels: [{ text: NOTE_KIND[n.kind], tone: 'attention' }],
   }
   if (replies.length) note.replies = replies
@@ -1298,10 +1349,19 @@ function findingsSummary(paper: Paper, record: Record_, calls: Call[], authors =
     ...decided, ...setAside,
     [n('run.findings_yours'), `set aside by ${authors}`], [n('run.findings_open'), 'still open'],
   ] as [number, string][]).filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`)
-  return `${record['run.findings']} over ${record['run.rounds']} round${Number(record['run.rounds']) === 1 ? '' : 's'}; ${record['run.findings_material']} material or critical${parts.length ? `: ${parts.join(', ')}` : ''}`
+  // Every finding the review keeps now breaks the paper, so the parts account for all of them; only a record from an
+  // earlier engine, whose referees also raised minor findings, names its material ones apart.
+  const minor = paper.state.findings.some((f) => f.severity === 'minor')
+  return `${record['run.findings']} over ${record['run.rounds']} round${Number(record['run.rounds']) === 1 ? '' : 's'}${minor ? `; ${record['run.findings_material']} material or critical` : ''}${parts.length ? `: ${parts.join(', ')}` : ''}`
 }
 
 // ---------------------------------------------------------------- sign-off
+
+/**
+ * How a defect left in the printed paper breaks it, as the reading found it, or that it breaks nothing a reader needs,
+ * for what a check finds that does not hold the paper. An earlier engine gave each defect a severity instead.
+ */
+const breaks = (d: ProofDefect, earlier: boolean) => earlier ? d.severity : d.category ? CATEGORIES[d.category] : 'breaks nothing'
 
 export function signoff(paper: Paper, record: Record_): string {
   const s = paper.state
@@ -1312,6 +1372,9 @@ export function signoff(paper: Paper, record: Record_): string {
   const title = paper.config.title || s.frame?.title || s.plan?.workingTitle || 'Untitled'
   const active = s.claims.filter((c) => c.status !== 'dropped')
   const list = (items: string[], empty: string) => items.length ? items.map((x) => `- ${x}`).join('\n') : `- ${empty}`
+  // galley's own notes are the literature review's limits, listed with the review below; the rest are the agents'.
+  const agentNotes = (s.authorNotes ?? []).filter((n) => n.seat !== 'galley')
+  const lit = s.literature?.status === 'done' ? s.literature : null
   const decl = paper.config.declarations ?? {}
   const declare = [
     !paper.config.authors.length ? 'Authors: none set. Add them to paper.json ("authors": [{"name", "affiliation", "email"}]).' : '',
@@ -1320,9 +1383,11 @@ export function signoff(paper: Paper, record: Record_): string {
     !decl.funding ? 'Funding: to declare ("declarations.funding").' : '',
     'Use of AI: confirm the statement in the manuscript describes your process, and check your venue\'s policy on AI-assisted manuscripts.',
   ].filter(Boolean)
+  // A record from an earlier engine gave a defect that holds the paper a severity and no category: it is listed so.
+  const earlier = !!s.proof?.left.some((d) => serious(d) && !d.category)
   return `# Sign-off: ${title}
 
-Outcome: **${s.outcome ?? 'in progress'}**. ${s.outcome === 'ready_for_submission' ? 'Every step the system can take is done. What follows is yours.' : s.outcome === 'finished_with_open_defects' ? 'Every step the system can take is done, but the last reading of the typeset paper found defects a reader would see that it could not fix: they are listed under the reading below, each with its severity.' : ''}
+Outcome: **${s.outcome ?? 'in progress'}**. ${s.outcome === 'ready_for_submission' ? 'Every step the system can take is done. What follows is yours.' : s.outcome === 'finished_with_open_defects' ? `Every step the system can take is done, but the last reading of the typeset paper found defects a reader would see that it could not fix: they are listed under the reading below, each with ${earlier ? 'its severity' : 'how it breaks'}.` : ''}
 
 ## Declarations only you can make
 ${list(declare, 'All declared.')}
@@ -1336,9 +1401,9 @@ ${list(active.filter((c) => c.origin === 'system').map((c) => `${c.id} [${c.stat
 ## Claims without a verified source (${active.filter((c) => c.status === 'unsupported').length}). The text states each plainly, and a comment beside it says so: cite a source, or cut it
 ${list(active.filter((c) => c.status === 'unsupported').map((c) => `${c.id}: ${c.text}`), 'None.')}
 
-## Comments the agents left for you beside the text (${(s.authorNotes ?? []).length + s.findings.filter((f) => f.status === 'limitation' || (f.status === 'adjudicated' && f.adjudication?.decision.startsWith('limitation'))).length}). The paper states none of them
+## Comments the agents left for you beside the text (${agentNotes.length + s.findings.filter((f) => f.status === 'limitation' || (f.status === 'adjudicated' && f.adjudication?.decision.startsWith('limitation'))).length}). The paper states none of them
 ${list([
-    ...(s.authorNotes ?? []).map((n) => `${n.sectionId ?? 'paper'} [${NOTE_KIND[n.kind]}]${n.quote ? ` on "${n.quote.slice(0, 80)}"` : ''}: ${n.text}`),
+    ...agentNotes.map((n) => `${n.sectionId ?? 'paper'} [${NOTE_KIND[n.kind]}]${n.quote ? ` on "${n.quote.slice(0, 80)}"` : ''}: ${n.text}`),
     ...s.findings.filter((f) => f.status === 'limitation' || (f.status === 'adjudicated' && f.adjudication?.decision.startsWith('limitation'))).map((f) => `${f.sectionId ?? 'paper'} [limitation, ${f.id}]: ${f.question}`),
   ], 'None.')}
 
@@ -1356,7 +1421,7 @@ ${list(s.findings.filter((f) => f.adjudication?.fallback).map((f) => `${f.id}: $
 
 ## Typeset review
 ${s.proof ? `Read ${s.proof.rounds === 1 ? 'once' : `${s.proof.rounds} times`} as a reader sees it; ${s.proof.fixed} defect${s.proof.fixed === 1 ? '' : 's'} sent back and fixed. ${s.proof.left.length ? `Still to fix before submission (${s.proof.left.length}):` : 'The last reading found nothing left to fix.'}` : 'Not run.'}
-${s.proof?.left.length ? list(s.proof.left.map((d) => `${d.severity ? `${d.severity}, ` : ''}page ${d.page ?? '?'}, ${d.where}: "${d.quote}". ${d.problem} Fix: ${d.fix}`), 'None.') : ''}
+${s.proof?.left.length ? list(s.proof.left.map((d) => `${breaks(d, earlier) ? `${breaks(d, earlier)}, ` : ''}page ${d.page ?? '?'}, ${d.where}: "${d.quote}". ${d.problem} Fix: ${d.fix}`), 'None.') : ''}
 
 ## Threads assigned to people
 ${list(s.findings.filter((f) => f.assignee === 'humans' && f.status === 'open').map((f) => `${f.id}: ${f.question}`), 'None.')}
@@ -1364,10 +1429,13 @@ ${list(s.findings.filter((f) => f.assignee === 'humans' && f.status === 'open').
 ## Steps skipped along the way
 ${list(s.notes.filter((n) => / was skipped /.test(n.text)).map((n) => `${n.behavior}: ${n.text}`), 'None.')}
 
-${s.literature?.status === 'done' ? `## The literature review
-Question: ${s.literature.question}
-Canary run ${s.literature.key}, searched ${s.literature.searchedOn}: ${s.literature.counts?.discovered} records identified, ${s.literature.counts?.screened} screened, ${s.literature.counts?.retrieved} read in full and ${s.literature.counts?.reviewed} included; ${s.literature.counts?.findings} findings, cited from ${s.literature.counts?.cited} publications. The full research bundle is ${s.literature.bundle}. Check that the question is the one you want answered; the findings appear in the claim ledger as "from the literature review".
-
+${lit ? `## The literature review (targeted)
+Targeted means that ${TARGETED}
+Question: ${lit.question}
+Canary run ${lit.key}, searched ${lit.searchedOn}: ${lit.counts?.discovered} records identified, ${lit.counts?.screened} screened, ${lit.counts?.retrieved} read in full and ${lit.counts?.reviewed} included; ${lit.counts?.findings} findings, cited from ${lit.counts?.cited} publications. The full research bundle is ${lit.bundle}. Check that the question is the one you want answered; the findings appear in the claim ledger as "from the literature review".
+What it cannot claim about how it was done, as its run recorded it. ${paper.config.literatureReview === 'load-bearing' ? 'Check that the paper\'s Limitations section, or the Limitations subsection of its discussion, states each of these, with the limits of the evidence after them:' : 'galley left these beside the review\'s section as comments; the paper does not state them:'}
+${list(lit.limits ?? [], 'None recorded.')}
+${paper.config.literatureReview === 'load-bearing' ? `The limits of the evidence, as Canary recorded them:\n${list(lit.caveats ?? [], 'None recorded.')}\n` : ''}
 ` : ''}${runsOf(paper).length ? `## Simulations: check what each one assumes
 ${runsOf(paper).map((r) => `${r.id} ${r.title} (${methodWords(r.result.method)}, ${sizeOf(r.result)}, seed ${r.result.provenance.seed}${r.result.provenance.ok ? '' : `; checks: ${r.result.provenance.checks.filter((c) => !c.ok).map((c) => c.detail).join('; ')}`})\n${r.result.spec.inputs.map((i) => `- ${i.name} ~ ${i.dist}: ${r.assumptions.find((a) => a.name === i.name)?.basis ?? 'no basis given'}`).join('\n')}`).join('\n\n')}
 
@@ -1384,7 +1452,7 @@ ${list((paper.config.materials ?? []).map((m) => `${m.id} ${m.kind} ${m.url ?? m
 ${paper.config.worldModel ? `
 ## The world model the sources come from: check it is the version you meant
 - "${paper.config.worldModel.name}": ${paper.config.worldModel.claims.toLocaleString('en-US')} claims, ${paper.config.worldModel.evidence.toLocaleString('en-US')} evidence records, ${paper.config.worldModel.sources.toLocaleString('en-US')} sources with an excerpt; SHA-256 ${paper.config.worldModel.sha256}
-- ${paper.config.worldModel.only ? 'The paper\'s only sources: no other literature was searched, and there was no systematic review or web search.' : 'Searched first; the literature and the web were searched as well.'}
+- ${paper.config.worldModel.only ? 'The paper\'s only sources: no other literature was searched, and there was no literature review or web search.' : 'Searched first; the literature and the web were searched as well.'}
 - Cited from it: ${new Set(s.citations.filter((c) => c.status === 'verified' && worldModelOf(paper)?.publications.has(c.workId)).map((c) => c.workId)).size} sources
 ` : ''}
 ${Object.values(s.measurements ?? {}).length ? `\nMeasurements galley computed from your data (check each against your own analysis):\n${Object.values(s.measurements ?? {}).map((m) => `- ${m.id}: ${m.summary}`).join('\n')}\n` : ''}
@@ -1425,7 +1493,7 @@ function verifiedAgainst(cite: Citation, claim: Claim, work: Work, excerpts?: { 
   // A finding of the systematic review was quoted from the full text and audited there; its locator names the
   // paragraphs (one imported before locators were kept says only that it was the full text).
   if (/^full text\b/i.test(cite.locator ?? '') || (!cite.locator && claim.origin === 'review')) {
-    return { kind: 'publication', locator: cite.locator ?? 'full text', limitation: 'Quoted from the full text and audited by the systematic review; galley\'s verifier did not check it again.' }
+    return { kind: 'publication', locator: cite.locator ?? 'full text', limitation: 'Quoted from the full text and audited by the literature review (targeted); galley\'s verifier did not check it again.' }
   }
   // A document from the web is verified against the passage copied from the copy galley fetched and kept; it is a
   // publication only where the index turned out to hold it as one.

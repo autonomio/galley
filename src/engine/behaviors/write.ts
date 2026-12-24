@@ -13,7 +13,7 @@ import { verifyCitationsSettled } from './truth.js'
 import { awaitsReview } from './front.js'
 import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES } from '../literature.js'
 import { simulationSeries } from '../simulations.js'
-import { fillPlaceholders, productionRecord } from '../record.js'
+import { fillPlaceholders, productionRecord, promptRecord } from '../record.js'
 import { chartCatalog, panelLabels } from '../charts.js'
 import { calledOut } from './proof.js'
 
@@ -83,7 +83,7 @@ Rules:
 - Define a term, symbol or quantity only in the section whose purpose it is (see the whole paper above). Every other section uses it as defined there, pointing to that section or definition where a reader needs it, and never defines it again; the introduction names the central idea in a sentence, not its full definition. Each symbol stands for one thing only.
 - Cite only with the keys given above, in Pandoc form: [@key] or [@key1; @key2], or @key for a narrative citation. Cite a claim's evidence where the claim is made. Never cite a key that is not listed.
 - A claim without verified evidence is stated plainly, like the paper's other claims, and gets a note for the authors saying it has no verified source.
-- notes: everything the authors should know about this section that the text must not say: a claim with no verified source, a limit of the work, a doubt, a caution. Each note gives quote (the exact words of your section it concerns, copied character for character) and note (one or two sentences to the authors).
+- notes: everything the authors should know about this section that the text must not say: a claim with no verified source, a limit of the work, a doubt, a caution.${paper.config.literatureReview === 'load-bearing' && s.literature?.status === 'done' ? ' The exception: this paper is the literature review, and its Limitations section (or the Limitations subsection of its discussion) states the review\'s limits as given with the review; there they are text, not notes.' : ''} Each note gives quote (the exact words of your section it concerns, copied character for character) and note (one or two sentences to the authors).
 - Do not write the section heading. You may use ## subheadings if the section is long.
 - Numbers about how this manuscript itself was produced may be written only as these placeholders, which are filled in from the production record at typesetting:
 ${placeholderGuide()}
@@ -139,7 +139,7 @@ ${text}
 """
 
 Claims and evidence for this section:
-${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTION || (paper.config.literatureReview === 'load-bearing' && paper.state.literature?.status === 'done') ? `\n\nThis section reports a systematic review. Each citation's passage is an excerpt of the full text the review read, and the review's independent audit checked every finding against those texts: report a miscite only when a passage is about something else or contradicts the sentence, not because the excerpt leaves out a detail the finding states. Besides its findings the section may state the review's method, disagreements and open questions as given here:\n${literatureBlock(paper)}` : ''}`,
+${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTION || (paper.config.literatureReview === 'load-bearing' && paper.state.literature?.status === 'done') ? `\n\nThis section reports a literature review (targeted). Each citation's passage is an excerpt of the full text the review read, and the review's audit, in a session separate from the one that read them, checked every finding against those texts: report a miscite only when a passage is about something else or contradicts the sentence, not because the excerpt leaves out a detail the finding states. Besides its findings the section may state the review's method, ${paper.config.literatureReview === 'load-bearing' ? 'limits, ' : ''}disagreements and open questions as given here:\n${literatureBlock(paper)}` : ''}`,
             schema: obj({ issues: arr(obj({ problem: enm(['overclaim', 'unsupported', 'miscite', 'contradiction', 'style']), severity: enm(['minor', 'material']), old: str(), new: str() })) }),
           })
           // The fixes go into the section as it stands now: a person may have changed it while the check ran.
@@ -192,7 +192,7 @@ export async function matchDrawing(paper: Paper, fig: Figure, behavior: string):
   const n = figureNumbers(paper).get(fig.id)
   if (!n) return
   try {
-    const record = productionRecord(paper)
+    const record = promptRecord(paper)
     const drawn = asDrawn(paper, fig)
     // The text refers to a figure by its number. Each paragraph that does is read whole, so that a sentence going on
     // about the figure ("its upper panel") is read too.

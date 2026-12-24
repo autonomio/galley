@@ -7,7 +7,7 @@ import { contentHash, typeset as render } from '../render.js'
 import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, int, nstr, obj, str } from '../schema.js'
 import type { Calibration, Citation } from '../types.js'
-import { activeClaims, claim, live, manuscriptBlock, seatFamily, serious, setClaim } from './common.js'
+import { activeClaims, claim, live, manuscriptBlock, seatFamily, sectionText, serious, setClaim } from './common.js'
 import { isNarrowing } from './truth.js'
 import { toReview } from './front.js'
 import { resolved } from './review.js'
@@ -219,6 +219,18 @@ ${manuscriptBlock(paper)}`,
   }],
 }
 
+/**
+ * Where the text states the paper's limitations, for the abstract to leave them to: its Limitations section, or the
+ * Limitations subsection of one of its sections. Null when it has neither, so the abstract points to no section.
+ */
+export function limitationsPlace(paper: Paper): string | null {
+  const sections = paper.state.outline?.sections ?? []
+  const own = sections.find((sec) => sec.role === 'limitations' && sectionText(paper, sec.id).trim())
+  if (own) return `the ${own.title} section (${own.id})`
+  const holder = sections.find((sec) => /^#{2,}\s*(?:strengths\s+and\s+)?limitations\b/im.test(sectionText(paper, sec.id)))
+  return holder ? `the Limitations subsection of ${holder.id} ${holder.title}` : null
+}
+
 /** The frame behavior's second pass: after review, title, abstract and keywords are written again from the text as it now stands. */
 export function finalFrame(paper: Paper): Target[] {
     const s = paper.state
@@ -231,6 +243,7 @@ export function finalFrame(paper: Paper): Target[] {
       improver: true,
       run: async () => {
         const frame = s.frame!
+        const limits = limitationsPlace(paper)
         const reply = await paper.ask<any>({
           behavior: 'frame', target: 'final', seat: 'author', family: seatFamily(paper, 'author'),
           prompt: `${HOUSE}
@@ -239,7 +252,7 @@ ${STYLE}
 
 The manuscript below has been through review, and its sections changed. Rewrite its frame so it states exactly what the manuscript now states.
 - title: keep the current title ("${frame.title}") unless it no longer fits the text. A reader in the field understands it without reading the paper: it says what the paper finds or provides, in words the field already uses, and a term the paper itself coins appears in it only where the title's own words make it clear. At most 15 words.
-- abstract: 150 to 250 words, one paragraph, no citations. Its opening sentences state the paper's main findings, plainly and with their key numbers, in words a reader in the field knows before reading the paper; then the problem they answer, how they are supported, and what they open. The current abstract below is for reference only: where it does not open with the findings, its opening is rewritten. State only what the manuscript states, plainly: no hedges, limitations or caveats (those are the Limitations section's), and no remark on how the work was produced or reviewed. ${FRAME_NUMBERS}
+- abstract: 150 to 250 words, one paragraph, no citations. Its opening sentences state the paper's main findings, plainly and with their key numbers, in words a reader in the field knows before reading the paper; then the problem they answer, how they are supported, and what they open. The current abstract below is for reference only: where it does not open with the findings, its opening is rewritten. State only what the manuscript states, plainly: no hedges, limitations or caveats${limits ? ` (those are stated in ${limits})` : ''}, and no remark on how the work was produced or reviewed. ${FRAME_NUMBERS}
 - keywords: 5 to 7.
 
 ${placeholderGuide()}

@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
-import { CATEGORY_LEVELS, formatNumber, type AnalysisTable } from './analysis.js'
+import { CATEGORY_LEVELS, formatNumber, resultMethod, type AnalysisTable, type AssumptionCheck, type MissingEstimate } from './analysis.js'
 import type { Paper } from './paper.js'
 import { query, resolveConnection, schema, type DatabaseSpec } from './databases.js'
 import { authorsNamed, citationKey } from './text.js'
@@ -491,23 +491,90 @@ export const dimsText = (dims: AnalysisTable['dims']) => dims.map((d) => `${d.na
   ? `${formatNumber(d.levels)} levels${d.values.length ? `: ${d.values.join(', ')}` : ''}`
   : `${formatNumber(d.levels)} values${d.min !== undefined && d.max !== undefined ? ` from ${bound(d.min)} to ${bound(d.max)}` : ''}`})`).join('; ')
 
+type Runs = NonNullable<DataAnalysis['runs']>
+
+/**
+ * The findings, one line each. A method several findings of one analysis share is printed once, before the analysis's
+ * first finding, and each finding it computed names it in its place: every finding still says how it was computed,
+ * without the same sentence on every line. A finding whose line does not end with its code's method is printed whole.
+ */
+function findingLines(ms: Measurement[], runs: Runs): string[] {
+  const printed = new Map(Object.entries(runs).filter(([, r]) => r.ok).map(([id, r]) => [id, new Map(r.results.map((x) => [x.name, resultMethod(x)]))]))
+  const methodOf = (m: Measurement) => {
+    const method = m.analysis && m.name !== undefined ? printed.get(m.analysis)?.get(m.name) : undefined
+    return method && m.summary.endsWith(`; ${method}`) ? method : ''
+  }
+  const uses = new Map<string, Map<string, number>>()
+  for (const m of ms) {
+    const method = methodOf(m)
+    if (!method) continue
+    const of = uses.get(m.analysis!) ?? new Map<string, number>()
+    uses.set(m.analysis!, of.set(method, (of.get(method) ?? 0) + 1))
+  }
+  // Each analysis's shared methods, numbered in the order its findings first use them.
+  const named = new Map([...uses].map(([id, of]) => [id, new Map([...of].filter(([, n]) => n > 1).map(([method], i) => [method, `${id} method ${i + 1}`]))]))
+  const listed = new Set<string>()
+  return ms.flatMap((m) => {
+    const method = methodOf(m)
+    const name = method ? named.get(m.analysis!)?.get(method) : undefined
+    const list = m.analysis && !listed.has(m.analysis) ? [...(named.get(m.analysis) ?? [])].map(([text, n]) => `${n}: ${text}`) : []
+    if (m.analysis) listed.add(m.analysis)
+    return [...list, `${m.id}: ${name ? `${m.summary.slice(0, -method.length)}${name}` : m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`]
+  })
+}
+
+/** The assumption checks, one line each; checks of one analysis by the same method, with the same note, are printed under them once. */
+function checkLines(runs: Runs): string[] {
+  const verdict = (c: AssumptionCheck) => c.holds ? 'holds' : 'does not hold'
+  return Object.entries(runs).flatMap(([id, r]) => {
+    if (!r.ok) return []
+    const alike = new Map<string, AssumptionCheck[]>()
+    for (const c of r.checks) {
+      const key = JSON.stringify([c.method, c.note])
+      alike.set(key, [...(alike.get(key) ?? []), c])
+    }
+    return [...alike.values()].flatMap((cs) => cs.length > 1
+      ? [`${id}, each by (${cs[0].method}), with what follows: ${cs[0].note}`, ...cs.map((c) => `- ${c.assumption}: ${verdict(c)}${c.p !== undefined ? ` (p = ${pValue(c.p)})` : ''}`)]
+      : cs.map((c) => `${id}: ${c.assumption}: ${verdict(c)} (${c.method}${c.p !== undefined ? `, p = ${pValue(c.p)}` : ''}). ${c.note}`))
+  })
+}
+
+/** The planned estimates a run did not give, one line each; an estimate several of whose groups are missing is printed once, with the groups missing for one reason together. */
+function missingLines(plan: PlannedAnalysis[], runs: Runs): string[] {
+  return plan.flatMap((p) => {
+    const of = new Map<number, MissingEstimate[]>()
+    for (const m of runs[p.id]?.ok ? runs[p.id].missing ?? [] : []) of.set(m.estimate, [...(of.get(m.estimate) ?? []), m])
+    return [...of].flatMap(([k, list]) => {
+      const what = `${p.id} (${k}) ${p.estimates?.[k - 1]?.what ?? ''}`
+      const groups = list.filter((m) => m.group)
+      if (groups.length < 2) return list.map((m) => `- ${what}${m.group ? `, ${m.group}` : ''}: ${m.why}`)
+      const why = new Map<string, string[]>()
+      for (const m of groups) why.set(m.why, [...(why.get(m.why) ?? []), m.group!])
+      return [...list.filter((m) => !m.group).map((m) => `- ${what}: ${m.why}`), `- ${what}, for each group below:`, ...[...why].map(([w, gs]) => `  - ${gs.join('; ')}: ${w}`)]
+    })
+  })
+}
+
 /** What galley measured in the authors' datasets, for every seat that writes or judges the paper. */
 export function measurementsBlock(paper: Paper): string {
   const ms = Object.values(paper.state.measurements ?? {})
   const a = paper.state.analysis
-  const checks = a?.runs ? Object.entries(a.runs).flatMap(([id, r]) => r.ok ? r.checks.map((c) => `${id}: ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.p !== undefined ? `, p = ${pValue(c.p)}` : ''}). ${c.note}`) : []) : []
+  const checks = a?.runs ? checkLines(a.runs) : []
   const reports = (p: PlannedAnalysis) => p.estimates?.length ? `; it reports ${p.estimates.map((e, i) => `(${i + 1}) ${estimateText(e)}`).join(' ')}` : ''
   // What else an analysis computed is kept whole in its tables: every seat sees what each table holds, never its rows.
   const tables = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].tables ?? []).map((t) => `- ${p.id}, ${t.file}: ${t.about || t.name} (${formatNumber(t.rows)} rows${t.dims.length ? `, by ${dimsText(t.dims)}` : ''}; columns: ${t.columns.join(', ')})`) : []) : []
-  const missing = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`) : []) : []
+  const missing = a?.runs ? missingLines(a.plan, a.runs) : []
+  const findings = findingLines(ms, a?.runs ?? {})
   const wrong = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok && a.runs[p.id].defects?.length ? [`${p.id}: ${a.runs[p.id].defects!.join(' ')}`] : []) : []
   // A run with nothing to cite still says what its checks found and what a statistician found wrong in it.
   if (!ms.length && !tables.length && !missing.length && !checks.length && !wrong.length) return ''
   const how = a?.mode === 'code'
     ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${preparedText(a.prepare) ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${preparedText(a.prepare)}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty}${reports(p)})`).join('; ')}`
     : ''
-  return `MEASUREMENTS computed on the authors' machine from their datasets. A number from the data appears in the text only as its placeholder, {{data.<id>}} (for example {{data.A1}}), with its interval as {{data.<id>.ci}} where it has one and its n as {{data.<id>.n}}; they are filled in when the paper is typeset, so never write them as figures. The paper states each number with its n, and with its interval when it has one.${how}
-${ms.map((m) => `${m.id}: ${m.summary}${m.ci ? ` [interval: {{data.${m.id}.ci}}]` : ''}`).join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${tables.length ? `\nFULL OUTPUT of the analyses, kept whole in the evidence package. The paper may say what a table holds and where it is, but it cites only the measurements above, never a row of a table:\n${tables.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}${missing.length ? `\nESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: ${missing.join('; ')}.` : ''}${wrong.length ? `\nRESULTS A STATISTICIAN FOUND WRONG, which the code, written again, did not put right; the paper rests nothing on what they touch: ${wrong.join('; ')}` : ''}
+  // The lines past one for each finding are the methods its analysis's findings share, each printed once.
+  const named = findings.length > ms.length ? ` A method that several findings of one analysis share is given once, before that analysis's first finding, as "<analysis> method <n>: <the method>", and each finding it computed ends with "<analysis> method <n>" in its place.` : ''
+  return `MEASUREMENTS computed on the authors' machine from their datasets. A number from the data appears in the text only as its placeholder, {{data.<id>}} (for example {{data.A1}}), with its interval as {{data.<id>.ci}} where it has one and its n as {{data.<id>.n}}; they are filled in when the paper is typeset, so never write them as figures. The paper states each number with its n, and with its interval when it has one.${named}${how}
+${findings.join('\n')}${checks.length ? `\nASSUMPTION CHECKS, which the paper reports where it uses the analysis, with what follows when one does not hold:\n${checks.join('\n')}` : ''}${tables.length ? `\nFULL OUTPUT of the analyses, kept whole in the evidence package. The paper may say what a table holds and where it is, but it cites only the measurements above, never a row of a table:\n${tables.join('\n')}` : ''}${a?.notComputed?.length ? `\nPLANNED BUT NOT COMPUTED. These did not run, so the paper never describes them, their methods or their results, and never says the paper reports them: ${a.notComputed.map((n) => `${n.id} (${n.question})`).join('; ')}.` : ''}${missing.length ? `\nESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results:\n${missing.join('\n')}` : ''}${wrong.length ? `\nRESULTS A STATISTICIAN FOUND WRONG, which the code, written again, did not put right; the paper rests nothing on what they touch: ${wrong.join('; ')}` : ''}
 The methods describe only the analyses above, with the methods, intervals and checks recorded here; never describe an analysis, an interval, a model fit or a check that is not listed.`
 }
 
