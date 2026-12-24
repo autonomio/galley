@@ -159,37 +159,48 @@ export async function submitReview(question: string, name: string, targetPapers 
  * end time. Whether it answered is Canary's own verdict, whatever its status says of the coverage target (a review that
  * answered from fewer papers than its target is "partial").
  */
-export async function reviewRun(key: string): Promise<{ status: string; ended: boolean; answered: boolean; covered: number | null; canResume: boolean }> {
+export async function reviewRun(key: string): Promise<{ status: string; ended: boolean; answered: boolean; covered: number | null; canResume: boolean; canResumeFinalization: boolean }> {
   const run = await call(`/api/runs/${encodeURIComponent(key)}`)
-  return { status: String(run.status ?? ''), ended: run.live === false, answered: run.answered === true, covered: run.papers_covered ?? null, canResume: run.can_resume === true }
+  return {
+    status: String(run.status ?? ''), ended: run.live === false, answered: run.answered === true, covered: run.papers_covered ?? null, canResume: run.can_resume === true,
+    // A finalization that was interrupted or ran out of time; one a person cancelled stays cancelled.
+    canResumeFinalization: run.can_resume_finalization === true && run.status !== 'cancelled',
+  }
 }
 
 export async function reviewBundle(key: string): Promise<any> {
   return call(`/api/runs/${encodeURIComponent(key)}/bundle`)
 }
 
+/** A finalization that fails again from its checkpoint is not resumed for ever: after this many, the run has ended as it stands. */
+const FINALIZATION_RESUMES = 3
+
 /**
  * Wait for a Canary run to end, riding out a service that stops answering for a while: how it ended, and whether it
  * answered. A run Canary paused when model use ran out (a budget stop) has not ended: Canary keeps its saved position,
- * and it is resumed from there, as often as it pauses.
+ * and it is resumed from there, as often as it pauses. Nor has a run whose finalization was interrupted or ran out of
+ * time: Canary keeps its checkpoint, and the finalization is resumed from there.
  */
-export async function awaitReview(key: string, onPoll: (covered: number | null) => void = () => {}, onResume: () => void = () => {}): Promise<{ status: string; answered: boolean }> {
+export async function awaitReview(key: string, onPoll: (covered: number | null) => void = () => {}, onResume: (stopped: 'budget' | 'finalization') => void = () => {}): Promise<{ status: string; answered: boolean }> {
   let errors = 0
+  let finalizations = 0
   for (;;) {
     try {
       const run = await reviewRun(key)
       errors = 0
       onPoll(run.covered)
-      if (run.canResume) {
-        // Canary resumes the saved scientific phase and takes an empty request for it. A run it refuses to resume has
-        // ended as it stands, and the review starts again as before; a service that does not answer is waited out.
+      const route = run.canResume ? 'resume' : run.canResumeFinalization && finalizations < FINALIZATION_RESUMES ? 'resume-finalization' : null
+      if (route) {
+        // Canary resumes what it saved and takes an empty request for it. A run it refuses to resume has ended as it
+        // stands, and the review starts again as before; a service that does not answer is waited out.
         try {
-          await call(`/api/runs/${encodeURIComponent(key)}/resume`, { method: 'POST', body: '{}' })
+          await call(`/api/runs/${encodeURIComponent(key)}/${route}`, { method: 'POST', body: '{}' })
         } catch (error) {
           if (String((error as Error)?.message).startsWith('Canary /api/')) return { status: run.status, answered: run.answered }
           throw error
         }
-        onResume()
+        if (route === 'resume-finalization') finalizations++
+        onResume(route === 'resume' ? 'budget' : 'finalization')
       } else if (run.ended) return { status: run.status, answered: run.answered }
     } catch (error) {
       if (++errors > 30) throw error

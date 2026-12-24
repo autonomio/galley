@@ -1,6 +1,7 @@
 // A paper that is the review can have Canary screen every record its searches retrieve:
-// galley declares the mode, resumes the run when Canary pauses it as model use runs out,
-// and says how the review chose its records wherever it says how the review was done.
+// galley declares the mode, resumes the run when Canary pauses it as model use runs out or
+// its finalization is interrupted, and says how the review chose its records wherever it
+// says how the review was done.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -57,6 +58,34 @@ describe('a review that screens every record', () => {
     expect(await ended).toEqual({ status: 'complete', answered: true })
     expect(posts).toEqual(['/api/runs/k/resume {}'])
     expect(resumed).toBe(1)
+  })
+
+  it('has an interrupted finalization resumed from Canary\'s checkpoint, and waited for, but not a cancelled one', async () => {
+    const runs: Record<string, object[]> = {
+      // Canary timed out finalizing, and keeps its checkpoint: galley resumes the finalization and waits for its answer.
+      k: [
+        { status: 'finalization_timed_out', live: false, can_resume: false, can_resume_finalization: true, answered: false },
+        { status: 'finalizing', live: true, can_resume_finalization: false },
+        { status: 'complete', live: false, answered: true },
+      ],
+      // A person cancelled this one: Canary could finish packaging what it saved, but the run stays cancelled.
+      c: [{ status: 'cancelled', live: false, can_resume_finalization: true, answered: false }],
+    }
+    const posts: string[] = []
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname
+      if (init?.method === 'POST') { posts.push(`${path} ${init.body}`); return { ok: true, status: 202, text: async () => '{"key":"k","status":"finalizing"}' } }
+      return { ok: true, status: 200, text: async () => JSON.stringify(runs[path.split('/')[3]].shift()) }
+    })
+    const stopped: string[] = []
+    const ended = awaitReview('k', undefined, (what) => { stopped.push(what) })
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(await ended).toEqual({ status: 'complete', answered: true })
+    expect(posts).toEqual(['/api/runs/k/resume-finalization {}'])
+    expect(stopped).toEqual(['finalization'])
+    expect(await awaitReview('c')).toEqual({ status: 'cancelled', answered: false })
+    expect(posts).toHaveLength(1)
   })
 
   it('is stated where the paper says how the review was done: its method, its limits and the sign-off sheet', () => {

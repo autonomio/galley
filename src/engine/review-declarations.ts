@@ -152,9 +152,9 @@ async function editionOf(key: string): Promise<Edition> {
     try {
       const reply = await canary(path)
       if (reply.ok) return reply.data
-      // A run Canary paused when model use ran out has not ended: galley resumes it.
+      // A run Canary paused when model use ran out, or whose finalization was interrupted, has not ended: galley resumes it.
       const run = await reviewRun(key)
-      if (run.ended && !run.canResume) throw new Error(`Canary keeps nothing to record the declarations in for run ${key}: ${reply.data?.error ?? `HTTP ${reply.status}`}`)
+      if (run.ended && !run.canResume && !run.canResumeFinalization) throw new Error(`Canary keeps nothing to record the declarations in for run ${key}: ${reply.data?.error ?? `HTTP ${reply.status}`}`)
       errors = 0
     } catch (error) {
       if (++errors > 30 || /keeps nothing/.test(String(error))) throw error

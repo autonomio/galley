@@ -57,9 +57,9 @@ Return question${described ? ' and description' : ''}.`,
         const done = paper.begin({ behavior: 'literature-review', target: 'review', what: `Canary literature review ${lit.key}` })
         let ended: { status: string; answered: boolean }
         try {
-          ended = await awaitReview(lit.key, undefined, () => {
-            paper.journal({ event: 'literature_resumed', key: lit.key })
-            paper.say(`… literature-review: Canary run ${lit.key} resumed where it stopped when model use ran out`)
+          ended = await awaitReview(lit.key, undefined, (stopped) => {
+            paper.journal({ event: 'literature_resumed', key: lit.key, stopped })
+            paper.say(`… literature-review: Canary run ${lit.key} resumed ${stopped === 'budget' ? 'where it stopped when model use ran out' : 'its interrupted finalization from Canary\'s checkpoint'}`)
           })
         } finally {
           done()
