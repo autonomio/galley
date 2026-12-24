@@ -37,6 +37,13 @@ const MODEL: WorldModel = {
 
 const external = (id: string, text: string): Claim => ({ id, text, kind: 'background', seedQuote: '', origin: 'system', need: 'external', loadBearing: false, dependsOn: [], status: 'open', history: [] })
 
+describe('a source address', () => {
+  it('keeps a % that starts no escape as part of the DOI, so one odd address never stops indexing', () => {
+    expect(doiOfUri('https://doi.org/10.1000/50%off')).toBe('10.1000/50%off')
+    expect(doiOfUri('https://doi.org/10.1000/a%2Fb')).toBe('10.1000/a/b')
+  })
+})
+
 describe('a world model as the sources', () => {
   it('cites one paper once, with all its passages, and finds a DOI where the address carries one', () => {
     const m = searchable(MODEL)

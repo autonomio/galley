@@ -7,6 +7,8 @@ import type { Cdf, EventSummary, Histogram, Summary } from './types.js'
 export interface Column {
   values: Float64Array
   weights: Float64Array | null
+  /** How many independent draws the column amounts to, where fewer than it holds (Sample.independent). */
+  independent?: number
 }
 
 /** Finite values in increasing order; weights (summing to 1) and their cumulative midpoints when unequal. */
@@ -173,7 +175,9 @@ export function describeEvent(columns: Column[]): EventSummary {
   let hits = 0
   let n = 0
   let nonfinite = 0
-  for (const { values, weights } of columns) {
+  // The independent trials behind the samples: copies a resampling made count once, with the particle they copy.
+  let trials = 0
+  for (const { values, weights, independent } of columns) {
     let sum = 0
     let total = 0
     let sumSq = 0
@@ -189,12 +193,14 @@ export function describeEvent(columns: Column[]): EventSummary {
       sumSq += w * w
     }
     n += count
+    trials += Math.min(count, independent ?? count)
     if (total > 0) per.push({ p: sum / total, n: count, ess: (total * total) / sumSq })
   }
-  if (!per.length) return { p: NaN, mcse: NaN, hits, n, nonfinite }
+  const fewer = trials < n ? { trials } : {}
+  if (!per.length) return { p: NaN, mcse: NaN, hits, n, nonfinite, ...fewer }
   const p = per.reduce((s, r) => s + r.p, 0) / per.length
   const mcse = per.length >= 2 ? sampleSd(per.map((r) => r.p)) / Math.sqrt(per.length) : Math.sqrt((p * (1 - p)) / per[0].ess)
-  return { p, mcse, hits, n, nonfinite }
+  return { p, mcse, hits, n, nonfinite, ...fewer }
 }
 
 const BINS = 30

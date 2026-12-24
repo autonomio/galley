@@ -3,7 +3,7 @@
 // come from the DOI registries, so every reference is the publisher's own.
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,12 +42,70 @@ export function installedCanary(): string {
   return ''
 }
 
-/** Whether a review is running on the installed Canary, whose code is then never replaced under it. */
-export async function canaryBusy(): Promise<boolean> {
+/**
+ * What answers on Canary's port: the runs Canary's service lists; 'none' when nothing listens there; 'other' for a
+ * program that answers as something other than Canary; 'unreadable' when the reply timed out, broke off or was a
+ * server error, so that what answered cannot be told.
+ */
+export async function canaryService(): Promise<any[] | 'none' | 'other' | 'unreadable'> {
+  let response: Response
+  let body: string
   try {
-    const listed: any = await (await fetch(`http://127.0.0.1:${canaryPort()}/api/runs`, { signal: AbortSignal.timeout(10_000) })).json()
-    return (listed?.runs ?? []).some((run: any) => run?.live)
-  } catch { return false }
+    response = await fetch(`http://127.0.0.1:${canaryPort()}/api/runs`, { signal: AbortSignal.timeout(10_000) })
+    body = await response.text()
+  } catch (error) {
+    return (error as { cause?: { code?: string } }).cause?.code === 'ECONNREFUSED' ? 'none' : 'unreadable'
+  }
+  if (response.status >= 500) return 'unreadable'
+  try {
+    const runs = JSON.parse(body)?.runs
+    if (Array.isArray(runs)) return runs
+  } catch { /* not JSON, so not Canary */ }
+  return 'other'
+}
+
+/**
+ * Whether a review may be running on the installed Canary, whose code is then never replaced under it: one the service
+ * lists as live, or a reply that cannot be read, which may hide one.
+ */
+export async function canaryBusy(): Promise<boolean> {
+  const service = await canaryService()
+  return service === 'unreadable' || (Array.isArray(service) && service.some((run: any) => run?.live))
+}
+
+/** Longer than anything done under the lock takes, an upgrade included: a lock older than this was left behind. */
+const LOCK_STALE_MS = 20 * 60_000
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
+/**
+ * One galley process at a time changes Canary: brings it to the tip of its main, starts or restarts its service, or
+ * submits a review to it. Otherwise a review that another process submits could start between this one's idle check
+ * and its upgrade, on the files being replaced. A lock left by a process that has gone, or held longer than any of
+ * this takes, is taken over. Never called again from within `work`: the lock is not reentrant.
+ */
+export async function withCanaryLock<T>(work: () => Promise<T>): Promise<T> {
+  const lock = join(homedir(), '.galley', 'canary.lock')
+  mkdirSync(dirname(lock), { recursive: true })
+  for (;;) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' })
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    try {
+      const holder = Number(readFileSync(lock, 'utf8'))
+      if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS || (holder > 0 && holder !== process.pid && !alive(holder))) rmSync(lock, { force: true })
+    } catch { /* released meanwhile */ }
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  try {
+    return await work()
+  } finally {
+    rmSync(lock, { force: true })
+  }
 }
 
 let upgrading: Promise<string> | null = null
@@ -59,14 +117,14 @@ let upgrading: Promise<string> | null = null
  */
 export function latestCanary(): Promise<string> {
   if (process.env.GALLEY_CANARY_PYTHON) return Promise.resolve('')
-  return upgrading ??= (async () => {
+  return upgrading ??= withCanaryLock(async () => {
     if (!(await canaryBusy())) {
       const args = installedCanary() ? ['tool', 'upgrade', 'canary'] : ['tool', 'install', '--force', CANARY_SOURCE]
       await new Promise<void>((resolve, reject) => execFile('uv', args, { timeout: 600_000 }, (error, _out, err) =>
         error ? reject(new Error(`Canary could not be brought to the tip of its main (uv ${args.join(' ')}): ${String(err || error.message).trim().slice(-600)}`)) : resolve()))
     }
     return installedCanary()
-  })().finally(() => { upgrading = null })
+  }).finally(() => { upgrading = null })
 }
 
 export interface SearchQuery {
@@ -127,6 +185,9 @@ interface SidecarReply {
  */
 export async function canarySearch(workspace: string, question: string, queries: SearchQuery[], top = 15, onWait?: (ms: number, why: string) => void, patienceMs = OUTAGE_PATIENCE_MS): Promise<Record<string, QueryResult>> {
   if (!queries.length) return {}
+  // Once for the whole batch, before its first pass: the batch runs on one copy, and a failed upgrade never throws away
+  // what earlier passes found.
+  await latestCanary()
   let best = 0
   let stalls = 0
   let lastProgress = Date.now()
@@ -155,7 +216,6 @@ export async function canarySearch(workspace: string, question: string, queries:
 }
 
 async function canarySearchOnce(question: string, items: (SearchQuery & { workspace: string })[], top: number): Promise<SidecarReply> {
-  await latestCanary()
   if (!existsSync(canaryPython())) throw new Error(`Canary is not installed (no ${canaryPython()}); install it with uv tool install`)
   for (const item of items) mkdirSync(item.workspace, { recursive: true })
   const input = JSON.stringify({ question, items, top })
@@ -175,6 +235,9 @@ async function canarySearchOnce(question: string, items: (SearchQuery & { worksp
 }
 
 export function workFromHit(hit: SearchHit): Work {
+  // What the index says the work is (a thesis, a book, a report), for a reference no DOI record types: otherwise it
+  // prints as a journal article.
+  const kind = INDEX_TYPES[hit.type ?? '']
   return {
     id: hit.id,
     doi: hit.doi ? hit.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').toLowerCase() : null,
@@ -185,6 +248,7 @@ export function workFromHit(hit: SearchHit): Work {
     abstract: hit.abstract,
     citedBy: null,
     url: hit.url,
+    ...(kind ? { kind } : {}),
   }
 }
 

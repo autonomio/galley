@@ -1,6 +1,8 @@
 // Every external claim gets evidence from Canary's search, a verbatim passage
 // from the work itself, and a verdict from a family that did not propose it.
 import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { canarySearch, openalexKeyed, SourceUnavailable, workFromHit, type QueryResult, type SearchHit } from '../evidence.js'
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
@@ -47,12 +49,26 @@ function askChoice(paper: Paper, c: Claim): void {
   paper.note('find-evidence', `Choose citations for ${c.id} ("${c.text}"): galley choices ${paper.dir}`, true)
 }
 
+const lettersOf = (answer: string) => answer.toLowerCase().split(/[\s,]+/).filter(Boolean)
+
+/** Why an answer cannot be recorded, or null when it can. */
+function choiceProblem(paper: Paper, claimId: string, letters: string[]): string | null {
+  const choice = paper.state.choices?.[claimId]
+  if (!choice || !claim(paper, claimId)) return `No open choice for ${claimId}.`
+  if (letters[0] === 'none' || letters[0] === 'auto') return null
+  // Only letters the choice offers answer it: any other leaves it open, to be answered again.
+  const offered = choice.options.map((o) => o.letter)
+  const other = letters.filter((l) => !offered.includes(l))
+  return letters.length && !other.length ? null : `${claimId} offers ${offered.join(', ') || 'no options'}${other.length ? `, not ${other.join(', ')}` : ''}: choose again.`
+}
+
 /** A person's answer to a choice: letters, "auto" to let the system pick, or "none" to hedge the claim. */
 export function answerChoice(paper: Paper, claimId: string, answer: string): string {
-  const choice = paper.state.choices?.[claimId]
-  const c = claim(paper, claimId)
-  if (!choice || !c) return `No open choice for ${claimId}.`
-  const letters = answer.toLowerCase().split(/[\s,]+/).filter(Boolean)
+  const letters = lettersOf(answer)
+  const problem = choiceProblem(paper, claimId, letters)
+  if (problem) return problem
+  const choice = paper.state.choices![claimId]
+  const c = claim(paper, claimId)!
   choice.answered = { letters, at: new Date().toISOString() }
   if (letters[0] === 'none') {
     setClaim(paper, c, 'unsupported', 'choose', 'the author chose no citation')
@@ -65,6 +81,40 @@ export function answerChoice(paper: Paper, claimId: string, answer: string): str
   }
   paper.save()
   return `${claimId}: ${letters.join(', ')} recorded; the next run verifies ${letters[0] === 'none' ? 'nothing' : 'the chosen passages'}.`
+}
+
+/** Where answers given while a run holds the paper wait for it: one file each. */
+const answersDir = (paper: Paper) => paper.path('answers')
+
+/**
+ * An answer given while a run holds the paper: written into the paper beside the run, it would be lost at the run's next
+ * save, so it waits in a file of its own until the run takes it in.
+ */
+export function leaveAnswer(paper: Paper, claimId: string, answer: string): string {
+  const problem = choiceProblem(paper, claimId, lettersOf(answer))
+  if (problem) return problem
+  mkdirSync(answersDir(paper), { recursive: true })
+  const path = join(answersDir(paper), `${Date.now()}-${process.pid}-${claimId}.json`)
+  writeFileSync(`${path}.tmp`, JSON.stringify({ claimId, answer }))
+  renameSync(`${path}.tmp`, path)
+  return `${claimId}: ${lettersOf(answer).join(', ')} recorded; the run in progress takes it in within seconds.`
+}
+
+/** The answers left while a run held the paper, recorded in the order they were given. Returns how many it took in. */
+export function takeAnswers(paper: Paper): number {
+  const dir = answersDir(paper)
+  if (!existsSync(dir)) return 0
+  let taken = 0
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.json')).sort()) {
+    const path = join(dir, file)
+    try {
+      const { claimId, answer } = JSON.parse(readFileSync(path, 'utf8'))
+      // A choice answered already keeps its first answer.
+      if (!paper.state.choices?.[claimId]?.answered && !choiceProblem(paper, claimId, lettersOf(String(answer)))) { answerChoice(paper, claimId, String(answer)); taken++ }
+    } catch { /* a file that is no answer is not taken in */ }
+    rmSync(path, { force: true })
+  }
+  return taken
 }
 
 function batches<T>(items: T[], size: number): T[][] {
@@ -128,16 +178,21 @@ ${group.map((c) => `${c.id}: ${c.text}`).join('\n')}`,
             schema: obj({ queries: arr(obj({ claim_id: str(), searches: arr(str()) })) }),
           })
           const written: { id: string; search: string; claimId: string }[] = []
+          // A search two claims share is made once, and what it finds goes to both.
+          const shared: { id: string; search: string; claimId: string }[] = []
           for (const item of q.queries ?? []) {
             if (!ids.includes(item.claim_id)) continue
             for (const [n, search] of (item.searches ?? []).slice(0, searches).entries()) {
-              if (search && !written.some((x) => x.search === search)) written.push({ id: `${item.claim_id}q${n + 1}`, search, claimId: item.claim_id })
+              if (!search) continue
+              const same = written.find((x) => x.search === search)
+              if (!same) written.push({ id: `${item.claim_id}q${n + 1}`, search, claimId: item.claim_id })
+              else if (same.claimId !== item.claim_id) shared.push({ ...same, claimId: item.claim_id })
             }
           }
           const searching = paper.begin({ behavior: 'find-evidence', target: ids.join(','), what: `Canary search, ${written.length} queries` })
           try {
             Object.assign(results, await canarySearch(paper.path('canary', `evidence-${hash(ids.join(','))}`), `galley:${paper.state.slug}:${ids.join(',')}`, written, searches === 2 ? 10 : 20, (ms, why) => { paper.journal({ event: 'source_wait', behavior: 'find-evidence', wait_ms: ms, why }); paper.say(`… find-evidence: ${why}; next try in ${Math.round(ms / 1000)}s`) }).finally(searching))
-            queries.push(...written)
+            queries.push(...written, ...shared)
           } catch (error) {
             if (!(error instanceof SourceUnavailable)) throw error
             paper.note('find-evidence', `Evidence for ${ids.join(', ')} could not be searched: ${error.message}`, true)
@@ -199,18 +254,26 @@ ${group.map((c) => {
   },
 }
 
+/** How often a citation may be asked about and left without a verdict before it is not used. */
+const VERDICT_TRIES = 2
+const unjudged = (paper: Paper, cite: Citation) => paper.state.attempts[`verify-unjudged:${cite.id}`] ?? 0
+
 export const verify: Behavior = {
   id: 'verify', stage: 'truth', improver: true, title: 'Verify support',
   ready: (paper) => {
     if (!live(paper)) return []
     const pending = paper.state.citations.filter((c) => c.status === 'selected')
+    // A citation a reply left without a verdict is asked about again, under a key of its own.
+    const tagged = (c: Citation) => unjudged(paper, c) ? `${c.id}.${unjudged(paper, c)}` : c.id
     return batches(pending, VERIFY_BATCH).map((group): Target => ({
-      key: `verify:${group.map((c) => c.id).join(',')}`, label: `citations ${group.map((c) => c.id).join(', ')}`,
+      key: `verify:${group.map(tagged).join(',')}`, label: `citations ${group.map((c) => c.id).join(', ')}`,
       run: async () => {
         // A world model's source names no authors: its record in the DOI registries (or OpenAlex) does, before it is
         // judged and before the text cites it.
         const model = worldModelOf(paper)
         if (model) for (const id of new Set(group.map((c) => c.workId))) if (model.publications.has(id)) await describeWork(model, paper.state.works[id])
+        // Each verdict judges the claim as the verifier read it.
+        const asked = new Map(group.map((cite) => [cite.id, claim(paper, cite.claimId)?.text]))
         const reply = await paper.ask<any>({
           behavior: 'verify', target: group.map((c) => c.id).join(','), seat: 'verifier', family: seatFamily(paper, 'verifier'),
           prompt: `${HOUSE}
@@ -223,21 +286,41 @@ Give a one-sentence reason for every verdict.
 
 ${group.map((cite) => {
   const work = paper.state.works[cite.workId]
-  return `ITEM ${cite.id}\n  CLAIM: ${claim(paper, cite.claimId)?.text}\n  WORK: ${work.authors.slice(0, 3).join(', ')} (${work.year ?? 'n.d.'}). ${work.title}.${work.venue ? ` ${work.venue}.` : ''}\n  PASSAGE: "${cite.passage}"`
+  return `ITEM ${cite.id}\n  CLAIM: ${asked.get(cite.id)}\n  WORK: ${work.authors.slice(0, 3).join(', ')} (${work.year ?? 'n.d.'}). ${work.title}.${work.venue ? ` ${work.venue}.` : ''}\n  PASSAGE: "${cite.passage}"`
 }).join('\n\n')}`,
           schema: obj({ items: arr(obj({ id: str(), outcome: enm(['supported', 'narrower', 'not_supported']), reason: str(), narrowed: nstr() })) }),
         })
         const family = seatFamily(paper, 'verifier')
         const verdicts = new Map<string, any>((reply.items ?? []).map((item: any) => [item.id, item]))
+        // A claim another passage supports as stated stays as stated, whichever verdict comes first.
+        const asStated = new Set(group.filter((cite) => verdicts.get(cite.id)?.outcome === 'supported').map((cite) => cite.claimId))
         for (const cite of group) {
           const verdict = verdicts.get(cite.id)
           const c = claim(paper, cite.claimId)
-          if (!verdict || !c) continue
-          // A "narrowed" claim that keeps little of the original is a different claim: the passage does not support this one.
-          if (verdict.outcome === 'narrower' && verdict.narrowed && !isNarrowing(c.text, verdict.narrowed)) {
-            verdict.reason = `the narrowed wording ("${verdict.narrowed}") is a different claim. ${verdict.reason}`
-            verdict.outcome = 'not_supported'
-            verdict.narrowed = null
+          if (!c) continue
+          if (!verdict) {
+            // A citation the reply left out is asked about again; one never judged is not used, and its claim takes the
+            // next candidate or is hedged.
+            const tries = paper.state.attempts[`verify-unjudged:${cite.id}`] = unjudged(paper, cite) + 1
+            if (tries >= VERDICT_TRIES) {
+              cite.status = 'rejected'
+              cite.verdict = { outcome: 'not_supported', reason: 'the verifier gave no verdict on it', family }
+            }
+            continue
+          }
+          // A passage that supports only a narrower claim supports that claim alone: it is used only where the claim comes
+          // to state exactly that.
+          if (verdict.outcome === 'narrower') {
+            const why = !verdict.narrowed ? 'no narrowed wording was given'
+              : !isNarrowing(asked.get(cite.id)!, verdict.narrowed) ? `the narrowed wording ("${verdict.narrowed}") is a different claim`
+                : c.status === 'supported' || asStated.has(c.id) ? 'another passage supports the claim as stated, and this one only a narrower claim'
+                  : c.text !== asked.get(cite.id) && c.text !== String(verdict.narrowed).trim() ? 'the claim was narrowed to what another passage supports, not to this one'
+                    : ''
+            if (why) {
+              verdict.reason = `${why}. ${verdict.reason}`
+              verdict.outcome = 'not_supported'
+              verdict.narrowed = null
+            }
           }
           cite.verdict = { outcome: verdict.outcome, reason: verdict.reason, family, ...(verdict.narrowed ? { narrowed: verdict.narrowed } : {}) }
           if (verdict.outcome === 'not_supported') {
@@ -246,8 +329,7 @@ ${group.map((cite) => {
           }
           cite.status = 'verified'
           keyFor(paper, paper.state.works[cite.workId])
-          if (verdict.outcome === 'narrower' && verdict.narrowed && c.status !== 'supported') {
-            // A claim another passage supports as stated stays as stated.
+          if (verdict.outcome === 'narrower') {
             setClaim(paper, c, 'narrowed', 'verify', `narrowed to what ${cite.id} supports: ${verdict.reason}`, verdict.narrowed)
           } else if (verdict.outcome === 'supported' && (c.status === 'open' || c.status === 'unsupported')) {
             setClaim(paper, c, 'supported', 'verify', `${cite.id} supports it: ${verdict.reason}`)

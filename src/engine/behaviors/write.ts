@@ -7,12 +7,15 @@ import { HOUSE, placeholderGuide, STYLE } from '../prompts.js'
 import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, obj, str } from '../schema.js'
 import { applyExact, dropUnknownCitations, words } from '../text.js'
-import type { Passage, Section } from '../types.js'
+import type { Figure, Passage, Section } from '../types.js'
 import { activeClaims, briefBlock, citableKeys, claimsBlock, keyFor, live, manuscriptBlock, noteForAuthors, now, planHeld, seatFamily, sectionName, sectionText } from './common.js'
 import { verifyCitationsSettled } from './truth.js'
+import { awaitsReview } from './front.js'
 import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES } from '../literature.js'
 import { simulationSeries } from '../simulations.js'
 import { fillPlaceholders, productionRecord } from '../record.js'
+import { chartCatalog, panelLabels } from '../charts.js'
+import { calledOut } from './proof.js'
 
 const knownKeys = citableKeys
 
@@ -41,8 +44,9 @@ export const draft: Behavior = {
     if (!live(paper) || !s.outline || !planHeld(paper)) return []
     const evidenceOff = paper.config.off.includes('find-evidence')
     return s.outline.sections
-      // The review section waits for Canary's findings; every other section, for its evidence.
-      .filter((section) => !s.passages[section.id] && (section.id === REVIEW_SECTION ? s.literature?.status === 'done' : evidenceOff || verifyCitationsSettled(paper, section.claimIds)))
+      // The review section waits for Canary's findings, and the outline's own review of the literature for Canary to end;
+      // every other section, for its evidence.
+      .filter((section) => !s.passages[section.id] && (section.id === REVIEW_SECTION ? s.literature?.status === 'done' : !awaitsReview(paper, section) && (evidenceOff || verifyCitationsSettled(paper, section.claimIds))))
       .map((section): Target => ({
         key: `draft:${section.id}`, label: `${section.id} ${section.title}`,
         run: async () => {
@@ -87,7 +91,14 @@ ${section.id === REVIEW_SECTION ? `\n${literatureBlock(paper)}\n\n${REVIEW_SECTI
 Return markdown (the section body), used_claims (ids of the claims you stated) and notes.`,
             schema: obj({ markdown: str(), used_claims: arr(str()), notes: arr(obj({ quote: str(), note: str() })) }),
           })
+          // A section a person wrote while it was being drafted is theirs: the draft is not used.
+          if (s.passages[section.id]) {
+            paper.note('draft', `${section.id} was written in the editor while it was being drafted; that text stands.`)
+            return
+          }
           const { text, dropped } = dropUnknownCitations(String(reply.markdown ?? '').trim(), knownKeys(paper))
+          // A draft with no text is no draft: the step fails, and is tried again, rather than settle with no passage.
+          if (!text) throw new Error(`the draft of ${section.id} came back empty`)
           if (dropped.length) paper.note('draft', `${section.id}: removed citations to unknown keys ${[...new Set(dropped)].join(', ')}`)
           setPassage(paper, section.id, text, { kind: 'agent', family, model: paper.modelFor({ seat: 'author', family }).model, seat: 'author', behavior: 'draft' }, 'first draft')
           // The caution the text leaves out goes beside it, for the authors.
@@ -131,7 +142,9 @@ Claims and evidence for this section:
 ${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTION || (paper.config.literatureReview === 'load-bearing' && paper.state.literature?.status === 'done') ? `\n\nThis section reports a systematic review. Each citation's passage is an excerpt of the full text the review read, and the review's independent audit checked every finding against those texts: report a miscite only when a passage is about something else or contradicts the sentence, not because the excerpt leaves out a detail the finding states. Besides its findings the section may state the review's method, disagreements and open questions as given here:\n${literatureBlock(paper)}` : ''}`,
             schema: obj({ issues: arr(obj({ problem: enm(['overclaim', 'unsupported', 'miscite', 'contradiction', 'style']), severity: enm(['minor', 'material']), old: str(), new: str() })) }),
           })
-          let next = text
+          // The fixes go into the section as it stands now: a person may have changed it while the check ran.
+          const current = sectionText(paper, section.id)
+          let next = current
           let applied = 0
           let missed = 0
           for (const issue of reply.issues ?? []) {
@@ -141,7 +154,7 @@ ${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTI
             applied++
           }
           const { text: clean } = dropUnknownCitations(next, knownKeys(paper))
-          if (clean !== text) setPassage(paper, section.id, clean, { kind: 'agent', family, model: paper.modelFor({ seat: 'checker', family }).model, seat: 'checker', behavior: 'fidelity' }, `fidelity: ${applied} fixes`)
+          if (clean !== current) setPassage(paper, section.id, clean, { kind: 'agent', family, model: paper.modelFor({ seat: 'checker', family }).model, seat: 'checker', behavior: 'fidelity' }, `fidelity: ${applied} fixes`)
           s.passages[section.id].checked = missed ? 'changes_requested' : 'faithful'
           if (missed) paper.journal({ event: 'fidelity_unanchored', section: section.id, count: missed })
           paper.save()
@@ -152,6 +165,98 @@ ${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTI
 
 function typst(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => execFile('typst', args, { cwd, timeout: 120_000 }, (error, _stdout, stderr) => error ? reject(new Error(stderr || error.message)) : resolve(stderr)))
+}
+
+/** What a figure shows as drawn: a drawing's specification and Typst source, or a chart's panels and the series each draws. */
+function asDrawn(paper: Paper, fig: Figure): string {
+  if (fig.kind !== 'chart' || !fig.chart) return `Its specification: ${fig.spec}\n\nIts Typst source:\n"""\n${fig.source ?? ''}\n"""`
+  const about = new Map(chartCatalog(paper).map((d) => [d.ref, d.about]))
+  const panels = fig.chart.panels.map((panel, i) => {
+    const labels = panelLabels(panel)
+    return [
+      `Panel ${i + 1} (${panel.kind}): horizontal axis "${panel.x}"${panel.xUnit ? ` (${panel.xUnit})` : ''}, vertical axis "${panel.y}"${panel.unit && panel.unit !== '1' ? `; the measured quantity is in ${panel.unit}` : ''}${panel.group ? `; its series are told apart by "${panel.group}"` : ''}. It draws, under these labels:`,
+      ...panel.data.map((ref, j) => `- "${labels[j]}": ${about.get(ref) ?? ref}`),
+      ...panel.marks.map((m) => `- a reference line at ${m.axis} = ${m.value}, labelled "${m.label}"`),
+    ].join('\n')
+  })
+  return `${panels.join('\n\n')}${fig.source ? `\n\nThe specification Astetik drew it from:\n${fig.source}` : ''}`
+}
+
+/**
+ * Once a figure is drawn, a family other than the author's reads its caption, and every passage of the text that refers
+ * to it, against what was drawn. What they state that the figure does not show goes back to the author, who fixes the
+ * caption or the sentence with exact edits; the figure stays as drawn. An improvement: when the reading cannot be made,
+ * the figure stands and a note says so.
+ */
+export async function matchDrawing(paper: Paper, fig: Figure, behavior: string): Promise<void> {
+  const n = figureNumbers(paper).get(fig.id)
+  if (!n) return
+  try {
+    const record = productionRecord(paper)
+    const drawn = asDrawn(paper, fig)
+    // The text refers to a figure by its number. Each paragraph that does is read whole, so that a sentence going on
+    // about the figure ("its upper panel") is read too.
+    const passages = (paper.state.outline?.sections ?? []).flatMap((sec) => sectionText(paper, sec.id).split(/\n\s*\n/)
+      .filter((p) => calledOut(p, n)).map((text) => ({ sectionId: sec.id, text: text.trim() })))
+    const reply = await paper.ask<any>({
+      behavior, target: `as-drawn:${fig.id}`, seat: 'checker', family: seatFamily(paper, 'checker'),
+      prompt: `${HOUSE}
+
+Figure ${n} of a paper has just been drawn. Below is what it shows as drawn, then its caption and the passages of the text that refer to it. Report each statement, in the caption or in a sentence of these passages that describes the figure, that the figure as drawn does not show: a series, panel, quantity, comparison, label, reference line or value it says the figure shows that is not drawn. Report nothing else: not the figure's design, not the prose, not the research. None is an expected answer: when the caption and the sentences say only what the figure shows, return no mismatches. For each, give where (${fig.id} for the caption, or the id in brackets of the passage), quote (the words concerned, copied character for character) and problem (what the figure does not show).
+
+FIGURE ${n} AS DRAWN:
+${drawn}
+
+[${fig.id}] CAPTION:
+${fillPlaceholders(fig.caption, record).text}
+${passages.length ? `\nPASSAGES THAT REFER TO FIGURE ${n}:\n${passages.map((p) => `[${p.sectionId}] ${fillPlaceholders(p.text, record).text}`).join('\n\n')}\n` : ''}`,
+      schema: obj({ mismatches: arr(obj({ where: str(), quote: str(), problem: str() })) }),
+    })
+    const found: { where: string; quote: string; problem: string }[] = (reply.mismatches ?? [])
+      .map((m: any) => ({ where: String(m.where ?? '').replace(/[[\]]/g, '').trim(), quote: String(m.quote ?? ''), problem: String(m.problem ?? '').trim() }))
+      .filter((m: { problem: string }) => m.problem)
+    if (!found.length) return
+    const author = seatFamily(paper, 'author')
+    const answer = await paper.ask<any>({
+      behavior, target: `as-drawn-fix:${fig.id}`, seat: 'author', family: author,
+      prompt: `${HOUSE}
+
+A reader from another family compared Figure ${n}, as drawn, with its caption and the passages of the text that refer to it, and found statements the figure does not show:
+${found.map((m, i) => `${i + 1}. [${m.where}] "${m.quote}": ${m.problem}`).join('\n')}
+
+The figure stays as drawn. Fix each statement with exact edits, so that the caption and the sentences describe only what the figure shows: in is ${fig.id} for the caption or the id in brackets of the passage, old is copied character for character from it below, and new replaces it; {{placeholders}} stay as they are where they belong. A sentence of a passage keeps every number, citation and claim it states: only what it says the figure shows changes. The caption names no internal identifier and refers to no section by its number. Change nothing else.
+
+FIGURE ${n} AS DRAWN:
+${drawn}
+
+[${fig.id}] CAPTION:
+"""
+${fig.caption}
+"""
+${passages.map((p) => `\n[${p.sectionId}]\n"""\n${p.text}\n"""`).join('\n')}`,
+      schema: obj({ edits: arr(obj({ in: str(), old: str(), new: str() })) }),
+    })
+    let caption = fig.caption
+    const texts = new Map<string, string>()
+    for (const edit of answer.edits ?? []) {
+      const id = String(edit.in ?? '').replace(/[[\]]/g, '').trim()
+      const change = { old: String(edit.old ?? ''), new: String(edit.new ?? '') }
+      if (id === fig.id) { caption = applyExact(caption, change) ?? caption; continue }
+      // Only a passage that refers to the figure is changed here.
+      if (!passages.some((p) => p.sectionId === id && applyExact(p.text, change) !== null)) continue
+      const after = applyExact(texts.get(id) ?? sectionText(paper, id), change)
+      if (after !== null) texts.set(id, after)
+    }
+    const by = { kind: 'agent' as const, family: author, model: paper.modelFor({ seat: 'author', family: author }).model, seat: 'author' as const, behavior }
+    for (const [id, text] of texts) setPassage(paper, id, text, by, `made to say only what Figure ${n} shows`)
+    const changed = texts.size + (caption === fig.caption ? 0 : 1)
+    fig.caption = caption
+    paper.journal({ event: 'figure-as-drawn', figure: fig.id, found: found.length, changed })
+    paper.note(behavior, `Figure ${n}'s caption or the text that refers to it stated what the figure does not show (${found.slice(0, 3).map((m) => m.problem.slice(0, 200)).join(' | ')}); ${changed} caption${changed === 1 ? '' : 's'} or section${changed === 1 ? '' : 's'} changed to say what it shows.`)
+    paper.save()
+  } catch (error) {
+    paper.note(behavior, `Figure ${n}'s caption and the text that refers to it were not compared with the figure as drawn: ${(error as Error).message.slice(0, 300)}`)
+  }
 }
 
 export const figure: Behavior = {
@@ -207,6 +312,8 @@ Return typst (the complete document source), and caption: the caption as it shou
         if (String(reply.caption ?? '').trim()) fig.caption = String(reply.caption).trim()
         delete fig.revise
         paper.save()
+        // The author keeps its caption unless it sees it no longer fits; another family reads it against the drawing.
+        await matchDrawing(paper, fig, 'figure')
       },
       skip: () => { fig.status = 'skipped' },
     }))

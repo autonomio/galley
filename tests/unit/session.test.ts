@@ -1,10 +1,10 @@
 // The document session's persistence rules, against a memory store.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DocumentSession, type Notice, type SaveState } from '../../src/editor/session.js'
+import { DocumentSession, type Notice, type SaveState, type UnsavedCopies } from '../../src/editor/session.js'
 import { createMemoryStore } from '../../src/stores/memory.js'
 import type { DocumentStore } from '../../src/stores/types.js'
 
-function setup(store: DocumentStore = createMemoryStore({ documents: { doc: 'hello' } })) {
+function setup(store: DocumentStore = createMemoryStore({ documents: { doc: 'hello' } }), unsaved: UnsavedCopies | null = null) {
   const states: SaveState[] = []
   const notices: Notice[] = []
   const rebased: string[] = []
@@ -13,7 +13,7 @@ function setup(store: DocumentStore = createMemoryStore({ documents: { doc: 'hel
     notice: (notice) => notices.push(notice),
     documents: () => {},
     rebased: (_slug, _ours, merged) => rebased.push(merged),
-  }, { save: 50, annotations: 50 })
+  }, { save: 50, annotations: 50 }, unsaved)
   return { session, store, states, notices, rebased }
 }
 
@@ -106,5 +106,70 @@ describe('DocumentSession', () => {
     session.scheduleSave('unload me')
     session.sendBeacons()
     expect((await store.read('doc')).content).toBe('unload me')
+  })
+
+  it('keeps a note merged from elsewhere when another note is added while the merge saves', async () => {
+    const store = createMemoryStore({ documents: { doc: 'hello' } })
+    const { session } = await opened(store)
+    await session.loadAnnotations('doc')
+    const note = (id: string) => ({ id, range: { start_line: 0, start_offset: 0, end_line: 0, end_offset: 5 }, snippet: 'hello', comment: id, created_at: '', updated_at: '' })
+    await store.writeAnnotations('doc', [note('theirs')], { clientId: 'agent', revision: 1, baseVersion: session.annotationsVersion('doc')! })
+    // The first write conflicts; the second, the merge, is held in flight.
+    const write = store.writeAnnotations
+    let release!: () => void
+    const held = new Promise<void>((done) => { release = done })
+    let writes = 0
+    store.writeAnnotations = async (...args) => { if (++writes === 2) await held; return write(...args) }
+    session.annotations.push(note('one'))
+    session.scheduleAnnotationsSave()
+    const saved = session.flush()
+    await vi.waitFor(() => expect(writes).toBe(2))
+    session.annotations.push(note('two'))
+    session.scheduleAnnotationsSave()
+    release()
+    expect(await saved).toBe(true)
+    expect((await store.readAnnotations('doc')).annotations.map((a) => a.id).sort()).toEqual(['one', 'theirs', 'two'])
+  })
+
+  it('brings back text a reload left unsaved, merged with a change made since', async () => {
+    const kept = new Map<string, string>()
+    const tab: UnsavedCopies = {
+      storage: { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => { kept.set(key, value) }, removeItem: (key) => { kept.delete(key) } },
+      key: (slug) => `unsaved:${slug}`,
+    }
+    const store = createMemoryStore({ documents: { doc: 'one\ntwo\nthree' } })
+    const before = setup(store, tab).session
+    before.open(await before.read('doc'))
+    before.scheduleSave('one\ntwo\nTHREE')
+    await store.write('doc', 'ONE\ntwo\nthree', { clientId: 'agent', revision: 1, baseVersion: before.version('doc')! })
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    before.sendBeacons() // refused: the agent saved first
+    quiet.mockRestore()
+    const after = setup(store, tab).session
+    const data = await after.read('doc')
+    after.open(data)
+    const text = after.recover(data)
+    expect(text).toBe('ONE\ntwo\nTHREE')
+    after.scheduleSave(text)
+    expect(await after.flush()).toBe(true)
+    expect((await store.read('doc')).content).toBe('ONE\ntwo\nTHREE')
+    expect(kept.size).toBe(0)
+  })
+
+  it('tries a failed save again by itself', async () => {
+    const store = createMemoryStore({ documents: { doc: 'hello' } })
+    const write = store.write
+    let offline = true
+    store.write = (...args) => (offline ? Promise.reject(new Error('offline')) : write(...args))
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { session } = await opened(store)
+    session.scheduleSave('hello again')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(session.isDirty()).toBe(true)
+    offline = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect((await store.read('doc')).content).toBe('hello again')
+    expect(session.isDirty()).toBe(false)
+    quiet.mockRestore()
   })
 })

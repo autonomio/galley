@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { findWebSources } from '../../src/engine/behaviors/web.js'
+import { fetchDocument, findWebSources } from '../../src/engine/behaviors/web.js'
 import { verifyCitationsSettled } from '../../src/engine/behaviors/truth.js'
 import { Paper } from '../../src/engine/paper.js'
 import type { Claim } from '../../src/engine/types.js'
@@ -48,5 +48,16 @@ describe('primary sources from the web', () => {
     expect(c.status).toBe('open')
     expect(s.attempts['web:C1']).toBe(1)
     expect(findWebSources.ready(paper)).toEqual([])
+  })
+
+  it('turns down a document larger than 25 MB without reading it whole', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const megabyte = new Uint8Array(1024 * 1024)
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({ pull: (controller) => { if (++sent === 100) controller.close(); else controller.enqueue(megabyte) } })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 200, headers: { 'content-type': 'application/pdf' } })))
+    expect(await fetchDocument(paper, 'https://www.example.org/rules.pdf')).toEqual({ url: 'https://www.example.org/rules.pdf', error: 'larger than 25 MB' })
+    expect(sent).toBeLessThan(30)
   })
 })

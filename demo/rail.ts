@@ -10,6 +10,7 @@
 import { iconButton, type EditorPlugin } from '../src/index.js'
 import { ago, elapsed, entry, fetchPapers, progressWords, quiet, stateOf, working, type Glance } from './glance.js'
 import { esc, faceHTML, keyed, setText } from './living.js'
+import type { Router } from './route.js'
 
 const POLL_MS = 3000
 const FOLDED = 'galley-papers-folded'
@@ -43,7 +44,8 @@ function howFar(p: Glance): string {
 
 interface Group { key: string, seats: ReturnType<typeof working>, doing: string }
 
-export function papersRail(): EditorPlugin {
+/** `link` opens a paper in place as its entry's link says: its document, with Activity beside it. */
+export function papersRail(link?: Router): EditorPlugin {
   return (editor) => {
     const slot = editor.slot('start')
     const rail = document.createElement('nav')
@@ -90,7 +92,9 @@ export function papersRail(): EditorPlugin {
       li.classList.toggle('is-current', p.document && p.doc === editor.slug)
       const a = li.querySelector<HTMLAnchorElement>('.pr-entry')!
       const way = entry(p)
-      if (way && a.getAttribute('href') !== way.href) a.href = way.href
+      // A paper with neither its document nor a PDF any more has no way in, and its row no link.
+      if (!way) a.removeAttribute('href')
+      else if (a.getAttribute('href') !== way.href) a.href = way.href
       if (way?.external) { a.target = '_blank'; a.rel = 'noopener' } else { a.removeAttribute('target'); a.removeAttribute('rel') }
       if (p.document) a.dataset.doc = p.doc
       else delete a.dataset.doc
@@ -120,6 +124,11 @@ export function papersRail(): EditorPlugin {
         row.innerHTML = `<span class="pr-faces">${g.seats.map((w) => faceHTML(w.seat, w.family)).join('')}</span><span class="pr-doing"><b>${esc(together(g.seats.map((w) => w.name)))}</b> ${esc(g.doing)}</span><time></time>`
         return row
       }, (row, g) => {
+        // A seat can change family and go on doing the same (a referee in its next round): its face says so, in place.
+        row.querySelectorAll<HTMLElement>('.lv-face').forEach((face, i) => {
+          const family = g.seats[i]?.family ?? ''
+          if (face.dataset.family !== family) face.dataset.family = family
+        })
         row.dataset.seconds = String(Math.max(...g.seats.map((w) => w.seconds)))
         const many = g.seats.reduce((n, w) => n + w.count, 0)
         row.dataset.more = many > g.seats.length ? String(many) : ''
@@ -158,12 +167,14 @@ export function papersRail(): EditorPlugin {
       }
     }
 
-    // A paper whose document is here opens in place, a step Back returns from; anything else is an ordinary link.
+    // A paper whose document is here opens in place, a step Back returns from, as its link says: Activity and all, as
+    // in a tab of its own. Anything else is an ordinary link.
     const onClick = (event: MouseEvent) => {
       const a = (event.target as HTMLElement).closest<HTMLAnchorElement>('a.pr-entry')
       if (!a?.dataset.doc || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
       event.preventDefault()
-      if (a.dataset.doc !== editor.slug) void editor.open(a.dataset.doc)
+      if (link) link.follow(a.href)
+      else if (a.dataset.doc !== editor.slug) void editor.open(a.dataset.doc)
     }
     list.addEventListener('click', onClick)
     const offOpen = editor.on('open', () => { if (papers.length) draw() })

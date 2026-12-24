@@ -116,16 +116,18 @@ export const familiesOn = (config: Pick<PaperConfig, 'families'>): Family[] => F
 /**
  * Seats for the families that are on. The author keeps its family if it is on, else the first family on writes; every
  * seat that checks the author's work (checker, challenger, verifier, the referees) keeps its family if that is on and
- * is not the author's, else goes to a family that is, so no family ever checks its own writing.
+ * is not the author's, else goes to a family that is, so no family ever checks its own writing. The checker also picks
+ * among the challenger's directions, so with a third family on it sits on neither the author's nor the challenger's.
  */
 export function applyFamilies<T extends Pick<PaperConfig, 'families' | 'seats' | 'referees'>>(config: T): T {
   const on = familiesOn(config)
   if (on.length < 2) throw new Error('a paper needs at least two model families: one writes, another checks')
   const author = on.includes(config.seats.author) ? config.seats.author : on[0]
-  const away = (f: Family) => f !== author && on.includes(f) ? f : on.find((x) => x !== author)!
+  const away = (f: Family, also?: Family) => f !== author && f !== also && on.includes(f) ? f : on.find((x) => x !== author && x !== also) ?? on.find((x) => x !== author)!
+  const challenger = away(config.seats.challenger)
   return {
     ...config,
-    seats: { author, checker: away(config.seats.checker), challenger: away(config.seats.challenger), verifier: away(config.seats.verifier) },
+    seats: { author, checker: away(config.seats.checker, challenger), challenger, verifier: away(config.seats.verifier) },
     referees: config.referees.map((r) => ({ ...r, family: away(r.family) })),
   }
 }

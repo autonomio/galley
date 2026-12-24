@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { briefBlock } from '../../src/engine/behaviors/common.js'
+import { briefBlock, restateDirection } from '../../src/engine/behaviors/common.js'
 import { reviewPlan } from '../../src/engine/behaviors/plan-review.js'
 import { draft } from '../../src/engine/behaviors/write.js'
 import { Paper } from '../../src/engine/paper.js'
@@ -69,7 +69,8 @@ describe('reading the plan before drafting', () => {
   it('restates the chosen direction where the revised plan argues less than it promised, and every seat reads that', async () => {
     const paper = planned()
     const s = paper.state
-    s.directions = [{ id: 'D1', title: 'Soil sets lifespan everywhere', question: 'Does soil volume alone set how long street trees live in every city?', shift: 'From one city to all cities.', opens: '', residue: '' }]
+    const proposed = { id: 'D1', title: 'Soil sets lifespan everywhere', question: 'Does soil volume alone set how long street trees live in every city?', shift: 'From one city to all cities.', opens: '', residue: '' }
+    s.directions = [{ ...proposed }]
     s.selectedDirection = { id: 'D1', reason: 'It serves the concern best.' }
     const restated = { title: 'Soil and drought set lifespan', question: 'How do soil volume and drought together set how long street trees live?', shift: 'From soil alone to soil and drought.' }
     const asked: { target: string; prompt: string }[] = []
@@ -86,9 +87,21 @@ describe('reading the plan before drafting', () => {
 
     expect(asked.find((x) => x.target === 'revision-1')!.prompt).toContain('- direction: the selected direction as this plan takes it')
     expect(s.selectedDirection.restated).toEqual({ ...restated, by: 'plan-review' })
-    expect(s.directions[0].question).toBe('Does soil volume alone set how long street trees live in every city?')
+    // The proposal stays as it was proposed: its title and shift as much as its question.
+    expect(s.directions[0]).toEqual(proposed)
     expect(asked.find((x) => x.target.startsWith('reading-2:'))!.prompt).toContain(`Selected direction: ${restated.title}: ${restated.question} (shift: ${restated.shift})`)
     expect(briefBlock(paper)).not.toContain('every city')
+  })
+
+  it('carries no earlier shift into a narrower question a restatement gives without one', () => {
+    const paper = planned()
+    const s = paper.state
+    s.directions = [{ id: 'D1', title: 'Soil sets lifespan', question: 'Does soil volume alone set lifespan in every city?', shift: 'From one city to all cities.', opens: '', residue: '' }]
+    s.selectedDirection = { id: 'D1', reason: '' }
+    restateDirection(paper, { title: '', question: 'Does soil volume set lifespan in this city?', shift: '' }, 'plan')
+    expect(s.selectedDirection.restated).toEqual({ title: 'Soil sets lifespan', question: 'Does soil volume set lifespan in this city?', shift: '', by: 'plan' })
+    expect(briefBlock(paper)).toContain('Selected direction: Soil sets lifespan: Does soil volume set lifespan in this city?')
+    expect(briefBlock(paper)).not.toMatch(/\(shift:|all cities/)
   })
 
   it('stops after its last reading, leaves what still stands to the authors, and drafting goes ahead', async () => {

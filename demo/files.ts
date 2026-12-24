@@ -86,7 +86,9 @@ export function filesAction(link?: Router): EditorAction {
 
   function open(editor: Editor): void {
     const doc = editor.slug
-    if (!doc || dialog) return
+    if (!doc || dialog?.dataset.doc === doc) return
+    // The list is of the document on screen: another document's (Back or Forward between two lists) gives way to it.
+    dialog?.close()
     const titleOf = () => editor.documents().find((d) => d.slug === doc)?.title || doc
     const unfolded = new Set<string>()
     let shown = ''
@@ -99,7 +101,7 @@ export function filesAction(link?: Router): EditorAction {
     const hint = h('span', { class: 'gw-hint' })
     // Focus starts on the title, so the dialog is announced by name and no control looks pressed before anyone acts.
     const heading = h('h2', { id: 'df-title', class: 'gw-title', tabindex: '-1', text: titleOf() })
-    const d = h('dialog', { class: 'gw gw--files', 'aria-labelledby': 'df-title' },
+    const d = h('dialog', { class: 'gw gw--files', 'aria-labelledby': 'df-title', 'data-doc': doc },
       h('header', { class: 'df-head' },
         h('div', { class: 'df-heading' }, h('div', { class: 'gw-label', text: 'Files' }), heading),
         h('div', { class: 'df-tools' }, all, share, close)),
@@ -193,8 +195,10 @@ export function filesAction(link?: Router): EditorAction {
     d.addEventListener('close', () => {
       window.clearInterval(timer)
       offDocuments()
-      if (dialog === d) dialog = null
       d.remove()
+      // A list that gave way to another document's leaves the link to that one.
+      if (dialog !== d) return
+      dialog = null
       link?.shown('files', false)
     })
     d.addEventListener('click', (event) => { if (event.target === d) d.close() })

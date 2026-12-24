@@ -142,6 +142,9 @@ export const sequential: Method<Plan> = {
       weights: new Float64Array(N).fill(1 / N),
       ll: new Float64Array(N),
       ancestors: new Int32Array(N),
+      // Each particle's initial ancestor: resampling copies particles, and copies are not independent trials.
+      roots: Int32Array.from({ length: N }, (_, i) => i),
+      spareRoots: new Int32Array(N),
       logZ: 0,
       resampled: 0,
       essMin: N,
@@ -239,18 +242,25 @@ export const sequential: Method<Plan> = {
           if (essNow[r] >= plan.threshold * N) continue
           resample(plan.resample, f.weights, f.shuffle, f.ancestors)
           for (let i = 0; i < N; i++) f.spare.set(f.rows.subarray(f.ancestors[i] * size, (f.ancestors[i] + 1) * size), i * size)
+          for (let i = 0; i < N; i++) f.spareRoots[i] = f.roots[f.ancestors[i]]
           const swap = f.rows
           f.rows = f.spare
           f.spare = swap
+          const roots = f.roots
+          f.roots = f.spareRoots
+          f.spareRoots = roots
           f.weights.fill(1 / N)
           f.resampled++
         }
       }
     }
 
+    // A filter's final particles are as many independent trials as the initial particles they descend from.
+    const lineages = (f: (typeof filters)[number]) => new Set(Array.from({ length: N }, (_, i) => i).filter((i) => f.weights[i] > 0).map((i) => f.roots[i])).size
     const replicates: Sample[] = filters.map((f) => ({
       columns: new Map(kept.map((k) => [k.name, Float64Array.from({ length: N }, (_, i) => f.rows[i * size + k.slot])])),
       weights: Float64Array.from(f.weights),
+      independent: lineages(f),
     }))
     const essMin = Math.min(...filters.map((f) => f.essMin))
     const resampled = filters.reduce((s, f) => s + f.resampled, 0) / R

@@ -8,7 +8,7 @@ import type { Behavior } from '../scheduler.js'
 import { softwareEvidenceIds, softwarePaperPurpose } from '../software.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
 import { squash } from '../text.js'
-import type { Claim, ClaimKind, Direction, EvidenceNeed, Factor, IdeaReview } from '../types.js'
+import type { Claim, ClaimKind, Direction, EvidenceNeed, Factor, IdeaReview, Section } from '../types.js'
 import { onlyWorldModel, searchWorldModelQueries, worldModelOf } from '../worldmodel.js'
 import { activeClaims, briefBlock, claim, directionField, directionRule, live, nextClaimId, noteForAuthors, now, restateDirection, seatFamily, setClaim } from './common.js'
 
@@ -249,9 +249,12 @@ export const selectDirection: Behavior = {
     return [{
       key: 'select-direction:seed', label: 'one direction',
       run: async () => {
-        // Never the challenger's family: the one who proposed the directions does not pick among them.
+        // Never the challenger's family: the one who proposed the directions does not pick among them. Where the checker
+        // sits on that family too (with two families on, say), the author's family picks.
+        const challenger = seatFamily(paper, 'challenger')
+        const seat = seatFamily(paper, 'checker') === challenger && seatFamily(paper, 'author') !== challenger ? 'author' : 'checker'
         const reply = await paper.ask<any>({
-          behavior: 'select-direction', target: 'seed', seat: 'checker', family: seatFamily(paper, 'checker'),
+          behavior: 'select-direction', target: 'seed', seat, family: seatFamily(paper, seat),
           prompt: `${HOUSE}
 
 ${BLUEPRINT}
@@ -310,7 +313,7 @@ A claim about the authors' data rests on the measurements: it names the ones it 
 /** What an outline gives: its sections, figures, style and glossary, as outlining asks for them. */
 export function outlineRules(paper: Paper): string {
   const s = paper.state
-  return `- sections: in order. Each has an id (S1, S2, …), a title, its purpose in one or two sentences, the ids of the claims it establishes, and its word budget. Every load-bearing claim is placed in exactly one section; other claims where they help, or nowhere. Use the host field's conventional structure. ${paper.config.literatureReview === 'load-bearing' && s.literature?.status === 'done' ? 'This paper is a targeted literature review, not a systematic review in the formal sense; structure it as a review: Introduction; Methods (the review\'s protocol: question, source and queries, eligibility, screening, full-text reading, independent audit); Results (the findings, by theme); Discussion (where studies disagree, what is left open, what follows); Conclusion. Place the review\'s findings in Results.' : paper.config.literatureReview && s.literature?.status !== 'failed' ? 'A targeted literature review section is placed after the introduction for you; it is not a systematic review in the formal sense: do not include a separate related-work section; position the paper against prior work in the introduction and the discussion.' : 'Include a section on related work.'}${paper.config.simulation === 'load-bearing' && Object.keys(s.simulations ?? {}).length ? ' The paper is built around its simulation: include a section that specifies the model (method, inputs with their bases, model lines, events, checks), a results section, and a section on how the results depend on the assumptions; chart the main results.' : ''} End with a conclusion section: what the paper established, then what it opens. Plan no limitations section: the limits of the work go to the authors as comments beside the text. Do not include an abstract or a references section; those are written later.
+  return `- sections: in order. Each has an id (S1, S2, …), a title, its purpose in one or two sentences, the ids of the claims it establishes, and its word budget. Every load-bearing claim is placed in exactly one section; other claims where they help, or nowhere. Use the host field's conventional structure. ${paper.config.literatureReview === 'load-bearing' && s.literature?.status === 'done' ? 'This paper is a targeted literature review, not a systematic review in the formal sense; structure it as a review: Introduction; Methods (the review\'s protocol: question, source and queries, eligibility, screening, full-text reading, independent audit); Results (the findings, by theme); Discussion (where studies disagree, what is left open, what follows); Conclusion. Place the review\'s findings in Results.' : placesReview(paper) ? 'A targeted literature review section is placed after the introduction for you; it is not a systematic review in the formal sense: do not include a separate related-work section; position the paper against prior work in the introduction and the discussion.' : 'Include a section on related work.'}${paper.config.simulation === 'load-bearing' && Object.keys(s.simulations ?? {}).length ? ' The paper is built around its simulation: include a section that specifies the model (method, inputs with their bases, model lines, events, checks), a results section, and a section on how the results depend on the assumptions; chart the main results.' : ''} End with a conclusion section: what the paper established, then what it opens. Plan no limitations section: the limits of the work go to the authors as comments beside the text. Do not include an abstract or a references section; those are written later.
 - figures: at most three in the whole paper, each in the section it belongs to, with an id (fig1, …), a caption that refers to no section by its number, and a spec precise enough to draw it. A figure is a diagram of a structure the paper describes (a pipeline, a set of roles, a lifecycle) or a chart of numbers the paper states. Never a figure that needs data the paper does not have.${s.simulations && Object.keys(s.simulations).length ? ' A simulation\'s results can be charted from its run: the distribution of an output, or a sequential run\'s bands over time.' : ''}
 - style: notes on register and conventions for this venue and field.
 - glossary: the terms the paper defines, as "term: definition", including the paper's noun.`
@@ -355,39 +358,78 @@ export function applyClaims(paper: Paper, claims: any[], behavior: string): void
   }
 }
 
-/** A section title that is a review of the literature, and nothing else ("Benchmarking Systematic Review Tools" is not). */
-const REVIEWS_LITERATURE = /^((background|context)\s+and\s+)?((targeted|systematic|scoping|narrative)\s+)?(literature\s+review|review\s+of\s+(the\s+)?(literature|prior\s+work)|related\s+work|prior\s+work)\.?$/i
+/**
+ * A section title that is a review of the literature, and nothing else: "Systematic Review", "Related Work", "Review of
+ * Related Literature" ("Benchmarking Systematic Review Tools" is not).
+ */
+const REVIEWS_LITERATURE = /^((background|context)\s+and\s+)?(((targeted|systematic|scoping|narrative)\s+)?literature\s+review|(targeted|systematic|scoping|narrative)\s+review|review\s+of\s+(the\s+)?(((related|prior)\s+)?literature|(related|prior)\s+works?)|(related|prior)\s+(literature|works?))\.?$/i
+
+/** Whether galley places its literature review in the outline: a review for the paper, switched on, that has not failed. */
+export const placesReview = (paper: Paper) =>
+  paper.config.literatureReview === true && paper.state.literature?.status !== 'failed' && !paper.config.off.includes('literature-review')
+
+/**
+ * The outline's own reviews of the literature, beside the one galley places: its undrafted sections whose title is a
+ * review of the literature and nothing else. An outline whose every section reviews the literature keeps them all.
+ */
+function ownReviews(paper: Paper, sections: Section[]): Section[] {
+  if (!placesReview(paper)) return []
+  const others = sections.filter((sec) => sec.id !== REVIEW_SECTION)
+  const reviewing = others.filter((sec) => REVIEWS_LITERATURE.test(sec.title))
+  return reviewing.length < others.length ? reviewing.filter((sec) => !paper.state.passages[sec.id]) : []
+}
+
+/** An outline's own review of the literature waits, undrafted, while galley's review runs: it gives way once that is in. */
+export const awaitsReview = (paper: Paper, section: Section) =>
+  paper.state.literature?.status !== 'done' && ownReviews(paper, paper.state.outline?.sections ?? []).includes(section)
+
+/**
+ * Galley's review section in the outline, the paper's one review of the literature: an outline section reviewing it as
+ * well would print beside it with nothing written in it. Once the review is in, its section takes the place of the
+ * outline's own, so the sections after it keep their numbers, or goes after the introduction when there is none, and
+ * holds the review's findings. While the review runs, the outline's own keeps its place, so a paper whose review fails
+ * still has its related work.
+ */
+export function placeReview(paper: Paper): void {
+  const s = paper.state
+  if (!s.outline || !placesReview(paper)) return
+  const done = s.literature?.status === 'done'
+  if (!s.outline.sections.some((sec) => sec.id === REVIEW_SECTION)) {
+    const own = ownReviews(paper, s.outline.sections)
+    if (own.length && !done) return
+    const at = own.length ? s.outline.sections.indexOf(own[0]) : 1
+    s.outline.sections = withReviewSection(s.outline.sections.filter((sec) => !own.includes(sec)), paper.config.words, at)
+    s.figures = s.figures.filter((f) => s.outline!.sections.some((sec) => sec.id === f.sectionId))
+  }
+  const review = s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)
+  if (review && done) review.claimIds = s.literature?.claimIds ?? []
+}
 
 /** An outline as a model returned it, applied: its sections, the review section in its place, its figures, its style and glossary. */
 export function applyOutline(paper: Paper, reply: any): void {
   const s = paper.state
-  const placesReview = paper.config.literatureReview === true && s.literature?.status !== 'failed'
-  const outlined = (reply.sections ?? []).map((sec: any, i: number) => ({
+  const outlined: Section[] = (reply.sections ?? []).map((sec: any, i: number) => ({
     id: `S${i + 1}`, title: String(sec.title).replace(/^\d+(\.\d+)*\.?\s+/, ''), purpose: sec.purpose,
     claimIds: (sec.claim_ids ?? []).filter((id: string) => claim(paper, id)), words: Math.max(150, Number(sec.words) || 600),
     figureIds: (sec.figures ?? []).map((f: any) => f.id),
   }))
-  // The review section galley places is the paper's one review of the literature: an outline section reviewing it as
-  // well would print beside it with nothing written in it. Its load-bearing claims are placed below like any left out,
-  // so an outline whose every section reviews the literature keeps its sections.
-  const kept = outlined.filter((sec: { title: string }) => !placesReview || !REVIEWS_LITERATURE.test(sec.title))
-  const sections = kept.length ? kept : outlined
+  // The outline's own review of the literature gives way to galley's once that is in (placeReview). Its load-bearing
+  // claims are placed below like any left out, so they are written whichever way the review goes.
+  const own = ownReviews(paper, outlined)
+  for (const sec of own) sec.claimIds = sec.claimIds.filter((id) => !claim(paper, id)?.loadBearing)
+  const sections = s.literature?.status === 'done' ? outlined.filter((sec) => !own.includes(sec)) : outlined
   s.outline = { sections, style: reply.style, glossary: reply.glossary ?? [] }
-  // The systematic review gets its own section after the introduction; its findings fill it once Canary is done.
-  if (placesReview) {
-    s.outline.sections = withReviewSection(s.outline.sections, paper.config.words)
-    const review = s.outline.sections.find((sec) => sec.id === REVIEW_SECTION)
-    if (review && s.literature?.status === 'done') review.claimIds = s.literature.claimIds ?? []
-  }
   s.figures = (reply.sections ?? []).flatMap((sec: any, i: number) => (sec.figures ?? []).map((f: any) => ({ id: String(f.id).replace(/[^A-Za-z0-9_-]/g, ''), caption: f.caption, spec: f.spec, sectionId: `S${i + 1}`, status: 'planned' as const })))
-    .filter((f: { sectionId: string }) => sections.some((sec: { id: string }) => sec.id === f.sectionId)).slice(0, 3)
-  const placed = new Set(sections.flatMap((sec: { claimIds: string[] }) => sec.claimIds))
+    .filter((f: { sectionId: string }) => sections.some((sec) => sec.id === f.sectionId)).slice(0, 3)
+  const placed = new Set(sections.flatMap((sec) => sec.claimIds))
   const missing = activeClaims(paper).filter((c) => c.loadBearing && !placed.has(c.id))
-  const last = sections.find((sec: { title: string }) => /discussion/i.test(sec.title)) ?? sections[Math.max(0, sections.length - 2)]
+  const others = sections.filter((sec) => !own.includes(sec))
+  const last = others.find((sec) => /discussion/i.test(sec.title)) ?? others[Math.max(0, others.length - 2)]
   if (missing.length && last) {
     last.claimIds.push(...missing.map((c) => c.id))
     paper.note('outline', `Placed load-bearing claims the outline left out (${missing.map((c) => c.id).join(', ')}) in "${last.title}".`)
   }
+  placeReview(paper)
 }
 
 export const plan: Behavior = {

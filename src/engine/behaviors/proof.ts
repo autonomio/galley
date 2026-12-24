@@ -383,7 +383,7 @@ ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page
               behavior: 'proof', target: `${hash}:${sectionId}`, seat: 'author', family: author,
               prompt: `${HOUSE}
 
-The typeset paper shows these defects in section ${section.id} ${section.title}. Fix each with exact edits to the section's source text below: old is copied character for character from it, and {{placeholders}} stay as they are where they belong. A citation is written only as [@key], with a key the paper already cites; never as a link or as the words it prints as. How a reference prints (its authors, year or title) comes from its record, not from the prose: do not change a citation to fix it. Write Markdown as the source text does, never raw LaTeX or Typst (no {=latex} or {=typst} blocks, no TeX commands outside math): the PDF and the Word file drop them, so an edit that adds them is not made. Change nothing else.
+The typeset paper shows these defects in section ${section.id} ${section.title}. Fix each with exact edits to the section's source text below: old is copied character for character from it, and {{placeholders}} stay as they are where they belong. Give each edit the numbers of the defects it fixes. A citation is written only as [@key], with a key the paper already cites; never as a link or as the words it prints as. How a reference prints (its authors, year or title) comes from its record, not from the prose: do not change a citation to fix it. Write Markdown as the source text does, never raw LaTeX or Typst (no {=latex} or {=typst} blocks, no TeX commands outside math): the PDF and the Word file drop them, so an edit that adds them is not made. Change nothing else.
 
 ${found.map((d, i) => `${i + 1}. "${d.quote}": ${d.problem} Fix: ${d.fix}`).join('\n')}
 
@@ -396,9 +396,12 @@ SOURCE TEXT:
 """
 ${text}
 """`,
-              schema: obj({ edits: arr(obj({ old: str(), new: str() })) }),
+              schema: obj({ edits: arr(obj({ defects: arr(int()), old: str(), new: str() })) }),
             })
-            let next = text
+            // The edits go into the section as it stands now: a person may have changed it while the answer was written.
+            const current = sectionText(paper, sectionId)
+            let next = current
+            const mended = new Set<number>()
             // A key the paper does not cite, or a citation written by hand as a link, is not an edit to make: it prints
             // as a raw key or a broken link.
             const keys = new Set([...Object.values(s.passages).flatMap((p) => citedKeys(p.text)), ...shown.flatMap((f) => citedKeys(f.caption))])
@@ -406,13 +409,14 @@ ${text}
               const written = String(edit.new ?? '')
               if (/\]\(#ref-/.test(written) || citedKeys(written).some((k) => !keys.has(k))) continue
               const changed = applyExact(next, edit)
-              if (changed !== null) next = changed
+              if (changed === null || changed === next) continue
+              next = changed
+              for (const n of edit.defects ?? []) mended.add(Number(n))
             }
-            if (next !== text) {
-              setPassage(paper, sectionId, next, { kind: 'agent', family: author, model: paper.modelFor({ seat: 'author', family: author }).model, seat: 'author', behavior: 'proof' }, `defects found in the typeset paper`)
-              // The next reading checks the printed page itself.
-              fixed += found.length
-            } else left.push(...found.map(keep))
+            // The next reading checks the printed page itself.
+            if (next !== current) setPassage(paper, sectionId, next, { kind: 'agent', family: author, model: paper.modelFor({ seat: 'author', family: author }).model, seat: 'author', behavior: 'proof' }, `defects found in the typeset paper`)
+            // A defect is fixed when an edit made for it went in; one whose edits did not match is left as the reader found it.
+            found.forEach((d, i) => { if (next !== current && mended.has(i + 1)) fixed++; else left.push(keep(d)) })
           }
           if (ledger.length) fixed += await restateLedger(paper, hash, ledger, record, left)
           if (references.length) fixed += await correctReferences(paper, hash, references, left)
@@ -577,14 +581,23 @@ MANUSCRIPT:
 ${manuscriptBlock(paper, false, false)}`,
     schema: obj({ items: arr(obj({ claim_id: str(), how: enm(['stated', 'narrowed', 'absent']), quote: str(), narrowed: nstr() })) }),
   })
-  let settled = 0
+  const settled = new Set<string>()
+  const stated = new Set<string>()
   for (const item of reply.items ?? []) {
     const c = claims.find((k) => k.id === item.claim_id)
     if (!c) continue
-    if (item.how === 'absent') { setClaim(paper, c, 'dropped', 'proof', 'not stated in the printed text'); settled++ }
-    else if (item.how === 'narrowed' && item.narrowed && isNarrowing(c.text, item.narrowed)) { setClaim(paper, c, c.status, 'proof', `the printed text states it more narrowly: "${String(item.quote).slice(0, 300)}"`, item.narrowed); settled++ }
+    if (item.how === 'absent') { setClaim(paper, c, 'dropped', 'proof', 'not stated in the printed text'); settled.add(c.id) }
+    else if (item.how === 'narrowed' && item.narrowed && isNarrowing(c.text, item.narrowed)) { setClaim(paper, c, c.status, 'proof', `the printed text states it more narrowly: "${String(item.quote).slice(0, 300)}"`, item.narrowed); settled.add(c.id) }
+    else if (item.how === 'stated') stated.add(c.id)
   }
-  return settled
+  // An entry the reply left out, or one it found narrowed but could not restate, is still at odds with the text: it is
+  // left for a person. One the reply found stated as the ledger has it was no defect.
+  let fixed = 0
+  for (const { d, c } of entries) {
+    if (settled.has(c!.id)) fixed++
+    else if (!stated.has(c!.id)) left.push((({ fixIn: _, ...rest }) => rest)(d))
+  }
+  return fixed
 }
 
 /** The types a reference can be given, and the fields of its record a reading may correct. */

@@ -199,7 +199,8 @@ ${findings.map((f) => `${f.id} [${f.severity}, ${f.seat} referee]\n  quote: "${f
         })
         for (const answer of reply.answers ?? []) {
           const f = findings.find((x) => x.id === answer.finding_id)
-          if (!f) continue
+          // A finding a person settled while the answer was being written is theirs: the answer is not used.
+          if (!f || !needsResponse(paper, f)) continue
           if (paper.config.dial === 'propose' || f.assignee === 'both' || (paper.config.dial === 'assisted' && f.severity === 'critical')) {
             // The person is in charge: the change waits for their Accept in the editor.
             const proposals = (paper.state.proposals ??= [])
@@ -229,8 +230,10 @@ ${findings.map((f) => `${f.id} [${f.severity}, ${f.seat} referee]\n  quote: "${f
           const applied = edits.filter((edit: { old: string; new: string }) => applyAnywhere(paper, edit, f.sectionId, { family, seat: 'author', behavior: 'respond' }, `answer to ${f.id}`))
           const kind = answer.kind === 'needs_evidence' ? 'limitation' : answer.kind
           f.dispositions.push({ at: now(), kind: answer.kind, text: answer.reply, edits: applied, family })
-          f.status = (edits.length && !applied.length && kind !== 'rebutted') ? 'open' : kind
-          if (f.status === 'open') f.dispositions[f.dispositions.length - 1].verification = { outcome: 'disagrees', reason: 'none of the edits matched the current text', family }
+          // A fix is what it changed in the text: one that changed nothing is answered again, minor or not, since a minor
+          // finding's answer settles it with no referee to check it.
+          f.status = kind === 'fixed' && !applied.length ? 'open' : kind
+          if (f.status === 'open') f.dispositions[f.dispositions.length - 1].verification = { outcome: 'disagrees', reason: edits.length ? 'none of the edits matched the current text' : 'the answer said it was fixed but changed nothing', family }
         }
         // A finding the reply left out is not left behind: the attempt counts, and the next one takes it up.
         const answered = new Set((reply.answers ?? []).map((a: { finding_id: string }) => a.finding_id))
@@ -415,6 +418,8 @@ Return decisions: one for each finding, with its id.`,
         })
         const decisions = new Map<string, any>((reply.decisions ?? []).map((d: any) => [String(d.id), d]))
         for (const f of pending) {
+          // A finding a person settled while it was being decided is theirs: the decision is not used.
+          if (!stuckFinding(paper, f)) continue
           const d = decisions.get(f.id)
           if (!d) { adjudicationFailed(paper, f, family, 'the decision left it out'); continue }
           // A limitation is settled beside the text, in the finding's thread for the authors: the paper is not edited.

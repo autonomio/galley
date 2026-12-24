@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { modelForPlace, specIdentity, type Place } from './model-catalog.js'
-import { Paper } from './paper.js'
+import { Paper, usageLimitWait } from './paper.js'
 import { FAMILY_NAMES } from './config.js'
 import type { Family, PaperState } from './types.js'
 
@@ -251,7 +251,10 @@ function workingNotes(s: PaperState, config: { rounds?: number, literatureReview
   if (profile) note('idea', s.profileAfter ? 'Profile' : 'Idea', `${profile.verdict.replace(/_/g, ' ')} · ${profile.factors.reduce((a, f) => a + f.score, 0)} of 21`, 'challenger')
   // The direction chosen: one of those proposed, or the seed's own.
   const chosen = s.selectedDirection && s.directions.find((d) => d.id === s.selectedDirection!.id)
-  if (s.directions.length) note('direction', 'Direction', !s.selectedDirection ? 'Three directions proposed; one to choose' : chosen ? `${chosen.id} · ${s.selectedDirection.restated?.title ?? chosen.title}` : `${s.selectedDirection.id} · the seed's own`, 'checker')
+  // A restated direction shows its question and shift too: a plan can narrow them and keep the title.
+  const restated = s.selectedDirection?.restated
+  const direction = chosen && (restated ? `${chosen.id} · ${restated.title} · restated: ${restated.question}${restated.shift ? ` (shift: ${restated.shift})` : ''}` : `${chosen.id} · ${chosen.title}`)
+  if (s.directions.length) note('direction', 'Direction', !s.selectedDirection ? 'Three directions proposed; one to choose' : direction || `${s.selectedDirection.id} · the seed's own`, 'checker')
   if (config.literatureReview && s.literature) note('literature', 'Review', s.literature.status === 'done' ? `${s.literature.counts?.reviewed ?? '?'} publications read · ${s.literature.counts?.findings ?? '?'} findings audited` : s.literature.status === 'failed' ? 'ended without an answer' : 'Canary is reading the literature', 'galley')
   // The analysis of the authors' data, step by step: planned and reviewed, extracts taken, the shared preparation, the analyses computed.
   const a = s.analysis
@@ -315,17 +318,7 @@ export function liveView(dir: string, options: { limit?: number } = {}): LiveVie
   const lines = existsSync(join(dir, 'journal.jsonl')) ? readFileSync(join(dir, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean) : []
   const events = lines.map((line) => { try { return JSON.parse(line) as JournalEvent } catch { return null } }).filter((e): e is JournalEvent => !!e)
   // A usage limit being waited out shows until the next call or step after it.
-  let waiting: LiveView['waiting'] = null
-  if (running) {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i]
-      if (e.event === 'call' || e.event === 'settled') break
-      if (e.event !== 'provider_limit') continue
-      const until = new Date(Date.parse(e.at) + Number(e.wait_ms)).toISOString()
-      if (Date.parse(until) > Date.now()) waiting = { family: e.family, name: e.identity ?? FAMILY_NAMES[e.family as Family] ?? e.family, until }
-      break
-    }
-  }
+  const waiting: LiveView['waiting'] = running ? usageLimitWait(events) : null
   const done = new Set(Object.keys(s.settled).map((key) => key.split(':')[0]))
   // A thesis's stages, as the CLI's status names them.
   const stages = mode === 'thesis' ? [

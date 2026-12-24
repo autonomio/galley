@@ -7,8 +7,10 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canSandbox, formatResult, readRun, type AnalysisRun } from '../../src/engine/analysis.js'
-import { analyzeData, findingsProblem, missingEstimates } from '../../src/engine/behaviors/data.js'
+import { analyzeData, findingsProblem, missingEstimates, resultsText, toPlan, withoutSingleObservations } from '../../src/engine/behaviors/data.js'
+import { chartCatalog, panelRows } from '../../src/engine/charts.js'
 import { addDatasets, measurementsBlock } from '../../src/engine/materials.js'
+import { RateLimited } from '../../src/engine/models.js'
 import { Paper } from '../../src/engine/paper.js'
 import { writeAnalysisPackage } from '../../src/engine/render.js'
 import type { PlannedAnalysis } from '../../src/engine/types.js'
@@ -80,6 +82,50 @@ describe('findings and tables', () => {
     expect(existsSync(join(out, 'P1', 'tables', 'leak.csv'))).toBe(false)
     expect(existsSync(join(out, 'P2', 'tables'))).toBe(false)
   })
+
+  it('numbers an analysis without a valid id after the ids the plan gives, so no planned analysis is dropped', () => {
+    const planned = (id: string, question: string) => ({ id, question, claims: [], method: 'm', uncertainty: 'u', estimates: [], assumptions: [], checks: [], datasets: [] })
+    expect(toPlan({ analyses: [planned('first', 'q1'), planned('P1', 'q2'), planned('P1', 'q3')] }, []).map((p) => [p.id, p.question])).toEqual([['P2', 'q1'], ['P1', 'q2']])
+  })
+
+  it('records every planned analysis as not computed when the database gave no extract to run on', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed', { datasets: [{ id: 'D1', name: 'origo', materials: [], producedBy: 'others', private: true, connection: 'origo', database: 'origo' }] })
+    paper.state.analysis = { field: '', conventions: [], preparation: [], mode: 'operations', plan: [P1], reviewed: { family: 'gpt', notes: [] }, extracts: [] }
+    await analyzeData.ready(paper)[0].run()
+    expect(paper.state.measurements).toEqual({})
+    expect(paper.state.analysis.notComputed!.map((n) => n.id)).toEqual(['P1'])
+  })
+
+  it('keeps a finding that rests on one observation of a private dataset from every seat, naming only its estimate', () => {
+    const run = withoutSingleObservations(ran([finding('median a', 1), { ...finding('median ann', 2), n: 1 }, { ...finding('median bob', 2), n: 1 }]))
+    expect(run.results.map((r) => r.name)).toEqual(['median a'])
+    expect(run.missing).toEqual([{ estimate: 2, why: '2 of its findings rest on one observation each of a private dataset, which never leaves this machine' }])
+  })
+
+  it('shows the statistician each p to four figures and the levels of each table', () => {
+    const check = (p: number) => ({ assumption: 'normal residuals', method: 'Shapiro-Wilk', p, holds: p >= 0.05, note: '' })
+    const grid = { name: 'grid', about: 'The sweep.', file: 'tables/grid.csv', rows: 6, columns: ['deadline', 'share'], dims: [{ name: 'deadline', levels: 3, min: 0.5, max: 5 }] }
+    const text = resultsText(P1, { ...ran([finding('median a', 1)]), checks: [check(0.0499), check(0.0501)], tables: [grid] })
+    expect(text).toContain('p = 0.0499')
+    expect(text).toContain('p = 0.0501')
+    expect(text).toContain('grid: The sweep. (6 rows, by deadline (3 values from 0.5 to 5); columns: deadline, share)')
+  })
+
+  it('draws no chart from results a statistician found wrong, and every seat still reads what was found', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const median = { name: 'median', value: 124.5, unit: 'ms', n: 100, ci_low: 0, ci_high: 1000, ci_level: 0.95, method: 'sample median' }
+    const wrong = { ok: true, code: '', results: [median], checks: [], attempts: 2, ms: 1, defects: ['The interval of 0 ms to 1,000 ms says nothing.'] }
+    paper.state.analysis = { field: '', conventions: [], preparation: [], mode: 'code', plan: [P1], runs: { P1: wrong } }
+    paper.state.measurements = { A1: { id: 'A1', analysis: 'P1', name: 'median', ...formatResult(median), n: 100 } }
+    expect(chartCatalog(paper)).toEqual([])
+    expect(panelRows(paper, { kind: 'interval', data: ['data:A1', 'data:A1'], labels: ['a', 'b'], x: '', y: '', unit: 'ms', marks: [] })).toHaveProperty('problem')
+    // A run with nothing left to cite still shows what was found wrong in it.
+    paper.state.analysis.runs!.P1 = { ...wrong, results: [] }
+    paper.state.measurements = {}
+    expect(measurementsBlock(paper)).toContain('RESULTS A STATISTICIAN FOUND WRONG, which the code, written again, did not put right; the paper rests nothing on what they touch: P1: The interval of 0 ms to 1,000 ms says nothing.')
+  })
 })
 
 // The Python the analyses run in, when this machine has it.
@@ -130,29 +176,33 @@ describe.skipIf(!python || !canSandbox())('measuring the data', () => {
     expect(measurementsBlock(paper).length).toBeLessThan(5000)
   })
 
-  // The first version gives the median an interval that says nothing.
+  // The first version gives the median an interval that says nothing. Each run leaves a mark in its folder, so a run
+  // made again would show.
   const VACUOUS = `
 def run(data):
+    open("ran.txt", "a").write("1")
     d = data["M1"]["delay"]
     return {"findings": [{"estimate": 1, "name": "median", "value": float(d.median()), "unit": "ms", "n": int(d.size), "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95, "method": "sample median"}], "checks": []}`
   const PLAIN = VACUOUS.replace(', "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95', '')
   const FOUND = 'The 95% CI of 0 ms to 1,000 ms says nothing about the median; report it without an interval, as the plan asks.'
+  /** A statistician who finds the interval wrong in every reading that shows it, and nothing else. */
+  const statistician = (prompt: string) => prompt.includes('95% CI 0 ms to 1,000 ms')
+    ? { analyses: [{ id: 'P1', defects: [FOUND], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
+    : { analyses: [{ id: 'P1', defects: [], described: null }] }
 
-  /** Measures one median, with the rewrite given, while a statistician finds the first version's interval wrong. */
-  async function measured(rewrite: string) {
+  /** Measures one median, with the rewrite given, while a statistician reads what each version gave. */
+  async function measured(rewrite: string, checker: (prompt: string, reading: number) => unknown = statistician, preparation: { steps: string[]; code: string } = { steps: [], code: '' }) {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
     const file = join(dir, 'delays.csv')
     writeFileSync(file, `series,delay\n${['a', 'b'].flatMap((k) => Array.from({ length: 50 }, (_, i) => `${k},${100 + i}`)).join('\n')}\n`)
     const { materials, datasets } = await addDatasets(join(dir, 'p'), [{ name: 'Delays', files: [file], producedBy: 'authors' }])
     const paper = Paper.create(join(dir, 'p'), 'seed', { materials, datasets })
-    paper.state.analysis = { field: 'telecommunications', conventions: [], preparation: [], mode: 'code', reviewed: { family: 'gemini', notes: [] }, plan: [{ ...P1, estimates: [{ what: 'the median delay of all series', per: '' }] }] }
+    paper.state.analysis = { field: 'telecommunications', conventions: [], preparation: preparation.steps, mode: 'code', reviewed: { family: 'gemini', notes: [] }, plan: [{ ...P1, estimates: [{ what: 'the median delay of all series', per: '' }] }] }
     const asked: { target: string; prompt: string }[] = []
     paper.ask = (async (o: { target: string; prompt: string }) => {
       asked.push(o)
-      if (o.target === 'preparation') return { code: '' }
-      if (o.target === 'results:P1') return asked.filter((x) => x.target === o.target).length > 1
-        ? { analyses: [{ id: 'P1', defects: [], described: null }] }
-        : { analyses: [{ id: 'P1', defects: [FOUND], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
+      if (o.target === 'preparation') return { code: preparation.code }
+      if (o.target === 'results:P1') return checker(o.prompt, asked.filter((x) => x.target === o.target).length)
       return { analyses: [{ id: 'P1', code: asked.filter((x) => x.target === 'P1').length > 1 ? rewrite : VACUOUS }] }
     }) as Paper['ask']
     const before = process.env.GALLEY_ANALYSIS_PYTHON
@@ -171,12 +221,47 @@ def run(data):
     expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, attempts: 2 })
     expect(paper.state.analysis!.runs!.P1.defects).toBeUndefined()
     expect(paper.state.measurements!.A1.ci).toBeUndefined()
+    // The paper's methods are written from the plan, which now says what ran.
+    expect(paper.state.analysis!.plan[0].method).toBe('the sample median of all delays')
+    expect(measurementsBlock(paper)).toContain('(method: the sample median of all delays;')
+    expect(existsSync(paper.path('analysis/P1.first'))).toBe(false)
   })
 
   it('keeps what first ran, with what was found wrong in it, when the code written again does not run', async () => {
     const { paper } = await measured('def run(data):\n    raise ValueError("no median")')
-    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [FOUND] })
+    const run = paper.state.analysis!.runs!.P1
+    expect(run).toMatchObject({ ok: true, defects: [FOUND], missing: [] })
+    expect(run.results).toEqual([expect.objectContaining({ name: 'median', value: 124.5, ci_low: 0, ci_high: 1000 })])
+    expect(paper.state.measurements!.A1).toMatchObject({ value: '124.5 ms', ci: '95% CI 0 ms to 1,000 ms' })
+    // Its own script and files are back, and nothing ran again.
     expect(readFileSync(paper.path('analysis/P1/analysis.py'), 'utf8')).toContain('"ci_high": 1000.0')
+    expect(readFileSync(paper.path('analysis/P1/ran.txt'), 'utf8')).toBe('1')
     expect(measurementsBlock(paper)).toContain(`RESULTS A STATISTICIAN FOUND WRONG, which the code, written again, did not put right; the paper rests nothing on what they touch: P1: ${FOUND}`)
+  })
+
+  it('keeps what first ran, with what was found wrong in it, when no statistician can read what the code written again gave', async () => {
+    const { paper } = await measured(PLAIN, (prompt, reading) => { if (reading > 1) throw new Error('the checker is out of reach'); return statistician(prompt) })
+    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [FOUND] })
+    expect(paper.state.measurements!.A1.ci).toBe('95% CI 0 ms to 1,000 ms')
+    expect(readFileSync(paper.path('analysis/P1/analysis.py'), 'utf8')).toContain('"ci_high": 1000.0')
+    expect(paper.state.notes.map((n) => n.text)).toContain('No statistician could read what P1 gave when written again: the checker is out of reach')
+  })
+
+  it.each([
+    ['is out of reach past every wait', () => { throw new RateLimited('usage limit reached') }],
+    ['leaves an analysis out of its reply', () => ({ analyses: [] })],
+  ])('keeps what ran, unread, and tells the authors, when the statistician %s', async (_how, checker) => {
+    const { paper } = await measured(PLAIN, checker)
+    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, attempts: 1 })
+    expect(paper.state.measurements!.A1).toMatchObject({ value: '124.5 ms' })
+    expect(paper.state.notes.find((n) => n.text.startsWith('No statistician could read what P1 gave'))).toMatchObject({ forHuman: true })
+  })
+
+  it('builds nothing on a preparation that reports none of the steps the plan names', async () => {
+    const { paper, asked } = await measured(PLAIN, statistician, { steps: ['keep the delays of finished trials'], code: 'def prepare(data):\n    return {"report": {"steps": [], "definitions": []}}' })
+    const written = asked.filter((x) => x.target === 'preparation')
+    expect(written).toHaveLength(2)
+    expect(written[1].prompt).toContain('prepare() reported none of the 1 preparation steps the plan names')
+    expect(paper.state.analysis!.prepare).toMatchObject({ ok: false })
   })
 })
