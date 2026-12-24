@@ -18,7 +18,8 @@ describe('a dataset by its link', () => {
     expect(zenodoRecord('https://example.org/data')).toBeNull()
   })
 
-  it('reads the record, downloads and unpacks its archive, and gives the dataset its reference', async () => {
+  // An archive named .ZIP unpacks like one named .zip.
+  it.each(['zip', 'ZIP'])('reads the record, downloads and unpacks its archive (.%s), and gives the dataset its reference', async (ext) => {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
     const src = join(dir, 'src', 'VPP_Latency_Measurements-v1.0.1')
     mkdirSync(src, { recursive: true })
@@ -32,7 +33,7 @@ describe('a dataset by its link', () => {
       : new Response(JSON.stringify({
         id: 19781923, doi: '10.5281/zenodo.19781923',
         metadata: { title: 'ICTEnergyFTW/VPP_Latency_Measurements: Public DOI v2', version: 'v1.0.1', publication_date: '2026-04-26', license: { id: 'cc-by-4.0' }, creators: [{ name: 'ICTEnergyFTW' }], related_identifiers: [{ identifier: 'https://github.com/ICTEnergyFTW/VPP_Latency_Measurements/tree/v1.0.1', relation: 'isSupplementTo', resource_type: 'software' }] },
-        files: [{ key: 'ICTEnergyFTW/VPP_Latency_Measurements-v1.0.1.zip', size: archive.length, links: { self: 'https://zenodo.org/api/records/19781923/files/archive.zip/content' } }],
+        files: [{ key: `ICTEnergyFTW/VPP_Latency_Measurements-v1.0.1.${ext}`, size: archive.length, links: { self: 'https://zenodo.org/api/records/19781923/files/archive.zip/content' } }],
       }), { status: 200, headers: { 'content-type': 'application/json' } })))
 
     const manifest = await datasetFromRecord('https://zenodo.org/records/19781923', join(dir, 'inbox'))

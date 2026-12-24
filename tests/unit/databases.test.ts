@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { extractData } from '../../src/engine/behaviors/data.js'
-import { parseConnectionLine, query, saveConnection } from '../../src/engine/databases.js'
+import { connectionName, parseConnectionLine, query, saveConnection } from '../../src/engine/databases.js'
 import { Paper } from '../../src/engine/paper.js'
 
 let dir = ''
@@ -33,6 +33,25 @@ describe('connecting a database', () => {
     expect(calls[0].body).toBe('SELECT toDate(datetime) AS day, count() AS trades FROM t GROUP BY day FORMAT CSVWithNames')
     expect(calls[0].auth).toBe(`Basic ${Buffer.from('reader:s3cret').toString('base64')}`)
   })
+
+  it('sends a statement that names its own format with that format alone', async () => {
+    const bodies: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => { bodies.push(init.body); return new Response('{}') }))
+    await query({ via: 'http', url: 'http://db.example.org:8123' }, 'origo', 'SELECT 1 FORMAT JSON;')
+    expect(bodies).toEqual(['SELECT 1 FORMAT JSON'])
+  })
+
+  it('keeps a password with a raw % as typed, and tells apart two servers on one host', () => {
+    expect(parseConnectionLine('clickhouse://reader:50%off@db.example.org/trades')).toMatchObject({ user: 'reader', password: '50%off' })
+    expect(connectionName({ url: 'http://db.example.org:8123' }, 'origo')).not.toBe(connectionName({ url: 'http://db.example.org:9123' }, 'origo'))
+  })
+
+  it('never writes over a connections file it cannot read', () => {
+    const file = process.env.GALLEY_CONNECTIONS!
+    writeFileSync(file, '{"connections": [{"name": "origo on db.example.org"')
+    expect(() => saveConnection({ name: 'trades', kind: 'clickhouse', via: 'http', url: 'http://db.example.org:8123', database: 'trades' })).toThrow(/cannot be read/)
+    expect(readFileSync(file, 'utf8')).toBe('{"connections": [{"name": "origo on db.example.org"')
+  })
 })
 
 describe('extracting from a database', () => {
@@ -58,4 +77,5 @@ describe('extracting from a database', () => {
     expect(JSON.parse(readFileSync(paper.path('paper.json'), 'utf8')).datasets[0].materials).toEqual(['M1', 'M2'])
     expect(readFileSync(paper.path(paper.config.materials![0].file!), 'utf8')).toContain('3623949')
   })
+
 })
