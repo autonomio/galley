@@ -185,13 +185,19 @@ def run(data):
     return {"findings": [{"estimate": 1, "name": "median", "value": float(d.median()), "unit": "ms", "n": int(d.size), "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95, "method": "sample median"}], "checks": []}`
   const PLAIN = VACUOUS.replace(', "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95', '')
   const FOUND = 'The 95% CI of 0 ms to 1,000 ms says nothing about the median; report it without an interval, as the plan asks.'
+  const QUOTE = 'median: 124.5 ms (95% CI 0 ms to 1,000 ms), n = 100; sample median'
+  const DEFECT = { category: '1', quote: QUOTE, evidence: 'uncertainty: none', problem: FOUND }
+  /** What was found, as the record keeps it once another model confirmed it. */
+  const KEPT = `${FOUND} (on "${QUOTE}"; evidence: "uncertainty: none")`
   /** A statistician who finds the interval wrong in every reading that shows it, and nothing else. */
   const statistician = (prompt: string) => prompt.includes('95% CI 0 ms to 1,000 ms')
-    ? { analyses: [{ id: 'P1', defects: [FOUND], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
+    ? { analyses: [{ id: 'P1', defects: [DEFECT], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
     : { analyses: [{ id: 'P1', defects: [], described: null }] }
+  /** Another model, which confirms what it is shown. */
+  const confirms = () => ({ verdicts: [{ n: 1, holds: true, reason: 'The plan asks for no interval.' }] })
 
   /** Measures one median, with the rewrite given, while a statistician reads what each version gave. */
-  async function measured(rewrite: string, checker: (prompt: string, reading: number) => unknown = statistician, preparation: { steps: string[]; code: string } = { steps: [], code: '' }) {
+  async function measured(rewrite: string, checker: (prompt: string, reading: number) => unknown = statistician, preparation: { steps: string[]; code: string } = { steps: [], code: '' }, confirmer: () => unknown = confirms) {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
     const file = join(dir, 'delays.csv')
     writeFileSync(file, `series,delay\n${['a', 'b'].flatMap((k) => Array.from({ length: 50 }, (_, i) => `${k},${100 + i}`)).join('\n')}\n`)
@@ -203,6 +209,7 @@ def run(data):
       asked.push(o)
       if (o.target === 'preparation') return { code: preparation.code }
       if (o.target === 'results:P1') return checker(o.prompt, asked.filter((x) => x.target === o.target).length)
+      if (o.target === 'results:P1:confirm') return confirmer()
       return { analyses: [{ id: 'P1', code: asked.filter((x) => x.target === 'P1').length > 1 ? rewrite : VACUOUS }] }
     }) as Paper['ask']
     const before = process.env.GALLEY_ANALYSIS_PYTHON
@@ -227,10 +234,20 @@ def run(data):
     expect(existsSync(paper.path('analysis/P1.first'))).toBe(false)
   })
 
+  it('writes again only what another model confirms would break the paper, and drops the rest with a note', async () => {
+    const wording = { category: '2', quote: QUOTE, evidence: 'method: sample quantiles', problem: 'The method could be named more fully.' }
+    const { paper, asked } = await measured(PLAIN, (prompt) => prompt.includes('95% CI 0 ms to 1,000 ms') ? { analyses: [{ id: 'P1', defects: [DEFECT, wording], described: null }] } : statistician(prompt), undefined,
+      () => ({ verdicts: [{ n: 1, holds: true, reason: 'The plan asks for no interval.' }, { n: 2, holds: false, reason: 'A matter of wording.' }] }))
+    const again = asked.filter((x) => x.target === 'P1')[1]
+    expect(again.prompt).toContain(`found it wrong: (1) ${KEPT}`)
+    expect(again.prompt).not.toContain('named more fully')
+    expect(paper.state.notes.map((n) => n.text)).toContainEqual(expect.stringContaining('P1: The method could be named more fully. (A matter of wording.)'))
+  })
+
   it('keeps what first ran, with what was found wrong in it, when the code written again does not run', async () => {
     const { paper } = await measured('def run(data):\n    raise ValueError("no median")')
     const run = paper.state.analysis!.runs!.P1
-    expect(run).toMatchObject({ ok: true, defects: [FOUND], missing: [] })
+    expect(run).toMatchObject({ ok: true, defects: [KEPT], missing: [] })
     expect(run.results).toEqual([expect.objectContaining({ name: 'median', value: 124.5, ci_low: 0, ci_high: 1000 })])
     expect(paper.state.measurements!.A1).toMatchObject({ value: '124.5 ms', ci: '95% CI 0 ms to 1,000 ms' })
     // Its own script and files are back, and nothing ran again.
@@ -241,7 +258,7 @@ def run(data):
 
   it('keeps what first ran, with what was found wrong in it, when no statistician can read what the code written again gave', async () => {
     const { paper } = await measured(PLAIN, (prompt, reading) => { if (reading > 1) throw new Error('the checker is out of reach'); return statistician(prompt) })
-    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [FOUND] })
+    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [KEPT] })
     expect(paper.state.measurements!.A1.ci).toBe('95% CI 0 ms to 1,000 ms')
     expect(readFileSync(paper.path('analysis/P1/analysis.py'), 'utf8')).toContain('"ci_high": 1000.0')
     expect(paper.state.notes.map((n) => n.text)).toContain('No statistician could read what P1 gave when written again: the checker is out of reach')
