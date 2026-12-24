@@ -119,12 +119,13 @@ export const reviewDeclarations: Behavior = {
       // Keyed by the last recording too: a declaration changed back to what it was is a new recording, not one settled.
       key: `review-declarations:${fingerprint}:${lit.declared?.at ?? 'first'}`, label: 'review declarations (Canary)', background: true,
       run: async () => {
-        await recordDeclarations(paper, key, fingerprint)
+        // What Canary holds has changed: the review's records are read again, for its appendix and the sign-off sheet.
+        if (await recordDeclarations(paper, key, fingerprint)) await readStudies(paper)
         // The sheet may have been written before Canary answered.
         writeSignoff(paper)
       },
       skip: () => {
-        if (lit.key === key) lit.declared = { key, fingerprint, at: now(), recorded: [], refused: [], finished: lit.status === 'done', unrecorded: 'galley could not reach Canary to record them; it records them again once a declaration changes.' }
+        if (lit.key === key) lit.declared = { key, fingerprint, at: now(), recorded: [], refused: [], finished: lit.status === 'done', unrecorded: `galley could not reach Canary to record them; it tries again ${lit.status === 'done' ? 'once a declaration changes' : 'once the review has finished, and whenever a declaration changes'}.` }
         paper.note('review-declarations', 'The review\'s declarations could not be recorded in Canary: the paper prints them, and the sign-off sheet lists them.', true)
       },
     }]

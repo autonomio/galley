@@ -26,14 +26,18 @@ afterEach(() => {
 /**
  * Canary's review-decisions route as dashboard.py answers it: the edition to read, and each decision recorded, or
  * refused with a 400. Its methods appendix gives the disclosures as disclosures.collect does, each standing decision
- * a person made with the warning `warn` gives it, once the review has finished.
+ * a person made with the warning `warn` gives it, once the review has finished. Any other route it does not know;
+ * `asked` keeps every path read.
  */
 function canary(refuse: (decision: any) => string | null = () => null, warn: (decision: any) => string | null = () => null) {
   const posted: any[] = []
   const entries: any[] = []
+  const asked: string[] = []
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const reply = (status: number, body: unknown) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) })
-    if (new URL(url).pathname === '/api/runs/k/prisma/methods') {
+    const path = new URL(url).pathname
+    asked.push(path)
+    if (path === '/api/runs/k/prisma/methods') {
       const replaced = new Set(entries.map((e) => e.replaces))
       const standing = entries.filter((e) => !replaced.has(e.id) && e.decision.decided_by?.kind === 'person')
       return reply(200, { disclosures: [...new Set(standing.map((e) => e.subject_id))].map((subject) => ({
@@ -41,7 +45,7 @@ function canary(refuse: (decision: any) => string | null = () => null, warn: (de
         statements: standing.filter((e) => e.subject_id === subject).map((e) => ({ judgement: e.decision.judgement, text: e.decision.reason, source: 'decision', entry: e.id, warning: warn(e.decision) })),
       })) })
     }
-    expect(new URL(url).pathname).toBe('/api/runs/k/review-decisions')
+    if (path !== '/api/runs/k/review-decisions') return reply(404, { error: 'unknown run' })
     if (init?.method !== 'POST') return reply(200, { version: 1, bundle_id: 'RB-1', base_sha256: null, last_entry: entries.at(-1)?.id ?? 'initial', entries })
     const body = JSON.parse(String(init.body))
     posted.push(body)
@@ -51,7 +55,7 @@ function canary(refuse: (decision: any) => string | null = () => null, warn: (de
     entries.push({ id, previous: body.expected_last_entry, request_id: body.request_id, replaces: body.replaces ?? null, recorded_at: '2026-12-24T10:00:00Z', subject_id: body.decision.subject_id, decision: body.decision })
     return reply(200, { last_entry: id })
   })
-  return posted
+  return Object.assign(posted, { asked })
 }
 
 const review = (declarations: NonNullable<Paper['config']['declarations']>) => {
@@ -147,20 +151,36 @@ describe('the declarations of a paper that is the review', () => {
     expect(again.map((b) => [b.decision.status, b.replaces ?? null, b.decision.proposed_by?.name ?? null, b.decision.decided_by?.name ?? null])).toEqual([['proposed', null, 'galley', null], ['accepted', 'E1', 'galley', 'Ada Lovelace']])
   })
 
-  it('maps today\'s declarations onto Canary\'s: funding to support, competing interests, and availability to each material', () => {
+  it('maps today\'s declarations onto Canary\'s, funding to support, competing interests, and availability to each material, as the authors\' own', async () => {
     const paper = review({
       funding: 'This research received no specific grant from any funding agency.',
       competing_interests: 'A.B. received consulting fees from Pharma Co; the other authors declare no competing interests.',
       availability: 'All data and code are at https://github.com/example/review.',
-      materials: { code: 'On request from ada@example.org' },
+      materials: { code: 'On request from ada@example.org' }, registration: 'not registered',
     })
     expect(reviewDeclarations(paper).map((d) => [d.field, d.judgement, d.links])).toEqual([
-      ['support', 'none', []], ['competing_interests', 'stated', []],
+      ['registration', 'unregistered', []], ['support', 'none', []], ['competing_interests', 'stated', []],
       ['materials:forms', 'public', ['https://github.com/example/review']], ['materials:extracted_data', 'public', ['https://github.com/example/review']],
       ['materials:analysis_data', 'public', ['https://github.com/example/review']], ['materials:code', 'on_request', []], ['materials:other', 'public', ['https://github.com/example/review']],
     ])
     // A paper with a review in its support declares nothing to Canary.
     expect(reviewDeclarations(Paper.create(join(dir, 'supporting'), 'seed', { literatureReview: true, declarations: { funding: 'None.' } }))).toEqual([])
+    // Each goes to Canary as the authors' decision, so the checklist's items 24a, 25 and 26 read them.
+    const posted = canary()
+    await recordDeclarations(paper, 'k', declarationsFingerprint(paper))
+    expect(posted.slice(0, 3).map((b) => [b.decision.subject_id, b.decision.status, b.decision.proposed_by, b.decision.decided_by])).toEqual(['registration', 'support', 'competing_interests'].map((field) =>
+      [`disclosure:${field}`, 'accepted', null, { kind: 'person', name: 'Ada Lovelace', role: 'author', identity: 'self_declared' }]))
+  })
+
+  it('reads the review\'s records from Canary again once it records a declaration in a finished review', async () => {
+    const paper = review({ funding: 'None.' })
+    paper.state.literature!.status = 'done'
+    mkdirSync(paper.path('out'), { recursive: true })
+    const posted = canary()
+    await recording.ready(paper)[0].run()
+    expect(posted).toHaveLength(1)
+    const after = posted.asked.slice(posted.asked.lastIndexOf('/api/runs/k/review-decisions') + 1)
+    expect(after).toEqual(expect.arrayContaining(['studies', 'syntheses', 'analyses', 'assessments', 'missing-results', 'certainty'].map((route) => `/api/runs/k/${route}`)))
   })
 
   it('puts a refusal on the sign-off sheet and in the notes, and still records the rest', async () => {
