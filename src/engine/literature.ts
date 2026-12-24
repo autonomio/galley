@@ -462,6 +462,8 @@ export function importReview(paper: Paper, data: any, bundlePath: string, record
   const beside = paper.config.literatureReview === 'load-bearing' ? null : REVIEW_SECTION
   for (const limit of lit.limits) if (!notes.some((n) => n.text === limit)) notes.push({ id: `N${notes.length + 1}`, sectionId: beside, quote: '', text: limit, kind: 'limitation', seat: 'galley', family: null, behavior: 'literature-review', at: new Date().toISOString() })
   lit.gaps = (answer.gaps ?? []).map((g: any) => tidy(String(g.description ?? ''))).filter(Boolean).slice(0, 8)
+  // The questions Canary's record says the review leaves open, from which its checklist answers item 23d:2.
+  lit.nextQuestions = (answer.next_questions ?? []).map((q: any) => tidy(String(typeof q === 'string' ? q : q?.question ?? ''))).filter(Boolean)
   lit.contradictions = (answer.contradictions ?? []).map((k: any) => tidy(String(k.description ?? ''))).filter(Boolean).slice(0, 6)
   lit.claimIds = claimIds
   const section = s.outline?.sections.find((sec) => sec.id === REVIEW_SECTION)
@@ -915,6 +917,7 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
       // A review read without Canary's methods appendix says what that leaves out, rather than leaving it out silently.
       '**Not in the review\'s record.** Canary\'s methods appendix is not part of this review\'s record, so this appendix does not give each search as run, the record flow, who carried out each step of the review, or the software, model and prompt of each automated step and the evaluation that covers it.',
       prismaPart(paper, ['17:1'], publications),
+      openQuestions(paper),
     ].filter(Boolean).join('\n\n')
   }
   // Canary's parts in its order, with the record flow after the searches whose records it counts.
@@ -940,7 +943,14 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
     // A review saved before Canary recorded a part says so, rather than leaving it out silently.
     missing.length ? `**Not in the review's record.** Canary's record of this review does not include ${missing.length > 1 ? `${missing.slice(0, -1).join('; ')}; or ${missing.at(-1)}` : missing[0]}, so this appendix does not give ${missing.length > 1 ? 'them' : 'it'}.` : '',
     prismaPart(paper, ['17:1'], publications),
+    openQuestions(paper),
   ].filter(Boolean).join('\n\n')
+}
+
+/** The questions Canary's record of the review leaves open, in its words: the recommendations for future research it makes (23d:2). */
+function openQuestions(paper: Paper): string {
+  const questions = paper.state.literature?.nextQuestions ?? []
+  return questions.length ? prismaPart(paper, ['23d:2'], `**Questions the review leaves open.** Canary's record of the review names ${questions.length === 1 ? 'this question' : `these ${questions.length} questions`} for further research:\n\n${questions.map((q) => `- ${md(q)}`).join('\n')}`) : ''
 }
 
 /** How the records were narrowed, from Canary's totals, for a review read without its record flow. */

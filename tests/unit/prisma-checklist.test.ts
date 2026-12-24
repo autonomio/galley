@@ -37,6 +37,8 @@ const checklist = (studies: 'counted' | 'unknown', declared = false) => ({
     item('16a', 'Study selection', 'Results', 'partial', element('complete', 'Report the number of records identified, screened and included, ideally using a flow diagram.', 'Identification · Unique records: 4,200'),
       element('missing', 'If the review is an update, report the results of the search and selection process for the current review.'),
       element('complete', 'Indicate how many records were excluded by a human and how many by automation tools.', 'Excluded at screening: 0 by people, 35 by the research session.')),
+    item('19', 'Results of individual studies', 'Results', 'partial', element('missing', 'Present for each study summary statistics for each group.'), element('missing', 'Present for each study an effect estimate and its precision.'), element('missing', 'Present a tabular display of the results.'),
+      element('complete', 'If results were obtained from multiple data sources, indicate the source of each result.', 'R-1 · S-1 · Survival: from W1 (primary report).')),
     item('21', 'Reporting biases', 'Results', 'complete', element('complete', 'Present assessments of risk of bias due to missing results for each synthesis assessed.', 'Survival (SYN-1): Low risk.'),
       element('complete', 'If a tool was used, present responses to questions in the tool and judgements about risk of bias.', 'Survival · ROB-ME (version 1): 1.1 Were results missing? No.')),
     item('22', 'Certainty of evidence', 'Results', 'complete', element('complete', 'Report the overall level of certainty in the body of evidence for each important outcome.', 'Survival: moderate.'),
@@ -50,6 +52,7 @@ const checklist = (studies: 'counted' | 'unknown', declared = false) => ({
       item('26', 'Competing interests', 'Other information', 'complete', element('complete', 'Declare any competing interests of review authors.', `Competing interests · ${said('None declared', 'none')}`)),
       item('27', 'Availability of data, code and other materials', 'Other information', 'complete', element('complete', 'Report which materials are publicly available and where they can be found.', `Data extracted from included studies · ${said('Publicly available', 'https://osf.io/abcde')}`)),
     ] : []),
+    item('23d', 'Implications', 'Discussion', 'partial', element('missing', 'Discuss implications of the results for practice and policy.'), element('partial', 'Make explicit recommendations for future research.', 'Does soil volume matter as much for street trees in dry cities?')),
     item('24c', 'Amendments', 'Registration and protocol', 'complete', element('complete', 'Describe and explain any amendments to information provided at registration or in the protocol.', 'No amendments were made.')),
     item('abstract-2', 'Objectives', 'PRISMA for Abstracts', 'complete', element('complete', 'State the main review question or objective.', 'How does soil volume affect street-tree survival?')),
     item('abstract-4', 'Information sources', 'PRISMA for Abstracts', 'complete', element('complete', 'Name the information sources.', 'Sources searched: OpenAlex.'), element('complete', 'Give the last search date for each source.', 'OpenAlex: last searched 2026-12-23')),
@@ -105,6 +108,7 @@ function reviewPaper(): Paper {
   const s = p.state
   s.literature = {
     question: 'How does soil volume affect street-tree survival?', status: 'done', key: 'r1', searchedOn: '2026-12-23', models: { research: 'gpt-6.1-sol', audit: 'gpt-6-astra' },
+    nextQuestions: ['Does soil volume matter as much for street trees in dry cities?'],
     protocol: { concepts: ['street trees'], eligibility: { core: 'Field studies of street-tree survival.', supporting: 'Reviews of urban soil.', exclusion: 'Greenhouse studies.' }, queries: ['street tree survival soil volume', 'urban tree pit size'] },
     counts: { discovered: 4200, screened: 90, retrieved: 55, reviewed: 11, core: 7, supporting: 4, cited: 0, queries: 2, findings: 2, audited: 2, minutes: 36 },
     stopping: 'The last records screened added no concept the included papers did not cover.',
@@ -122,7 +126,7 @@ function reviewPaper(): Paper {
       readAt: '2026-12-24T00:00:00Z', unavailable: [], lookAgain: [], separate: { bias: null, certainty: null },
       numbers: { 'lit.certainty1': 'Certainty of the evidence for survival (GRADE): moderate' },
       studies: [{ id: 'S-1', citation: 'Alvarez (2019), Soil volume and street-tree survival.', design: 'Cohort', setting: 'Paris', population: 'Street trees', size: null, followUp: '5 years', funding: null, reports: [], reading: null, bias: judged('ROBINS-I 2, whole study. Overall: Moderate.') }],
-      results: [],
+      results: [{ id: 'R-1', study: 'S-1', outcome: 'Survival', result: 'survived 82% versus 64%', timePoint: '5 years', measure: 'risk ratio', availability: 'reported', numbered: false, sources: [{ work: 'W1', kind: 'primary report' }], taken: false, note: null }],
       syntheses: [{ id: 'SYN-1', outcome: 'Survival', comparison: 'Large versus small tree pits', studies: ['S-1'], grouping: 'One outcome, one comparison.', method: 'narrative: vote counting', measure: 'Risk ratio', timePoints: '5 years',
         details: ['Direction: Larger pits favoured.'], changed: [], findings: [], missing: judged('ROB-ME 1: Low risk.'), certainty: judged('GRADE: Moderate.'), statement: 'Certainty of the evidence for survival (GRADE): moderate' }],
     },
@@ -186,6 +190,9 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
     expect(entry(p, '21')).toMatchObject({ canary: 'complete', status: 'partial' })
     // The certainty is communicated wherever results are reported: the abstract, the section that states the finding
     // and the evidence summary.
+    // Each result's source report is in the results table, and the questions the review leaves open in its appendix.
+    expect(entry(p, '19').elements[3]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix B, p\. \d+$/)] })
+    expect(entry(p, '23d').elements[1]).toMatchObject({ status: 'partial', places: [expect.stringMatching(/^Appendix A, p\. \d+$/)] })
     expect(entry(p, '22').elements[2].places).toEqual(['Abstract, p. 1', expect.stringMatching(/^Section 2 Discussion, p\. \d+$/), expect.stringMatching(/^Appendix B, p\. \d+$/)])
   })
 
