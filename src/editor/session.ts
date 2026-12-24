@@ -12,6 +12,9 @@ import type { DocumentStore } from '../stores/types.js'
 /** Where the open document's text stands. */
 export type SaveState = 'idle' | 'editing' | 'saving' | 'saved' | 'unsaved'
 
+const RETRY_FIRST_MS = 1_000
+const RETRY_MAX_MS = 10_000
+
 /**
  * Something the writer should see. One notice per source at a time; an
  * empty message withdraws that source's notice.
@@ -84,6 +87,8 @@ export class DocumentSession {
   private annotationsRevision = 0
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   private annotationsTimer: ReturnType<typeof setTimeout> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryDelay = 0
   private docsRead: Promise<boolean> | null = null
   private docsGeneration = 0
   private readonly documentQueue: SerializedSaveQueue<DocumentSnapshot>
@@ -102,6 +107,7 @@ export class DocumentSession {
         this.events.notice(isConflict(error)
           ? { source: 'save', level: 'attention', message: 'Not saved: this document changed somewhere else. Reload it to continue.' }
           : { source: 'save', level: 'error', message: `Not saved: ${messageOf(error)}` })
+        this.retryLater()
       },
     )
     this.annotationsQueue = createSerializedSaveQueue(
@@ -111,8 +117,21 @@ export class DocumentSession {
         this.events.notice(isConflict(error)
           ? { source: 'annotations', level: 'attention', message: 'Notes not saved: they changed somewhere else. Reload to continue.' }
           : { source: 'annotations', level: 'error', message: `Notes not saved: ${messageOf(error)}` })
+        this.retryLater()
       },
     )
+  }
+
+  // A save that failed is tried again by itself, soon and then less often:
+  // a writer whose connection or server comes back need do nothing for what
+  // they wrote meanwhile to be saved.
+  private retryLater(): void {
+    if (this.retryTimer !== null) return
+    this.retryDelay = Math.min(this.retryDelay ? this.retryDelay * 2 : RETRY_FIRST_MS, RETRY_MAX_MS)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.flush().then((saved) => { if (saved) this.retryDelay = 0 })
+    }, this.retryDelay)
   }
 
   // ── The document list ─────────────────────────────────────────────
@@ -392,6 +411,10 @@ export class DocumentSession {
         this.annotationVersions.set(snapshot.slug, result.version)
         this.annotationBases.set(snapshot.slug, json)
         this.events.notesRebased?.(snapshot.slug)
+        // A save queued meanwhile was taken before the merge and lacks what it
+        // brought in: written next, it would erase the other writer's notes.
+        // Its edits are in this.annotations now, so those are saved instead.
+        if (this.annotationsQueue.pending() !== snapshot) this.scheduleAnnotationsSave()
       }
     }
     if (!isVersion(result?.version)) throw new Error('save response omitted annotations version')
@@ -428,6 +451,8 @@ export class DocumentSession {
   clearTimers(): void {
     this.clearSaveTimer()
     this.clearAnnotationsTimer()
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer)
+    this.retryTimer = null
   }
 
   /**

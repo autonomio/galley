@@ -11,7 +11,7 @@
 //   editor/toolbar.ts    header actions; editor/doc-picker.ts the picker
 //   editor/status.ts     the status line and notices
 import { reAnchor, sameRange } from '../core/anchoring.js'
-import { applyEdit, findEditRange } from '../core/edits.js'
+import { applyEdit, findEditRange, withdrawEdit } from '../core/edits.js'
 import { HistoryTooLargeError, readHistory, writeHistory, type HistoryEntry, type HistoryStore } from '../core/history.js'
 import { IMPORT_MAX_BYTES, decodeMarkdownImport } from '../core/import.js'
 import { merge3 } from '../core/merge.js'
@@ -20,7 +20,7 @@ import { countWords, locateLine } from '../core/text.js'
 import { UNTITLED } from '../markdown/title.js'
 import { createSurface, type Surface } from '../surface/surface.js'
 import type { DocumentStore } from '../stores/types.js'
-import type { Annotation, AnnotationRange, DocSummary, EditOutcome, EditProposal, Version } from '../types.js'
+import type { Annotation, AnnotationRange, DocRead, DocSummary, EditOutcome, EditProposal, Version } from '../types.js'
 import { Emitter, el } from './dom.js'
 import { confirmDialog } from './dialog.js'
 import { createDocPicker, type DocPicker } from './doc-picker.js'
@@ -412,15 +412,16 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       value: a.comment,
       orphaned: !located,
       thread: threadOf(a),
+      // The note is looked up again on every keystroke and answer: a merge may have replaced it since it opened.
       onInput: (value) => {
-        if (a.comment === value) return
-        a.comment = value
-        a.updated_at = new Date().toISOString()
+        const note = session.annotations.find((x) => x.id === id)
+        if (!note || note.comment === value) return
+        note.comment = value
+        note.updated_at = new Date().toISOString()
         session.scheduleAnnotationsSave()
         // Its card beside the text says what is being written.
         renderOverlay()
       },
-      // The note is looked up again on every answer: a merge may have replaced it since it opened.
       onReply: (text) => {
         const note = session.annotations.find((x) => x.id === id)
         if (!note) return
@@ -647,11 +648,19 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
     notes?.close()
     clearHighlight()
     try {
-      const data = await session.read(slug)
-      if (requestId !== loadRequestId || !active) return
-      // The current document stays editable while the read is in flight;
-      // drain once more so keystrokes made meanwhile are not stranded.
-      if (!(await flushBeforeLeaving('switch documents')) || requestId !== loadRequestId) return
+      let data: DocRead
+      for (;;) {
+        const known = session.version(slug)
+        data = await session.read(slug)
+        if (requestId !== loadRequestId || !active) return
+        // The current document stays editable while the read is in flight;
+        // drain once more so keystrokes made meanwhile are not stranded.
+        if (!(await flushBeforeLeaving('switch documents')) || requestId !== loadRequestId) return
+        // A save of this document that landed meanwhile is newer than what
+        // the read returned: opened, the older text would be back on the
+        // page, and its next save would write it over the newer one.
+        if (session.version(slug) === known) break
+      }
       // The document is saved here, so history preservation is best-effort:
       // losing undo steps must never trap navigation.
       const historyOutcome = persistHistory()
@@ -905,27 +914,37 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
   // headings, lists and fences re-flow from the new text. The edit is
   // bound to the document it was proposed for; it never lands on whatever
   // happens to be open.
-  function applyEditTo(edit: EditProposal, slug = session.slug ?? ''): 'applied' | 'conflict' {
-    if (surface.frozen || !slug || session.slug !== slug) return 'conflict'
+  function applyEditTo(edit: EditProposal, slug = session.slug ?? ''): { text: string, start: number } | null {
+    if (surface.frozen || !slug || session.slug !== slug) return null
     const result = applyEdit(surface.getText(), edit)
-    if (!result) return 'conflict'
+    if (!result) return null
+    putEditText(result.text, result.start)
+    return result
+  }
+
+  function putEditText(text: string, at: number): void {
     surface.history.record() // an accepted edit is one undoable step
     motion.finish()
-    surface.setText(result.text)
-    const target = surface.lines()[locateLine(surface.snapshot().lineStarts, result.start)]
+    surface.setText(text)
+    const target = surface.lines()[locateLine(surface.snapshot().lineStarts, at)]
     target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     afterEdit()
-    return 'applied'
   }
 
   async function acceptEdit(edit: EditProposal, slug = session.slug ?? ''): Promise<EditOutcome> {
-    if (applyEditTo(edit, slug) === 'conflict') return 'conflict'
-    if (!(await session.flush())) {
-      applyEditTo({ ...edit, old: edit.new, new: edit.old }, slug)
-      notify({ source: 'save', level: 'error', message: 'The edit could not be saved, so it was withdrawn. Resolve the save and accept it again.' })
+    const applied = applyEditTo(edit, slug)
+    if (!applied) return 'conflict'
+    if (await session.flush()) return 'applied'
+    // A document closed meanwhile took the unsaved edit with it.
+    if (session.slug !== slug) return 'failed'
+    const withdrawn = surface.frozen ? null : withdrawEdit(surface.getText(), applied, edit)
+    if (withdrawn === null) {
+      notify({ source: 'save', level: 'error', message: 'The edit could not be saved, nor withdrawn: it is still in the text. Resolve the save, or undo the edit.' })
       return 'failed'
     }
-    return 'applied'
+    putEditText(withdrawn, applied.start)
+    notify({ source: 'save', level: 'error', message: 'The edit could not be saved, so it was withdrawn. Resolve the save and accept it again.' })
+    return 'failed'
   }
 
   // ── Modes and lifecycle ───────────────────────────────────────────
@@ -1024,7 +1043,9 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
     setFrozen,
     adopt(slug, content, version) {
       if (session.slug !== slug) return
-      session.adopt(slug, version)
+      // The adopted text is the base later merges start from; the old base
+      // would make the import look like a change of ours.
+      session.adopt(slug, version, content)
       motion.finish()
       surface.setText(content)
       surface.history.reset()
@@ -1084,7 +1105,7 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       locate: (edit) => findEditRange(surface.getText(), edit),
       highlight: highlightEdit,
       clearHighlight,
-      apply: applyEditTo,
+      apply: (edit, slug) => (applyEditTo(edit, slug) ? 'applied' : 'conflict'),
       accept: acceptEdit,
     },
     layer(name) {
