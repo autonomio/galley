@@ -848,7 +848,7 @@ const ago = (seconds: number) => seconds < 90 ? `${seconds} s` : seconds < 5400 
 /** What the project was started with: its options, people and materials. */
 function settingRows(d: StatusData): [string, string][] {
   const part = (v: boolean | string) => v === 'load-bearing' ? 'yes, the main contribution' : v ? 'yes, supporting' : 'no'
-  const models: [string, string] = ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => FAMILY_LABEL[f] ?? f).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`]
+  const models: [string, string] = ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => familyLabel(d, f)).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`]
   if (d.mode === 'thesis') {
     const stance = STANCES.find(([value]) => value === d.stance)
     return [['Direction', stance ? `${stance[1]}: ${stance[2].toLowerCase()}` : 'extend'], ['Authors', d.settings.authors.join('; ') || 'not set'], models]
@@ -863,11 +863,16 @@ function settingRows(d: StatusData): [string, string][] {
     ['Length', `${d.settings.words.toLocaleString('en-US')} words · ${d.settings.rounds} referee round${d.settings.rounds === 1 ? '' : 's'} · ${d.settings.venue}`],
     ['Authors', d.settings.authors.join('; ') || 'not set'],
     ['Materials', d.settings.materials.join('; ') || 'none'],
-    ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => FAMILY_LABEL[f] ?? f).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`],
+    ['Models', `${(d.settings.families ?? FAMILY_ORDER).map((f) => familyLabel(d, f)).join(', ')}${d.settings.seats ? ` · ${d.settings.seats.author} writes` : ''}`],
   ]
 }
 
-const FAMILY_LABEL: Record<string, string> = { claude: 'Claude Opus 5.5', gpt: 'GPT-6.2 Sol', gemini: 'Gemini 4 Carbon' }
+const FAMILY_NAME: Record<string, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
+/**
+ * A family by the models the paper's settings give it, as galley status lists them beside the settings and as the
+ * families are named before a paper starts; by its name where none is known, as from an engine that lists none.
+ */
+const familyLabel = (d: StatusData, family: string) => (d.settings as { models?: Record<string, string> }).models?.[family] || FAMILY_NAME[family] || family
 
 /** Where a paper stands, kept current while the window is open. The dialog is returned so a host can tell when it closes. */
 export function openPaperStatus(slug: string, open?: (manuscript: string) => void): HTMLDialogElement {
@@ -890,7 +895,7 @@ export function openPaperStatus(slug: string, open?: (manuscript: string) => voi
     const available = d.settings.availableFamilies ?? FAMILY_ORDER
     const boxes = available.map((family) => {
       const on = current.includes(family)
-      const box = h('input', { type: 'checkbox', 'aria-label': FAMILY_LABEL[family], ...(on ? { checked: true } : {}), ...(on && current.length <= 2 ? { disabled: true } : {}) })
+      const box = h('input', { type: 'checkbox', 'aria-label': familyLabel(d, family), ...(on ? { checked: true } : {}), ...(on && current.length <= 2 ? { disabled: true } : {}) })
       box.addEventListener('change', async () => {
         const next = box.checked ? available.filter((x) => x === family || current.includes(x)) : current.filter((x) => x !== family)
         note.textContent = 'Saving …'
@@ -898,7 +903,7 @@ export function openPaperStatus(slug: string, open?: (manuscript: string) => voi
         note.textContent = response.ok ? 'Saved. The paper follows from its next step.' : `Not saved: ${await response.text()}`
         void load()
       })
-      return h('label', { class: 'gw-check' }, box, h('span', { text: FAMILY_LABEL[family] }))
+      return h('label', { class: 'gw-check' }, box, h('span', { text: familyLabel(d, family) }))
     })
     return h('div', { class: 'gw-field' }, h('div', { class: 'gw-label', text: 'Models' }), h('div', { class: 'gw-stack' }, ...boxes), note)
   }

@@ -1,11 +1,12 @@
 // What several behaviors need: readable views of the state for prompts, and
 // the few state changes that more than one behavior makes.
+import { asSent } from '../models.js'
 import type { Paper } from '../paper.js'
-import { fillPlaceholders, productionRecord } from '../record.js'
+import { fillPlaceholders, promptRecord } from '../record.js'
 import { systemBlock } from '../self.js'
 import { datasetSources, materialsBlock, measurementsBlock } from '../materials.js'
 import { simulationsBlock } from '../simulations.js'
-import { literatureBlock } from '../literature.js'
+import { literatureBlock, systematicReview } from '../literature.js'
 import { softwareBlock, softwarePaperPurpose } from '../software.js'
 import { authorYear, citationKey } from '../text.js'
 import { nobj, str, type Schema } from '../schema.js'
@@ -81,7 +82,9 @@ export function describeClaim(paper: Paper, c: Claim): string {
     : c.status === 'internal' ? 'evidence: the authors\' own work; state it plainly as a property of what this paper presents; do not cite'
       : c.status === 'assumed' ? 'evidence: none needed (common knowledge or a stated premise)'
         : 'evidence: none verified; state it plainly as the paper states its own claims, and add a note for the authors that it has no verified source; or leave it out if the section works without it'
-  const review = c.origin === 'review' ? `, finding of the targeted review, uncertainty ${c.uncertainty ?? 'moderate'}` : ''
+  // The audit's grade of this one claim, never the certainty of the evidence for an outcome, which only the review's
+  // assessors rate (studies.ts): its label keeps the two apart wherever a seat repeats it.
+  const review = c.origin === 'review' ? `, finding of the ${systematicReview(paper.state.literature) ? 'systematic' : 'targeted'} review, the audit's uncertainty grade for this claim alone: ${c.uncertainty ?? 'moderate'}` : ''
   return `- ${c.id} [${c.kind}${c.loadBearing ? ', load-bearing' : ''}${review}] ${c.text}\n  ${support}${c.softwareEvidence?.length ? `\n  Software evaluation evidence: ${c.softwareEvidence.join(', ')}.` : ''}`
 }
 
@@ -162,8 +165,9 @@ export function manuscriptBlock(paper: Paper, withAbstract = true, withLedger = 
   const purpose = softwarePaperPurpose(paper.softwareRole)
   if (purpose) parts.push(`MANUSCRIPT PURPOSE: ${purpose}`)
   const { frame, outline } = paper.state
-  // Production numbers are shown as they stand now, never as raw placeholders.
-  const record = productionRecord(paper)
+  // Production numbers are shown as they stand now, never as raw placeholders; the run's own counts go as counters, so
+  // a replay that asks the same is keyed the same.
+  const record = promptRecord(paper)
   if (frame && withAbstract) parts.push(`TITLE: ${paper.config.title || frame.title}\n\nABSTRACT: ${fillPlaceholders(frame.abstract, record).text}`)
   for (const section of outline?.sections ?? []) {
     const n = printedNumber(paper, section.id)
@@ -183,16 +187,17 @@ export function ledgerAppendix(paper: Paper): string {
   const lines = activeClaims(paper).map((c) => {
     const keys = verifiedCitations(paper, c.id).map((cite) => `@${keyFor(paper, paper.state.works[cite.workId])}`)
     const evidence = keys.length ? ` [${keys.join('; ')}]` : ''
-    return `- **${c.id}** (${c.kind.replace(/_/g, ' ')}${c.loadBearing ? ', load-bearing' : ''}; ${STATUS_WORDS[c.status] ?? c.status}${c.origin === 'review' ? `; from the literature review, uncertainty ${c.uncertainty ?? 'moderate'}` : c.origin === 'system' ? '; added by the system' : '; from the seed'})${evidence}. ${c.text}`
+    return `- **${c.id}** (${c.kind.replace(/_/g, ' ')}${c.loadBearing ? ', load-bearing' : ''}; ${STATUS_WORDS[c.status] ?? c.status}${c.origin === 'review' ? `; from the literature review, the audit's uncertainty grade for this claim: ${c.uncertainty ?? 'moderate'}` : c.origin === 'system' ? '; added by the system' : '; from the seed'})${evidence}. ${c.text}`
   })
   return `Every claim of the final argument, as the claim ledger holds it: its kind, its standing, where it came from, and the verified sources it rests on.\n\n${lines.join('\n')}`
 }
 
 /** For prompts that edit stored text: what each placeholder in it stands for right now. */
 export function placeholderLegend(paper: Paper, text: string): string {
-  const keys = [...new Set([...text.matchAll(/\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g)].map((m) => m[1]))]
+  // A number already filled in as a counter is no placeholder of the text: only the text as sent is read for them.
+  const keys = [...new Set([...asSent(text).matchAll(/\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g)].map((m) => m[1]))]
   if (!keys.length) return ''
-  const record = productionRecord(paper)
+  const record = promptRecord(paper)
   return `Text like {{run.calls}} is a placeholder for a number from this manuscript's own production record; it is filled in wherever the paper is shown and typeset. Keep placeholders as they are in edits. Current values: ${keys.map((k) => `{{${k}}} = ${record[k] ?? 'not recorded'}`).join('; ')}.`
 }
 

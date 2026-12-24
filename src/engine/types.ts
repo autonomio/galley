@@ -1,6 +1,7 @@
 // The paper's state. Everything a behavior decides lands here, so a run can
 // stop anywhere and resume from what it already knows.
 import type { AnalysisResult, AnalysisTable, AssumptionCheck, MissingEstimate } from './analysis.js'
+import type { ReviewRecords } from './studies.js'
 
 export type Family = 'claude' | 'gpt' | 'gemini'
 
@@ -332,6 +333,25 @@ export interface Choice {
   answered?: { letters: string[]; at: string }
 }
 
+/** A count of the review's record flow: a number, or Canary's value for it ("at least 1142", "not known"). */
+export type FlowCount = number | string
+
+/** A part of Canary's methods appendix, with its entries, each a label and what Canary recorded under it. */
+export interface MethodsSection { title: string; entries: { label: string; text: string; url?: string }[] }
+
+/** Canary's record flow of a review: each stage's counts, rebuilt from its saved searches and decisions. */
+export interface RecordFlow {
+  /** The PRISMA 2020 flow diagram it follows, as Canary names it. */
+  template: string
+  /** The count table: each row's stage, label and value as Canary gives them, and whether it is a side box. */
+  table: { stage: string; label: string; value: string; side: boolean }[]
+  /** For an updated review, the split between the earlier review and what was newly found. */
+  update: { earlier_reports: number; new_reports: number; earlier_studies: number | null; new_studies: number | null } | null
+  /** False when the stages disagree: the flow is a draft, and differences say how. */
+  final: boolean
+  differences: string[]
+}
+
 /** A systematic review of the literature, run by Canary, as the paper uses it. */
 export interface LiteratureReview {
   question: string
@@ -346,7 +366,19 @@ export interface LiteratureReview {
   searchedOn?: string
   models?: { research: string; audit: string }
   protocol?: { concepts: string[]; eligibility: { core: string; supporting: string; exclusion: string }; queries: string[] }
-  counts?: { discovered: number; screened: number; retrieved: number; reviewed: number; core: number; supporting: number; cited: number; queries: number; findings: number; audited: number; minutes: number; excludedScreening?: number; excludedFullText?: number }
+  /**
+   * The review's counts. Those of the record flow are its rows when Canary rebuilt one (#104), as given: a partial
+   * count reads "at least 1142", an unknown one "not known".
+   */
+  counts?: { discovered: FlowCount; screened: FlowCount; retrieved: FlowCount; reviewed: FlowCount; core: number; supporting: number; cited: number; queries: number; findings: number; audited: number; minutes: number; excludedScreening?: FlowCount; excludedFullText?: FlowCount }
+  /** Canary's methods appendix as the paper prints it (#100): its parts in Canary's order and words, and what its record lacks. */
+  methods?: { sections: MethodsSection[]; missing: string[]; file?: string }
+  /** Canary's record flow (#104): the rows of its count table as given, its template, and whether its stages agree. */
+  flow?: RecordFlow
+  /** Canary's draft title of the review (#106, provisional): systematic only when its record shows the work finished. */
+  title?: { text: string | null; systematic: boolean; unfinished: string[] }
+  /** What galley could not read from Canary for the paper (an older Canary, a field it lacks), for the sign-off sheet. */
+  unavailable?: string[]
   gaps?: string[]
   contradictions?: string[]
   /** Every publication the review read in full and included, cited or not, with its role and why it was included. */
@@ -377,6 +409,8 @@ export interface LiteratureReview {
     refused: { field: string; status: number; error: string }[]; unrecorded?: string
     finished?: boolean; flags?: Record<string, string>
   }
+  /** For a paper that is the review: what it prints of Canary's study table, syntheses and their judgements (studies.ts). */
+  records?: ReviewRecords
 }
 
 /** One planned analysis of the authors' data: what it asks, how, with what uncertainty, and how its assumptions are checked. */

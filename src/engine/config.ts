@@ -7,13 +7,6 @@ import type { ModelSpec } from './models.js'
 import type { Family, Seat } from './types.js'
 import type { WorldModelConfig } from './worldmodel.js'
 
-/** Each family's legacy default model, as a label. The AI statement names the models the run's calls actually ran on instead. */
-export const FAMILY_NAMES: Record<Family, string> = {
-  claude: 'Claude Opus 5.5',
-  gpt: 'GPT-6.2 Sol',
-  gemini: 'Gemini 4 Carbon',
-}
-
 export interface RefereeSeat {
   seat: string
   family: Family

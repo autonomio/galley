@@ -5,9 +5,10 @@
 // the text and the threads themselves.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { modelForPlace, specIdentity, type Place } from './model-catalog.js'
-import { Paper, usageLimitWait } from './paper.js'
-import { FAMILY_NAMES } from './config.js'
+import { modelForPlace, modelSpec, SLOTS, specIdentity, type ModelRouting, type Place } from './model-catalog.js'
+import { FAMILY_WORDS, Paper, usageLimitWait } from './paper.js'
+import { specFor } from './config.js'
+import { modelName } from './literature.js'
 import type { Family, PaperState } from './types.js'
 
 export interface LiveSeat {
@@ -81,6 +82,13 @@ export interface LiveView {
 const SEATS: Record<string, string> = { author: 'Author', checker: 'Checker', challenger: 'Challenger', verifier: 'Verifier', adjudicator: 'Adjudicator', referee: 'Referee', human: 'You', galley: 'Galley' }
 const seatName = (seat: string) => SEATS[seat] ?? `${seat.charAt(0).toUpperCase()}${seat.slice(1)} referee`
 const familyOf = (model: string): Family | null => model.startsWith('claude') ? 'claude' : model.startsWith('gpt') ? 'gpt' : model.startsWith('gemini') ? 'gemini' : null
+/** A model as a person reads it, or its family where neither a call nor the paper's routing names the model. */
+const nameOr = (model: string | undefined, family: Family) => model ? modelName(model) : FAMILY_WORDS[family]
+
+/** A family named by the models a routing gives it, which can be more than one: Gemini 4 Carbon and Gemini 4 Hydrogen. */
+export function familyModels(routing: ModelRouting, family: Family): string {
+  return [...new Set(SLOTS.map((slot) => routing.slots[slot]).filter((model) => modelSpec(model).family === family).map((model) => modelName(model.selector)))].join(' and ')
+}
 
 // Which seat does a behavior's work, for the activity line.
 const WORKS: Record<string, string> = {
@@ -186,7 +194,7 @@ function activity(s: PaperState, events: JournalEvent[], mode: 'paper' | 'thesis
     }
     if (e.event === 'provider_limit') {
       const family = e.family as Family
-      say(e, 'galley', `is waiting out ${e.identity ?? FAMILY_NAMES[family] ?? family}'s usage limit (${Math.max(1, Math.round(Number(e.wait_ms) / 60000))} min), then carries on.`)
+      say(e, 'galley', `is waiting out ${e.identity ?? FAMILY_WORDS[family] ?? family}'s usage limit (${Math.max(1, Math.round(Number(e.wait_ms) / 60000))} min), then carries on.`)
       continue
     }
     if (e.event === 'note') {
@@ -241,7 +249,7 @@ function activity(s: PaperState, events: JournalEvent[], mode: 'paper' | 'thesis
   return out
 }
 
-function workingNotes(s: PaperState, config: { rounds?: number, literatureReview?: unknown, simulation?: unknown, datasets?: unknown[], materials?: { kind?: string }[], off?: string[], title?: string }, pdf = false): WorkingNote[] {
+function workingNotes(s: PaperState, config: { rounds?: number, literatureReview?: unknown, simulation?: unknown, datasets?: unknown[], materials?: { kind?: string }[], off?: string[], title?: string }, pdf = false, reviewer?: string): WorkingNote[] {
   const notes: WorkingNote[] = []
   const note = (key: string, label: string, text: string, seat: string, family: Family | null = null) => notes.push({ key, label, text, seat, family })
   if (!s.brief) note('start', 'Starting', 'The Author is reading your seed.', 'author')
@@ -261,7 +269,7 @@ function workingNotes(s: PaperState, config: { rounds?: number, literatureReview
   if (a?.plan.length) {
     const computed = Object.values(a.runs ?? {}).filter((r) => r.ok).length
     note('analysis', 'Analysis', [
-      `${plural(a.plan.length, 'analysis', 'analyses')} planned${a.reviewed ? `, reviewed by ${FAMILY_NAMES[a.reviewed.family] ?? a.reviewed.family}` : ', in review'}`,
+      `${plural(a.plan.length, 'analysis', 'analyses')} planned${a.reviewed ? `, reviewed by ${reviewer ?? FAMILY_WORDS[a.reviewed.family] ?? a.reviewed.family}` : ', in review'}`,
       ...(a.extracts?.length ? [`${a.extracts.filter((e) => e.ok).length} of ${a.extracts.length} extracts taken`] : []),
       ...(a.mode === 'code' ? [a.prepare?.ok ? 'shared preparation done' : 'shared preparation being written'] : []),
       `${computed} of ${a.plan.length} computed${a.notComputed?.length ? ` · ${a.notComputed.length} not computed` : ''}`,
@@ -349,11 +357,20 @@ export function liveView(dir: string, options: { limit?: number } = {}): LiveVie
     if (e.event === 'review' && e.family) lastAs[String(e.seat)] = e.family
     if (e.event === 'call' && e.seat === 'adjudicator' && e.model) adjudicatorModel = e.effort && e.family ? specIdentity({ family: e.family, model: e.model, effort: e.effort }) : e.model
   }
+  // The model the paper gives a seat: its routing's, or, without routing, the paper's model for the seat's family.
+  const seatModel = (seat: string, family: Family) => {
+    const slot = config.routing?.places[seat as Place]
+    const spec = config.routing ? (slot && slot !== 'independent' ? modelSpec(modelForPlace(config.routing, seat as Place)) : null) : specFor(config, family)
+    return spec?.family === family ? spec.model : undefined
+  }
   const member = (seat: string, family: Family | null) => {
     const assigned = config.routing && config.routing.places[seat as Place] && config.routing.places[seat as Place] !== 'independent' ? modelForPlace(config.routing, seat as Place).identity : null
     const independent = seat === 'adjudicator' && !assigned ? now.find((entry) => entry.seat === seat)?.model ?? adjudicatorModel : null
-    return { seat, name: seatName(seat), family, detail: assigned ?? independent ?? (family ? FAMILY_NAMES[family] : null) }
+    return { seat, name: seatName(seat), family, detail: assigned ?? independent ?? (family ? nameOr(seatModel(seat, family), family) : null) }
   }
+  // The statistician who reviewed the analysis: the model its call ran on, else the one the paper gives the checker.
+  const reviewed = s.analysis?.reviewed
+  const reviewer = reviewed && nameOr(events.findLast((e) => e.event === 'call' && e.behavior === 'analysis-review' && e.family === reviewed.family)?.model ?? seatModel('checker', reviewed.family), reviewed.family)
   const team = [
     ...(['author', 'checker', 'challenger', 'verifier'] as const).map((seat) => member(seat, config.seats[seat] ?? null)),
     ...config.referees.map((r) => member(r.seat, lastAs[r.seat] ?? (config.routing ? r.family : null))),
@@ -379,7 +396,7 @@ export function liveView(dir: string, options: { limit?: number } = {}): LiveVie
     sections,
     now,
     waiting,
-    notes: [...workingNotes(s, { ...config, rounds }, pdf), lastActivity(dir, running, now, s.outcome ?? null)],
+    notes: [...workingNotes(s, { ...config, rounds }, pdf, reviewer), lastActivity(dir, running, now, s.outcome ?? null)],
     activity: all.slice(-(options.limit ?? 400)),
     updated: updatedAt(dir),
     started: s.createdAt ?? null,
