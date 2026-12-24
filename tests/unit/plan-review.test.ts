@@ -33,6 +33,8 @@ const revision = {
   sections: [{ id: 'S1', title: 'Results', purpose: 'Shows the lifespans by soil volume and drought.', claim_ids: ['C1'], words: 600, figures: [] }],
   style: '', glossary: ['drought: a season below half the usual rain'],
 }
+/** The other reading family's answer when it confirms what it is shown. */
+const holds = { verdicts: [{ n: 1, holds: true, reason: 'It holds.' }] }
 
 describe('reading the plan before drafting', () => {
   it('has the author revise what a reading finds, reads it again, and lets drafting start once it holds', async () => {
@@ -41,9 +43,10 @@ describe('reading the plan before drafting', () => {
     const asked: string[] = []
     paper.ask = (async (o: { target: string }) => {
       asked.push(o.target)
+      if (o.target.startsWith('confirm-')) return holds
       if (o.target === 'revision-1') return { ...revision, answers: [{ id: 'R1.1', action: 'fixed', how: 'Drought is now part of the claim and the section.' }] }
       if (o.target.startsWith('reading-1:') && asked.filter((t) => t.startsWith('reading-1:')).length === 1) {
-        return { findings: [{ severity: 'P1', about: 'argument', where: 'C1', problem: 'Lifespan also turns on drought, which the claim leaves out.', fix: 'Account for drought.' }] }
+        return { findings: [{ category: '2', about: 'argument', where: 'C1', problem: 'Lifespan also turns on drought, which the claim leaves out.', fix: 'Account for drought.' }] }
       }
       return { findings: [] }
     }) as Paper['ask']
@@ -56,7 +59,7 @@ describe('reading the plan before drafting', () => {
     expect(asked).toContain('revision-1')
     expect(asked.filter((t) => t.startsWith('reading-2:'))).toHaveLength(2)
     expect(s.planReview).toMatchObject({ readings: 2, holds: true })
-    expect(s.planReview!.findings[0]).toMatchObject({ id: 'R1.1', severity: 'P1', answer: { action: 'fixed' } })
+    expect(s.planReview!.findings[0]).toMatchObject({ id: 'R1.1', category: 2, answer: { action: 'fixed' } })
     expect(s.plan!.thesis).toBe(revision.thesis)
     expect(s.claims[0].text).toBe('Soil volume sets lifespan once drought is accounted for.')
     expect(s.outline!.glossary).toEqual(['drought: a season below half the usual rain'])
@@ -73,9 +76,10 @@ describe('reading the plan before drafting', () => {
     const asked: { target: string; prompt: string }[] = []
     paper.ask = (async (o: { target: string; prompt: string }) => {
       asked.push(o)
+      if (o.target.startsWith('confirm-')) return holds
       if (o.target === 'revision-1') return { ...revision, answers: [{ id: 'R1.1', action: 'fixed', how: 'The direction now names drought.' }], direction: restated }
       if (o.target.startsWith('reading-1:') && asked.filter((x) => x.target.startsWith('reading-1:')).length === 1) {
-        return { findings: [{ severity: 'P1', about: 'argument', where: 'Selected direction', problem: 'The direction promises soil alone in every city.', fix: 'Narrow the direction to the thesis.' }] }
+        return { findings: [{ category: '2', about: 'argument', where: 'Selected direction', problem: 'The direction promises soil alone in every city.', fix: 'Narrow the direction to the thesis.' }] }
       }
       return { findings: [] }
     }) as Paper['ask']
@@ -103,15 +107,35 @@ describe('reading the plan before drafting', () => {
   it('stops after its last reading, leaves what still stands to the authors, and drafting goes ahead', async () => {
     const paper = planned()
     const s = paper.state
-    paper.ask = (async (o: { target: string }) => o.target.startsWith('revision-')
+    paper.ask = (async (o: { target: string }) => o.target.startsWith('confirm-') ? holds : o.target.startsWith('revision-')
       ? { ...revision, answers: [] }
-      : { findings: [{ severity: 'P0', about: 'definition', where: 'S1', problem: 'Lifespan is never defined.', fix: 'Define it.' }] }) as Paper['ask']
+      : { findings: [{ category: '3', about: 'definition', where: 'S1', problem: 'Lifespan is never defined.', fix: 'Define it.' }] }) as Paper['ask']
     await reviewPlan.ready(paper)[0].run()
 
     expect(s.planReview).toMatchObject({ readings: 3, holds: false })
     expect((s.authorNotes ?? []).filter((n) => n.behavior === 'plan-review').map((n) => n.text)).toEqual(expect.arrayContaining([expect.stringContaining('Lifespan is never defined.')]))
     expect(draft.ready(paper)).toHaveLength(1)
     expect(reviewPlan.ready(paper)).toEqual([])
+  })
+
+  it('drops a finding the other reading family does not confirm, and the plan holds as it was made', async () => {
+    const paper = planned()
+    const s = paper.state
+    const { checker, challenger } = paper.config.seats
+    const asked: { target: string; seat: string }[] = []
+    paper.ask = (async (o: { target: string; seat: string }) => {
+      asked.push(o)
+      if (o.target === `reading-1:${checker}`) return { findings: [{ category: '2', about: 'argument', where: 'C1', quote: 'Soil volume alone sets lifespan.', evidence: 'Shows the lifespans.', problem: 'Nothing in the plan supports "alone".', fix: 'Narrow C1.' }] }
+      if (o.target.startsWith('confirm-')) return { verdicts: [{ n: 1, holds: false, reason: 'The quoted purpose does not bear on what C1 rests on.' }] }
+      return { findings: [] }
+    }) as Paper['ask']
+    await reviewPlan.ready(paper)[0].run()
+
+    // The checker's finding goes to the challenger's family, and nothing is revised for it.
+    expect(asked.filter((o) => !o.target.startsWith('reading-'))).toEqual([expect.objectContaining({ target: `confirm-1:${checker}`, seat: 'challenger', family: challenger })])
+    expect(s.planReview).toEqual({ readings: 1, holds: true, findings: [] })
+    expect(s.claims[0].text).toBe('Soil volume alone sets lifespan.')
+    expect(s.notes.map((n) => n.text)).toEqual([expect.stringContaining('Nothing in the plan supports "alone".')])
   })
 
   it('records a plan no other family could read as unread, not as holding', async () => {
@@ -129,9 +153,10 @@ describe('reading the plan before drafting', () => {
     const paper = planned()
     const s = paper.state
     paper.ask = (async (o: { target: string }) => {
+      if (o.target.startsWith('confirm-')) return holds
       if (o.target === 'revision-1') return { ...revision, answers: [{ id: 'R1.1', action: 'fixed', how: 'C1 now rests only on the sheets the analysis covered.' }, { id: 'R1.2', action: 'rebutted', how: 'The analysis reads the window the claim names.' }] }
-      if (o.target === `reading-1:${paper.config.seats.checker}`) return { findings: [{ severity: 'P1', about: 'analysis', where: 'P1', problem: 'The analysis covers one sheet of three.', fix: 'Narrow C1.' }] }
-      if (o.target === `reading-1:${paper.config.seats.challenger}`) return { findings: [{ severity: 'P1', about: 'analysis', where: 'P2', problem: 'The analysis reads the wrong window.', fix: 'Read the switchover window.' }] }
+      if (o.target === `reading-1:${paper.config.seats.checker}`) return { findings: [{ category: '2', about: 'analysis', where: 'P1', problem: 'The analysis covers one sheet of three.', fix: 'Narrow C1.' }] }
+      if (o.target === `reading-1:${paper.config.seats.challenger}`) return { findings: [{ category: '1', about: 'analysis', where: 'P2', problem: 'The analysis reads the wrong window.', fix: 'Read the switchover window.' }] }
       return { findings: [] }
     }) as Paper['ask']
     await reviewPlan.ready(paper)[0].run()

@@ -231,6 +231,13 @@ export interface Disposition {
   verification?: { outcome: 'verified' | 'disagrees' | 'uncertain'; reason: string; family: Family; rechecked?: boolean }
 }
 
+/**
+ * How a defect breaks a paper, by the one rubric every reading of galley's own work uses (findings.ts): 1, it states
+ * something false; 2, it states as a finding what its evidence does not support; 3, it contradicts itself on a
+ * substantive point; 4, it leaves a reader unable to use a core part.
+ */
+export type Category = 1 | 2 | 3 | 4
+
 export interface Finding {
   id: string
   /** When it was raised. */
@@ -242,7 +249,14 @@ export interface Finding {
   family: Family
   model: string
   assignedModel?: import('./model-catalog.js').CatalogModel
+  /**
+   * A referee reports only what breaks the paper: critical when the paper states something false or unsupported
+   * (categories 1 and 2), material for a contradiction or a part a reader cannot use (3 and 4), and for what a person
+   * raises. A minor finding is an earlier engine's.
+   */
   severity: 'minor' | 'material' | 'critical'
+  /** How a referee's finding breaks the paper; a person's finding and an earlier engine's have none. */
+  category?: Category
   sectionId: string | null
   quote: string
   question: string
@@ -384,24 +398,32 @@ export interface DataAnalysis {
   environment?: Record<string, string>
 }
 
-/** A printing defect found in the typeset paper: by the reader (a model reading the pages) or by the mechanical check. */
-/** A problem a reading of the plan found before drafting, and how the author answered it. */
+/** What would break the paper a plan will produce, as a reading of the plan found it before drafting, and how the author answered it. */
 export interface PlanFinding {
   id: string
   reading: number
   family: Family
-  severity: 'P0' | 'P1'
+  category: Category
   about: 'argument' | 'definition' | 'analysis' | 'simulation' | 'evidence'
   /** The ids it concerns: claims, sections, analyses or simulations. */
   where: string
+  /** The words of the plan it concerns. */
+  quote: string
+  /** The words of the plan or its records that show it breaks. */
+  evidence: string
   problem: string
   fix: string
   answer?: { action: 'fixed' | 'rebutted'; how: string }
 }
 
-/** How much a defect matters to a reader: P0 and P1 are errors a reader would see, P2 and P3 are for a copy editor. */
+/**
+ * Whether a defect breaks the printed paper: P0 when it does, by the rubric every reading uses; P2 for what the checks
+ * fix that does not (a figure or table the text never refers to, a sentence about the paper's own making). P1 and P3
+ * are an earlier engine's. A paper is ready only with nothing but P2 and P3 left.
+ */
 export type Severity = 'P0' | 'P1' | 'P2' | 'P3'
 
+/** A printing defect found in the typeset paper: by the reader (a model reading the pages) or by the mechanical check. */
 export interface ProofDefect {
   page: number | null
   where: 'section text' | 'figure' | 'table' | 'equation' | 'references' | 'front matter' | 'appendix' | 'other'
@@ -409,7 +431,11 @@ export interface ProofDefect {
   problem: string
   fix: string
   by: 'reader' | 'check'
-  /** How much it matters. A defect an earlier engine recorded has none, and counts as serious. */
+  /** How it breaks the printed paper: 1, a printed value that is false; 4, a part a reader cannot use. None for what breaks nothing. */
+  category?: Category
+  /** The words that show it breaks: the table, figure or text it is at odds with, or what is printed in its place. */
+  evidence?: string
+  /** Whether it breaks the paper. A defect an earlier engine recorded may have none, and counts as breaking. */
   severity?: Severity
   /** The figure it was found in, when the check read that figure's own source. */
   figureId?: string

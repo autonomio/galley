@@ -1,5 +1,6 @@
 // Closing: calibrate the checks on planted defects, profile the finished
 // paper against the standard, typeset it, and mark it ready for submission.
+import { breaking } from '../findings.js'
 import type { Paper } from '../paper.js'
 import { BLUEPRINT, HOUSE, placeholderGuide, STYLE } from '../prompts.js'
 import { contentHash, typeset as render } from '../render.js'
@@ -94,14 +95,14 @@ ${order.map((it) => {
   },
 }
 
-/** Whether the referee loop has nothing left to do. */
+/** Whether the referee loop has nothing left to do: every finding settled, and the last round run or one that found nothing breaking. */
 export function reviewDone(paper: Paper): boolean {
   const s = paper.state
   if (!s.frame) return false
   if (paper.config.off.includes('referee')) return true
   if (s.findings.some((f) => !resolved(f) && f.assignee !== 'humans')) return false
   if (s.round >= paper.config.rounds) return true
-  return s.round >= 1 && !s.findings.some((f) => f.round === s.round && f.severity !== 'minor')
+  return s.round >= 1 && !s.findings.some((f) => f.round === s.round && breaking(f))
 }
 
 /** A claim's standing, weakest first: of two claims that say the same, the ledger keeps the stronger. */
@@ -290,8 +291,9 @@ export const ready: Behavior = {
       // Marked for this revision: a paper a person changed after it was marked is marked again once the gates hold on that.
       key: `ready:${contentHash(paper)}`, label: 'every gate on one revision',
       run: async () => {
-        // Ready only when the last reading of the typeset paper left nothing a reader would see as an error. Otherwise
-        // the run still ends, and says so: what is still open is on the sign-off sheet.
+        // Ready only when the last reading of the typeset paper left no confirmed breaking defect: the reader reports only
+        // what breaks the printed paper, and what another family did not confirm was dropped before anything changed.
+        // Otherwise the run still ends, and says so: what is still open is on the sign-off sheet.
         const open = paper.config.off.includes('proof') ? [] : (s.proof?.left ?? []).filter(serious)
         s.outcome = open.length ? 'finished_with_open_defects' : 'ready_for_submission'
         paper.journal({ event: 'outcome', outcome: s.outcome, ...(open.length ? { open: open.length } : {}) })

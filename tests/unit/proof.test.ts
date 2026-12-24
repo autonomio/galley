@@ -12,6 +12,8 @@ import { ledgerAppendix } from '../../src/engine/behaviors/common.js'
 
 let dir = ''
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
+/** A third family's answer when it confirms every defect it is shown. */
+const confirmed = { verdicts: [1, 2, 3].map((n) => ({ n, holds: true, reason: 'It holds.' })) }
 
 describe('what must never be printed', () => {
   it('finds placeholders, raw labels, unresolved references and blanks, and nothing in clean text', () => {
@@ -104,10 +106,10 @@ describe('the typeset review', () => {
     paper.settle(`typeset:${contentHash(paper)}`, 'done')
 
     const asked: string[] = []
-    paper.ask = (async (options: { seat: string }) => {
+    paper.ask = (async (options: { seat: string; target: string }) => {
       asked.push(options.seat)
-      return options.seat === 'checker'
-        ? { defects: [{ page: 2, where: 'section text', quote: 'as Figure ?? shows', problem: 'The figure reference did not resolve.', fix: 'Name the figure.', fix_in: 'prose' }] }
+      return options.target.endsWith(':confirm') ? confirmed : options.seat === 'checker'
+        ? { defects: [{ page: 2, where: 'section text', quote: 'as Figure ?? shows', evidence: 'as Figure ?? shows', problem: 'The figure reference did not resolve.', fix: 'Name the figure.', category: '4', fix_in: 'prose' }] }
         : { edits: [
           { defects: [1, 2], old: 'as Figure ?? shows', new: 'as Figure 1 shows [@caption2026]' },
           { defects: [1], old: 'The switch takes', new: 'The switch takes [@uncited2026]' },
@@ -115,7 +117,7 @@ describe('the typeset review', () => {
     }) as Paper['ask']
     await proof.ready(paper)[0].run()
 
-    expect(asked).toEqual(['checker', 'author'])
+    expect(asked).toEqual(['checker', 'challenger', 'author'])
     // A source cited only in a printed caption is already cited by the paper; an uncited source is still rejected.
     expect(s.passages.S1.text).toBe('The switch takes 422 ms, as Figure 1 shows [@caption2026].')
     expect(s.figures[0]).toMatchObject({ status: 'planned' })
@@ -146,11 +148,11 @@ describe('the typeset review', () => {
     paper.settle(`typeset:${contentHash(paper)}`, 'done')
     paper.ask = (async (options: { seat: string; target: string }) => options.target.endsWith(':ledger')
       ? { items: [] }
-      : options.seat === 'checker'
+      : options.target.endsWith(':confirm') ? confirmed : options.seat === 'checker'
         ? { defects: [
-          { page: 1, where: 'section text', quote: 'takes 422 ms', problem: 'At odds with Table 1.', fix: 'Say 420 ms.', severity: 'P1', fix_in: 'prose' },
-          { page: 1, where: 'section text', quote: 'reads 10 ms', problem: 'The unit is wrong.', fix: 'Say 10 s.', severity: 'P1', fix_in: 'prose' },
-          { page: 9, where: 'appendix', quote: 'always takes 200 ms', problem: 'The text reports 422 ms.', fix: 'Restate it.', severity: 'P1', fix_in: 'ledger' },
+          { page: 1, where: 'section text', quote: 'takes 422 ms', evidence: 'Table 1: 420 ms', problem: 'At odds with Table 1.', fix: 'Say 420 ms.', category: '1', fix_in: 'prose' },
+          { page: 1, where: 'section text', quote: 'reads 10 ms', evidence: 'Table 1: 10 s', problem: 'The unit is wrong.', fix: 'Say 10 s.', category: '1', fix_in: 'prose' },
+          { page: 9, where: 'appendix', quote: 'always takes 200 ms', evidence: 'The switch takes 422 ms.', problem: 'The text reports 422 ms.', fix: 'Restate it.', category: '1', fix_in: 'ledger' },
         ] }
         : { edits: [{ defects: [1], old: 'takes 422 ms', new: 'takes 420 ms' }, { defects: [2], old: 'reads 10 minutes', new: 'reads 10 s' }] }) as Paper['ask']
     await proof.ready(paper)[0].run()
@@ -179,14 +181,14 @@ describe('the typeset review', () => {
     // The told paper has been read through: it is proofread next.
     paper.settle('story:read:3', 'done')
     paper.settle(`typeset:${contentHash(paper)}`, 'done')
-    const asks: { seat: string; prompt: string }[] = []
-    paper.ask = (async (options: { seat: string; prompt: string }) => {
+    const asks: { seat: string; target: string; prompt: string }[] = []
+    paper.ask = (async (options: { seat: string; target: string; prompt: string }) => {
       asks.push(options)
-      return options.seat === 'checker'
+      return options.target.endsWith(':confirm') ? confirmed : options.seat === 'checker'
         ? { defects: [
-          { page: 3, where: 'figure', quote: 'Figure 1', problem: 'A label overlaps the axis.', fix: 'Move the label.', fix_in: 'figure' },
-          { page: 5, where: 'figure', quote: 'Figure 2', problem: 'The pooled bar is labelled differently from the caption.', fix: 'Label it as the caption does.', fix_in: 'figure' },
-          { page: 5, where: 'figure', quote: 'Figure 2', problem: 'The results section never calls out Figure 2.', fix: 'Refer to it there.', fix_in: 'prose' },
+          { page: 3, where: 'figure', quote: 'Figure 1', problem: 'A label overlaps the axis.', fix: 'Move the label.', category: '4', fix_in: 'figure' },
+          { page: 5, where: 'figure', quote: 'Figure 2', problem: 'The pooled bar is labelled differently from the caption.', fix: 'Label it as the caption does.', category: '1', fix_in: 'figure' },
+          { page: 5, where: 'figure', quote: 'Figure 2', problem: 'The results section never calls out Figure 2.', fix: 'Refer to it there.', category: '4', fix_in: 'prose' },
         ] }
         : { edits: [{ old: 'in the figure below', new: 'in Figure 2' }] }
     }) as Paper['ask']
@@ -197,8 +199,9 @@ describe('the typeset review', () => {
     // The missing callout goes to the figure's own section, not to the one that happens to print its number, and that
     // section's author is told the figures as the paper printed them.
     expect(asks.filter((a) => a.seat === 'author')).toHaveLength(1)
-    expect(asks[1].prompt).toContain('section S2 Results')
-    expect(asks[1].prompt).toContain('Figure 1: The model.\nFigure 2: The frequencies.')
+    const author = asks.find((a) => a.seat === 'author')!
+    expect(author.prompt).toContain('section S2 Results')
+    expect(author.prompt).toContain('Figure 1: The model.\nFigure 2: The frequencies.')
     expect(s.passages.S2.text).toBe('The frequencies are in Figure 2.')
   })
 
@@ -219,15 +222,15 @@ describe('the typeset review', () => {
     mkdirSync(paper.path('build'), { recursive: true })
     writeFileSync(paper.path('build', 'refs.json'), JSON.stringify([{ id: 'hu2021synthesis', type: 'chapter', title: 'Synthesis with Asymptotic Resource Bounds', 'container-title': 'Lecture Notes in Computer Science', page: '783-807' }]))
     const seats: string[] = []
-    paper.ask = (async (options: { seat: string }) => {
+    paper.ask = (async (options: { seat: string; target: string }) => {
       seats.push(options.seat)
-      return options.seat === 'checker'
-        ? { defects: [{ page: 9, where: 'references', quote: 'In Lecture Notes in Computer Science', problem: 'The Hu et al. entry names the series in place of the book.', fix: 'Name the book.', fix_in: 'other' }] }
+      return options.target.endsWith(':confirm') ? confirmed : options.seat === 'checker'
+        ? { defects: [{ page: 9, where: 'references', quote: 'In Lecture Notes in Computer Science', problem: 'The Hu et al. entry names the series in place of the book.', fix: 'Name the book.', category: '4', fix_in: 'other' }] }
         : { corrections: [{ defect: 1, id: 'hu2021synthesis', set: [{ field: 'container-title', value: 'Computer Aided Verification' }, { field: 'collection-title', value: 'Lecture Notes in Computer Science' }, { field: 'volume', value: '12759' }], remove: [] }] }
     }) as Paper['ask']
     await proof.ready(paper)[0].run()
 
-    expect(seats).toEqual(['checker', 'author'])
+    expect(seats).toEqual(['checker', 'challenger', 'author'])
     expect(s.works.W1.csl).toMatchObject({ 'container-title': 'Computer Aided Verification', 'collection-title': 'Lecture Notes in Computer Science' })
     // The volume is in neither the record's bibliographic fields nor the printed entry, so it is not set.
     expect(s.works.W1.csl!.volume).toBeUndefined()
