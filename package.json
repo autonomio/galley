@@ -45,7 +45,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "check": "npm run typecheck && npm test && npm run build",
-    "galley": "node dist/engine/cli.js"
+    "galley": "node dist/engine/cli.js",
+    "record:canary": "node tests/fixtures/canary-review/record.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.61.1",
