@@ -7,6 +7,7 @@ import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, 
 import type { ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream'
 import { defineConfig, type Connect, type Plugin } from 'vite'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from './src/core/software-subject.js'
 import { catalogRevision, modelCatalogPath, readModelCatalog, resolveRouting, restrictRouting } from './src/engine/model-catalog.js'
@@ -38,6 +39,39 @@ function paperForDocument(doc: string): string | null {
     if (name.toLowerCase().replace(/[^a-z0-9-]+/g, '-') === doc.toLowerCase() && existsSync(join(papers, name, 'state.json'))) return join(papers, name)
   }
   return null
+}
+
+// The project an editor document starts or shows: a seed document from before one-document projects has its paper
+// at <doc>-paper, and any other the paper paperForDocument finds, so status, choices and files find the same one.
+function projectOf(doc: string): string | null {
+  const legacy = join(papers, `${doc}-paper`)
+  return existsSync(join(legacy, 'state.json')) ? legacy : paperForDocument(doc)
+}
+
+/**
+ * An upload's name in the folder it is written to, its own even when another upload has the same one (survey.csv
+ * from two places), or the second would replace the first. Told apart whatever the case, as a disk may not.
+ */
+export function ownName(name: string, taken: Set<string>): string {
+  // Only characters a file name keeps, and never a name of dots, which is the folder itself or the one above it.
+  const safe = name.replace(/[^\w.-]+/g, '_').replace(/^\.+$/, '_')
+  const dot = safe.lastIndexOf('.')
+  const [stem, ext] = dot > 0 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, '']
+  let own = safe
+  for (let n = 2; taken.has(own.toLowerCase()); n++) own = `${stem}-${n}${ext}`
+  taken.add(own.toLowerCase())
+  return own
+}
+
+// A citation choice as state.json keeps it: the options it offers, and the answer once there is one.
+interface Choice { options?: { letter: string }[]; answered?: unknown }
+
+/** Whether an answer can close a choice: one still open, with only letters it offers, or auto, or none. Any other would close it with nothing chosen. */
+export function answerable(choice: Choice | undefined, answer: string): boolean {
+  if (!choice || choice.answered) return false
+  if (answer === 'auto' || answer === 'none') return true
+  const letters = answer.split(/[, ]+/).filter(Boolean)
+  return letters.length > 0 && letters.every((letter) => !!choice.options?.some((option) => option.letter === letter))
 }
 
 // Deleting a document deletes the project made from it: a run still going is
@@ -109,10 +143,11 @@ function proposalsPlugin(): Plugin {
           let body = ''
           req.on('data', (chunk) => { body += chunk })
           req.on('end', () => {
-            const { id, state } = JSON.parse(body || '{}')
+            let id: unknown, state: unknown
+            try { ({ id, state } = JSON.parse(body || '{}')) } catch { /* answered below, as a decision on nothing */ }
             const data = read()
             const proposal = data.proposals.find((p: { id: string }) => p.id === id)
-            if (!proposal || !['accepted', 'declined'].includes(state)) { res.statusCode = 404; res.end(); return }
+            if (!proposal || !['accepted', 'declined'].includes(String(state))) { res.statusCode = 404; res.end(); return }
             proposal.state = state
             writeFileSync(file, JSON.stringify(data, null, 2))
             res.setHeader('Content-Type', 'application/json')
@@ -189,9 +224,9 @@ function papersPlugin(): Plugin {
           const token = randomBytes(12).toString('hex')
           const zip = join(uploads, `${token}.zip`)
           const name = String(new URL(req.url || '/', 'http://localhost').searchParams.get('name') ?? '').replace(/\.zip$/i, '').replace(/[^\w.-]+/g, '_').slice(0, 120)
-          const out = createWriteStream(zip)
-          req.pipe(out)
-          out.on('finish', () => {
+          // Read only once all of it is on disk. An upload cut off, or one the disk cannot take, is answered and leaves no zip behind.
+          pipeline(req, createWriteStream(zip), (failed) => {
+            if (failed) { rmSync(zip, { force: true }); res.statusCode = 500; res.end('the world model could not be received'); return }
             execFile(process.execPath, [cli, 'world-model', zip, '--out', join(uploads, `${token}.json`), ...(name ? ['--name', name] : [])], { timeout: 900_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
               rmSync(zip, { force: true })
               if (error) { res.statusCode = 422; res.end(String(stderr || error.message).split('\n').filter(Boolean).at(-1) ?? 'the world model could not be read'); return }
@@ -216,16 +251,19 @@ function papersPlugin(): Plugin {
         const slug = slugPart
         if (!/^[a-z0-9][a-z0-9-]*$/i.test(slug)) { res.statusCode = 400; res.end('bad document name'); return }
         // One document, one project: the paper is written into the document it starts from, so its folder takes the
-        // document's name. A project started before this keeps its <name>-paper folder and is still found.
-        const legacy = join(papers, `${slug}-paper`)
-        const paperDir = existsSync(join(legacy, 'state.json')) ? legacy : join(papers, slug)
+        // document's name. A project started before this keeps its <name>-paper folder, and one the CLI made in a folder
+        // of its own name (Orchard Simulation, for orchard-simulation), and both are still found.
+        const paperDir = projectOf(slug) ?? join(papers, slug)
         if (sub === 'models' && req.method === 'POST') {
           // The project's model families, changed from its settings: a running paper deals its seats again at its next step.
           if (!existsSync(join(paperDir, 'paper.json'))) { res.statusCode = 404; res.end(); return }
           let body = ''
           req.on('data', (chunk) => { body += chunk })
           req.on('end', () => {
-            const families = (JSON.parse(body || '{}').families ?? []).filter((f: unknown) => ['claude', 'gpt', 'gemini'].includes(String(f)))
+            // A body that is not JSON, or families that are not a list, is answered like too few, never left without an answer.
+            let given: unknown
+            try { given = JSON.parse(body || '{}').families } catch { /* answered below */ }
+            const families = Array.isArray(given) ? given.filter((f: unknown) => ['claude', 'gpt', 'gemini'].includes(String(f))) : []
             if (families.length < 2) { res.statusCode = 400; res.end('choose at least two model families'); return }
             execFile(process.execPath, [cli, 'models', paperDir, families.join(',')], { timeout: 30_000 }, (error, stdout, stderr) => {
               if (error) { res.statusCode = 500; res.end(String(stderr || error.message)); return }
@@ -243,9 +281,15 @@ function papersPlugin(): Plugin {
             let body = ''
             req.on('data', (chunk) => { body += chunk })
             req.on('end', () => {
-              const { claimId, answer } = JSON.parse(body || '{}')
-              if (!/^C\d+$/.test(claimId) || !/^[a-z, ]+$|^(auto|none)$/.test(answer)) { res.statusCode = 400; res.end(); return }
-              const out = execFileSync(process.execPath, [cli, 'choose', paperDir, claimId, answer]).toString()
+              let claimId: unknown, answer: unknown, choice: Choice | undefined
+              try {
+                ({ claimId, answer } = JSON.parse(body || '{}'))
+                choice = JSON.parse(readFileSync(statePath, 'utf8')).choices?.[String(claimId)]
+              } catch { /* answered below */ }
+              if (!/^C\d+$/.test(String(claimId)) || typeof answer !== 'string' || !answerable(choice, answer)) { res.statusCode = 400; res.end(); return }
+              // An answer the engine refuses is answered too: a throw here, after the request, would take the server down.
+              let out: string
+              try { out = execFileSync(process.execPath, [cli, 'choose', paperDir, String(claimId), answer]).toString() } catch { res.statusCode = 500; res.end('the choice could not be recorded'); return }
               const state = JSON.parse(readFileSync(statePath, 'utf8'))
               const open = Object.values(state.choices ?? {}).filter((c: any) => !c.answered).length
               let running = false
@@ -342,11 +386,12 @@ function papersPlugin(): Plugin {
           }
           // Uploaded files are written under their own names for the engine to copy into the paper; links pass as they are.
           const inbox = join(tmpdir(), `galley-materials-${slug}-${stamp}`)
+          const inInbox = new Set<string>()
           for (const m of materials as { name?: string; url?: string; data?: string; private?: boolean }[]) {
             if (m.url && /^https?:\/\//i.test(m.url)) { args.push('--material', m.url); continue }
             if (!m.data || !m.name) continue
             mkdirSync(inbox, { recursive: true })
-            const file = join(inbox, m.name.replace(/[^\w.-]+/g, '_'))
+            const file = join(inbox, ownName(m.name, inInbox))
             writeFileSync(file, Buffer.from(m.data, 'base64'))
             args.push(m.private === false ? '--shared-material' : '--material', file)
           }
@@ -375,8 +420,9 @@ function papersPlugin(): Plugin {
             const files = (d.files ?? []).filter((f) => f.name && f.data)
             if (!files.length) continue
             mkdirSync(folder, { recursive: true })
+            const inFolder = new Set<string>()
             const names = files.map((f) => {
-              const name = f.name!.replace(/[^\w.-]+/g, '_')
+              const name = ownName(f.name!, inFolder)
               writeFileSync(join(folder, name), Buffer.from(f.data!, 'base64'))
               return name
             })
@@ -444,6 +490,25 @@ function sendFile(res: ServerResponse, file: string): void {
   createReadStream(file).on('error', () => res.destroy()).pipe(res)
 }
 
+/**
+ * A download's Content-Disposition. A header carries Latin-1 at most, and a folder's name can be any text: the name
+ * goes in full as UTF-8 in filename*, and as plain ASCII in filename for a browser that reads only that.
+ */
+export function attachment(name: string): string {
+  const plain = name.replace(/[^\x20-\x7e]|["\\]/g, '_')
+  const utf8 = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `attachment; filename="${plain}"; filename*=UTF-8''${utf8}`
+}
+
+/** The list of a project whose document is not in this editor (its outputs copied on their own): a page of links. */
+function listPage(doc: string, files: { path: string, size: number }[]): string {
+  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+  const href = (path: string) => `/papers/${encodeURIComponent(doc)}/${path.split('/').map(encodeURIComponent).join('/')}`
+  const rows = files.map((f) => `<li><a href="${esc(href(f.path))}">${esc(f.path)}</a> · ${f.size.toLocaleString('en-US')} bytes</li>`).join('')
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(doc)}: files</title><h1>${esc(doc)}</h1>`
+    + (files.length ? `<p><a href="/papers/${encodeURIComponent(doc)}.zip">Download everything</a></p><ul>${rows}</ul>` : '<p>Nothing here yet.</p>')
+}
+
 // A folder of out/, or all of it, as one zip made while it is sent, by the zip
 // the engine packs submission.zip with. It holds exactly the files the list
 // shows: zip left to walk a folder itself packs what a link in it points to,
@@ -465,7 +530,7 @@ function sendZip(res: ServerResponse, out: string, files: string[], name: string
   })
   res.on('close', () => zip.kill())
   res.setHeader('Content-Type', 'application/zip')
-  res.setHeader('Content-Disposition', `attachment; filename="${name}"`)
+  res.setHeader('Content-Disposition', attachment(name))
   res.setHeader('Cache-Control', 'no-store')
   // The zip is only whole once zip says so: a file it could not read cuts the
   // download off, so the browser reports it failed instead of saving half an archive.
@@ -484,11 +549,6 @@ function sendZip(res: ServerResponse, out: string, files: string[], name: string
 // served: the materials a person brought stay where they are.
 function paperFilesPlugin(): Plugin {
   const NAME = /^[a-z0-9][a-z0-9-]*$/i
-  // A seed document from before one-document projects has its paper at <doc>-paper.
-  const projectOf = (doc: string): string | null => {
-    const legacy = join(papers, `${doc}-paper`)
-    return existsSync(join(legacy, 'state.json')) ? legacy : paperForDocument(doc)
-  }
   const outOf = (doc: string): string | null => {
     const project = projectOf(doc)
     return project && existsSync(join(project, 'out')) ? realpathSync(join(project, 'out')) : null
@@ -513,6 +573,15 @@ function paperFilesPlugin(): Plugin {
         const doc = whole ? parts[0].slice(0, -4) : parts[0] ?? ''
         if (!NAME.test(doc)) { next(); return }
         if (parts.length === 1 && !whole) {
+          // The list opens in the editor, beside its document. A project whose document is not here still has a list:
+          // the editor would open another document in its place, and the list with it would not be this one's.
+          const alone = existsSync(join(dir, `${doc}.md`)) ? null : outOf(doc)
+          if (alone) {
+            res.setHeader('Content-Type', 'text/html; charset=utf-8')
+            res.setHeader('Cache-Control', 'no-store')
+            res.end(listPage(doc, listFiles(alone)))
+            return
+          }
           res.statusCode = 302
           res.setHeader('Location', `/?doc=${encodeURIComponent(doc)}&view=files`)
           res.end()
