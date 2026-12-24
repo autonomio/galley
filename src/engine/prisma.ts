@@ -222,6 +222,8 @@ export const PRISMA_PLACEHOLDERS: Record<string, string> = {
 }
 
 interface Figure { key: string; meaning: string; value: string }
+/** A declaration of nothing, in so many words. */
+const NOTHING = /^(?:none|none declared|nothing to declare|no|nil|n\/?a|not applicable)$/i
 const bare = (text: string) => text.trim().replace(/\.$/, '')
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
@@ -239,13 +241,18 @@ function figures(report: Report): Figure[] {
   const known = (e?: Element) => e?.status === 'complete' && firstLines(e)[0] ? bare(firstLines(e)[0]) : null
   const dated = texts(element('abstract-4', 2)).flatMap((t) => t.split('\n')).map((line) => line.match(/^(.+?): (last searched .+|last search date not recorded)$/)).filter((m): m is RegExpMatchArray => !!m).map((m) => `${m[1]} (${m[2]})`)
   const named = firstLines(element('abstract-4', 1))[0]?.replace(/^Sources searched:\s*/, '')
-  // A disclosure as Canary states it: its judgement, then what was said; one not disclosed says so. An author's own
-  // answer recorded with Canary follows Canary's note that the disclosure is missing, which is then not stated.
+  // A disclosure as Canary states it from the authors' declaration recorded with it: what was said, after its
+  // judgement where that adds to it ("Not registered", "None declared" alone where the words only repeat it); one not
+  // disclosed says so. An author's own answer follows Canary's note that the disclosure is missing, which is then not
+  // stated.
   const disclosed = (e?: Element) => {
     const lines = e && answered(e.status) ? firstLines(e).filter((line) => !/ was not disclosed\. Record it as disclosure:\S+$/.test(line)) : []
     return lines.length ? lines.map((line) => {
       const m = line.match(/^([^:]{2,40}):\s*(.+)$/)
-      return !m ? bare(line) : m[1] === 'Stated' || m[1] === 'Registered' ? bare(m[2]) : `${m[1]}. ${bare(m[2])}`
+      if (!m) return bare(line)
+      const [, judgement, said] = m
+      if (judgement === 'Stated' || judgement === 'Registered') return bare(said)
+      return NOTHING.test(bare(said)) || plainWords(bare(said)) === plainWords(judgement) ? judgement : `${judgement}. ${bare(said)}`
     }).join('; ') : 'not disclosed'
   }
   const outcomes = texts(element('abstract-8', 2)).map((t) => t.match(/^([\s\S]*): (\d[\d,]* stud(?:y|ies)), (\d[\d,]* participants?|participant total unknown)\./)).filter((m): m is RegExpMatchArray => !!m)

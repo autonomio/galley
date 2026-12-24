@@ -21,7 +21,9 @@ const passage = (text: string) => ({ text, evidence: ['/methods'], supplier: 'ru
 const element = (status: string, requirement: string, ...texts: string[]) => ({ requirement, basis: texts.length ? 'saved_run' : 'not_recorded', status, location: texts.length ? '#answer' : null, passages: texts.map(passage) })
 const item = (id: string, title: string, heading: string, status: string, ...elements: ReturnType<typeof element>[]) => ({ id, title, heading, reader_question: '', status, elements, missing_elements: [], see_also: [] })
 const UNKNOWN = 'Unknown for 11 included reports.\nThe saved methods appendix records no distinct-study count.\n11 papers were reviewed. A paper count is not a study count.'
-const checklist = (studies: 'counted' | 'unknown') => ({
+/** Canary's words for a declaration the authors recorded with it (disclosures.statement_lines). */
+const said = (heading: string, text: string) => `${heading}: ${text}`
+const checklist = (studies: 'counted' | 'unknown', declared = false) => ({
   title: { text: null, description: null, systematic: false, unfinished: [] },
   availability: [], selection_summary: ['Canary assessed 90 of the 4,200 records it found.'],
   counts: [{ label: 'Unique candidate records', value: 4200, evidence: '/coverage/discovered_candidates' }, { label: 'Included reports', value: 11, evidence: '/methods/study_count' }, { label: 'Reviewed publications', value: 11, evidence: '/coverage/reviewed_papers' }, { label: 'Included studies', value: studies === 'counted' ? 11 : null, evidence: '/methods/study_count' }, { label: 'Participants', value: null, evidence: null }],
@@ -41,6 +43,12 @@ const checklist = (studies: 'counted' | 'unknown') => ({
       element('complete', 'Communicate certainty in the evidence wherever results are reported.', 'Survival: shown in the synthesis, the evidence summary table and the abstract.')),
     item('23b', 'Limitations of the evidence', 'Discussion', 'missing', element('missing', 'Discuss any limitations of the evidence included in the review.')),
     item('23c', 'Limitations of the review methods', 'Discussion', 'partial', element('partial', 'Discuss any limitations of the review processes used.', 'Only 90 of 4200 discovered publications were assessed.')),
+    ...(declared ? [
+      item('24a', 'Registration', 'Registration and protocol', 'complete', element('complete', 'Provide registration information for the review.', `Registration · ${said('Registered', 'PROSPERO CRD42026000001')}`)),
+      item('25', 'Support', 'Other information', 'complete', element('complete', 'Describe sources of financial or non-financial support for the review.', `Financial and other support · ${said('Stated', 'The review received no funding.')}`)),
+      item('26', 'Competing interests', 'Other information', 'complete', element('complete', 'Declare any competing interests of review authors.', `Competing interests · ${said('None declared', 'none')}`)),
+      item('27', 'Availability of data, code and other materials', 'Other information', 'complete', element('complete', 'Report which materials are publicly available and where they can be found.', `Data extracted from included studies · ${said('Publicly available', 'https://osf.io/abcde')}`)),
+    ] : []),
     item('24c', 'Amendments', 'Registration and protocol', 'complete', element('complete', 'Describe and explain any amendments to information provided at registration or in the protocol.', 'No amendments were made.')),
     item('abstract-2', 'Objectives', 'PRISMA for Abstracts', 'complete', element('complete', 'State the main review question or objective.', 'How does soil volume affect street-tree survival?')),
     item('abstract-4', 'Information sources', 'PRISMA for Abstracts', 'complete', element('complete', 'Name the information sources.', 'Sources searched: OpenAlex.'), element('complete', 'Give the last search date for each source.', 'OpenAlex: last searched 2026-12-23')),
@@ -50,8 +58,13 @@ const checklist = (studies: 'counted' | 'unknown') => ({
       element('missing', 'Give the total number of participants.', studies === 'counted' ? 'No participant total: no included study records participants.' : 'Unknown, because the number of included studies is unknown.\n11 papers were reviewed. A paper count is not a study count.'),
       element('partial', 'Summarise relevant study characteristics.', 'Street trees in temperate cities.')),
     item('abstract-9', 'Limitations', 'PRISMA for Abstracts', 'partial', element('partial', 'Describe limitations of the included evidence.', 'Most included studies are from temperate cities.')),
-    item('abstract-11', 'Funding', 'PRISMA for Abstracts', 'missing', element('missing', 'Identify the primary funding source for the review.', 'Funding was not disclosed. Record it as disclosure:support.')),
-    item('abstract-12', 'Registration', 'PRISMA for Abstracts', 'missing', element('missing', 'Name the register.', 'Registration was not disclosed. Record it as disclosure:registration.'), element('missing', 'Give the registration number.', 'Registration was not disclosed. Record it as disclosure:registration.')),
+    ...(declared ? [
+      item('abstract-11', 'Funding', 'PRISMA for Abstracts', 'complete', element('complete', 'Identify the primary funding source for the review.', said('Stated', 'The review received no funding.'))),
+      item('abstract-12', 'Registration', 'PRISMA for Abstracts', 'complete', element('complete', 'Name the register.', said('Registered', 'PROSPERO CRD42026000001')), element('complete', 'Give the registration number.', said('Registered', 'PROSPERO CRD42026000001'))),
+    ] : [
+      item('abstract-11', 'Funding', 'PRISMA for Abstracts', 'missing', element('missing', 'Identify the primary funding source for the review.', 'Funding was not disclosed. Record it as disclosure:support.')),
+      item('abstract-12', 'Registration', 'PRISMA for Abstracts', 'missing', element('missing', 'Name the register.', 'Registration was not disclosed. Record it as disclosure:registration.'), element('missing', 'Give the registration number.', 'Registration was not disclosed. Record it as disclosure:registration.')),
+    ]),
   ],
 })
 
@@ -86,7 +99,8 @@ const passageOf = (sectionId: string, text: string) => ({ sectionId, text, revis
 const sectionOf = (id: string, title: string) => ({ id, title, purpose: '', claimIds: [], words: 300, figureIds: [] })
 
 function reviewPaper(): Paper {
-  const p = Paper.create(join(dir, 'p'), 'seed', { literatureReview: 'load-bearing', authors: [{ name: 'Ada Lovelace', affiliation: 'Engines Co' }], editorDir: join(dir, 'docs') })
+  const p = Paper.create(join(dir, 'p'), 'seed', { literatureReview: 'load-bearing', authors: [{ name: 'Ada Lovelace', affiliation: 'Engines Co' }], editorDir: join(dir, 'docs'),
+    declarations: { funding: 'The review received no funding.', competing_interests: 'none', registration: 'PROSPERO CRD42026000001', availability: 'The data extracted from the included studies are at https://osf.io/abcde.' } })
   const s = p.state
   s.literature = {
     question: 'How does soil volume affect street-tree survival?', status: 'done', key: 'r1', searchedOn: '2026-12-23', models: { research: 'gpt-6.1-sol', audit: 'gpt-6-astra' },
@@ -129,7 +143,7 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
   let p: Paper
   beforeAll(async () => {
     stubCanary()
-    served = checklist('counted')
+    served = checklist('counted', true)
     p = reviewPaper()
     p.state.frame!.abstract = RATED
     await typeset(p)
@@ -169,6 +183,15 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
     // The certainty is communicated wherever results are reported: the abstract, the section that states the finding
     // and the evidence summary.
     expect(entry(p, '22').elements[2].places).toEqual(['Abstract, p. 1', expect.stringMatching(/^Section 2 Discussion, p\. \d+$/), expect.stringMatching(/^Appendix B, p\. \d+$/)])
+  })
+
+  it('places each declaration the paper prints, and fills the abstract\'s funding and registration from those recorded with Canary', () => {
+    expect(entry(p, '24a').elements[0].places).toEqual([expect.stringMatching(/^Registration and protocol, p\. \d+$/)])
+    expect(entry(p, '25').elements[0].places).toEqual([expect.stringMatching(/^Funding, p\. \d+$/)])
+    expect(entry(p, '26').elements[0].places).toEqual([expect.stringMatching(/^Competing interests, p\. \d+$/)])
+    expect(entry(p, '27').elements[0].places).toEqual([expect.stringMatching(/^Data and code availability, p\. \d+$/)])
+    expect(entry(p, 'abstract-12')).toMatchObject({ canary: 'complete', status: 'complete' })
+    expect(fillPlaceholders('Funding: {{prisma.funding}}. Registration: {{prisma.registration}}.', productionRecord(p)).text).toBe('Funding: The review received no funding. Registration: PROSPERO CRD42026000001.')
   })
 
   it('never raises a status above Canary\'s', () => {
