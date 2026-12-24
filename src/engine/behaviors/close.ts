@@ -276,8 +276,9 @@ export const ready: Behavior = {
     return [{
       key: 'ready:paper', label: 'every gate on one revision',
       run: async () => {
-        // Ready only when the last reading of the typeset paper left nothing a reader would see as an error. Otherwise
-        // the run still ends, and says so: what is still open is on the sign-off sheet.
+        // Ready only when the last reading of the typeset paper left no confirmed breaking defect: the reader reports only
+        // what breaks the printed paper, and what another family did not confirm was dropped before anything changed.
+        // Otherwise the run still ends, and says so: what is still open is on the sign-off sheet.
         const open = paper.config.off.includes('proof') ? [] : (s.proof?.left ?? []).filter(serious)
         s.outcome = open.length ? 'finished_with_open_defects' : 'ready_for_submission'
         paper.journal({ event: 'outcome', outcome: s.outcome, ...(open.length ? { open: open.length } : {}) })

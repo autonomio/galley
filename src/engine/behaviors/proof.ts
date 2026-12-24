@@ -1,15 +1,18 @@
 // The typeset review. Once the paper is typeset, a family other than the
 // author's reads it as a reader will: every page, as an image where that family
-// can see one and as text in any case, alongside checks for what must never
-// reach a page (placeholders, raw labels, unresolved references, blanks left for
-// someone to fill). A defect in the prose goes back to the author, a defect in a
-// figure goes back to the figure, an entry of the claim ledger at odds with the
-// text is restated as the text states it, and the paper is typeset and read
-// again. What the agents cannot fix is listed in the sign-off sheet.
+// can see one and as text in any case, for what breaks the printed paper,
+// alongside checks for what must never reach a page (placeholders, raw labels,
+// unresolved references, blanks left for someone to fill). A third family
+// confirms what the reader reports before anything is changed. A defect in the
+// prose goes back to the author, a defect in a figure goes back to the figure,
+// an entry of the claim ledger at odds with the text is restated as the text
+// states it, and the paper is typeset and read again. What the agents cannot fix
+// is listed in the sign-off sheet.
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { blockText, sourceDigest, type PrintedBlock } from '../blocks.js'
+import { breakingRubric, confirmBreaking, REPORT_BREAKING } from '../findings.js'
 import { reviewBlocks } from '../literature.js'
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
@@ -18,7 +21,7 @@ import { availabilityBlock, contentHash, FIGURE_WIDTHS, printedSections, TABLE_L
 import type { Behavior } from '../scheduler.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
 import { applyExact, citedKeys, squash } from '../text.js'
-import type { ProofDefect, Work } from '../types.js'
+import type { Category, ProofDefect, Work } from '../types.js'
 import { reviewDone } from './close.js'
 import { activeClaims, live, manuscriptBlock, noteForAuthors, seatFamily, sectionText, setClaim } from './common.js'
 import { storyReadDone } from './story.js'
@@ -82,7 +85,8 @@ const WHERE = ['section text', 'figure', 'table', 'equation', 'references', 'fro
  * system writes from its records (the review's protocol, the availability statement), the claim ledger, or else none.
  */
 const FIX_IN = ['prose', 'figure', 'layout', 'generated', 'ledger', 'other'] as const
-const SEVERITY = ['P0', 'P1', 'P2', 'P3'] as const
+/** What the printed pages are read for, of the four ways a paper breaks: a printed value that is false, and a part a reader cannot use. */
+const PRINTED = ['1', '4'] as const
 /** Where a defect is not in the body's text: no section's words are on its page. */
 const BACK = ['appendix', 'references', 'front matter']
 /** A defect in how a table or a figure sits on its page, however a reader classed it. */
@@ -256,37 +260,37 @@ export const proof: Behavior = {
           behavior: 'proof', target: hash, seat: 'checker', family: checker, images: seesImages ? pages.images : undefined,
           prompt: `${HOUSE}
 
-You are the production editor. Below is the typeset paper as a reader will see it${seesImages ? ': its pages are attached as images, in order, and the text of each page follows' : pages.text.length ? ': the text of each printed page follows' : ': the text it was typeset from follows'}. Report every defect a reader would notice in how it is printed:
-- text not meant to be printed: placeholders, template syntax, raw labels or cross-references, working notes, blanks left for someone to fill;
-- cross-references that point to the wrong section, figure, table or equation, and figures or tables the text never refers to;
-- equations that did not render, or render as code;
-- figures whose text is a placeholder, garbled, overlapping, cut off or too small to read, or that do not show what their caption says;
-- tables that overflow the page or break apart;
-- an entry of the claim ledger appendix that says something the printed text does not (a result it does not report, a method it does not carry out);
-- missing, duplicated or misnumbered headings; a reference list with broken entries.
-Do not judge the science, the argument or the prose style; other steps do that. A figure or table set at the top or bottom of a page, with the text running on around it and past it, sits where typeset papers place them: do not report its position. The byline, affiliations and date are as the authors gave them: do not report them. For each defect give page, where (${WHERE.join(', ')}), quote (the exact printed text it concerns, or the figure's or the table's number), problem, fix (what the printed page should show instead), severity and fix_in.
-severity: P0 when the page prints what must never be printed (an instruction, a working note, a placeholder, a raw label) or states something wrong; P1 when a reader would see an error: text overprinted or cut off, a table or a caption apart from its body, a broken cross-reference, a garbled reference entry, an author's name printed wrongly or in two forms, a statement at odds with a table or figure of the paper; P2 for what a careful copy editor would fix; P3 for a matter of taste. A paragraph, a table or a reference entry that runs on onto the next page is printed as typeset papers are: P3 at most.
-fix_in: prose when the words of a section must change, also when what a section says disagrees with a table or figure it describes; figure when the figure itself must be drawn again; layout when a table, a figure or its caption does not fit its page (overprinted, cut off, run past the page, apart from its caption); generated for the words of a part the system writes from its records (the literature review's protocol, the data and code availability statement, the production record); ledger for an entry of the claim ledger; other for anything else (references, front matter). If the paper prints cleanly, return no defects.
+You are the production editor. Below is the typeset paper as a reader will see it${seesImages ? ': its pages are attached as images, in order, and the text of each page follows' : pages.text.length ? ': the text of each printed page follows' : ': the text it was typeset from follows'}. Read it for what breaks the printed paper.
+${breakingRubric('the printed paper')}
+The referees have judged the science and the argument; of the four, the printed pages are read for two:
+- 1, a printed value that is false: a number, interval, direction or comparison at odds with a table or a figure of the paper, a figure or a table that shows other than its caption or the text says, or an entry of the claim ledger appendix that says something the printed text does not (a result it does not report, a method it does not carry out);
+- 4, a part a reader cannot use: text that must never be printed (placeholders, template syntax, raw labels or cross-references, working notes, blanks left for someone to fill), a cross-reference to a section, figure, table or equation that is not there or is the wrong one, an equation that did not render or renders as code, a figure whose text is a placeholder or is garbled, overprinted, cut off or too small to read, a table that runs off its page or breaks apart so it cannot be read, a heading with nothing under it, a citation printed as a raw key or a broken mark.
+A figure or table set at the top or bottom of a page, with the text running on around it and past it, sits where typeset papers place them, and a paragraph, a table or a reference entry that runs on onto the next page is printed as typeset papers are: neither breaks anything. The byline, affiliations and date are as the authors gave them: do not report them.
+${REPORT_BREAKING}
+For each defect give page, where (${WHERE.join(', ')}), quote (the exact printed text it concerns, or the figure's or the table's number), evidence (the printed words that show it breaks: the table, figure or text it is at odds with, or what is printed in its place), problem, fix (what the printed page should show instead), category (1 or 4) and fix_in.
+fix_in: prose when the words of a section must change, also when what a section says disagrees with a table or figure it describes; figure when the figure itself must be drawn again; layout when a table, a figure or its caption does not fit its page (overprinted, cut off, run past the page, apart from its caption); generated for the words of a part the system writes from its records (the literature review's protocol, the data and code availability statement, the production record); ledger for an entry of the claim ledger; other for anything else (references, front matter).
 
 ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page}`).join('\n\n') : source}`,
-          schema: obj({ defects: arr(obj({ page: int(), where: enm([...WHERE]), quote: str(), problem: str(), fix: str(), severity: enm([...SEVERITY]), fix_in: enm([...FIX_IN]) })) }),
+          schema: obj({ defects: arr(obj({ page: int(), where: enm([...WHERE]), quote: str(), evidence: str(), problem: str(), fix: str(), category: enm([...PRINTED]), fix_in: enm([...FIX_IN]) })) }),
         })
-        const defects: Found[] = (reply.defects ?? []).map((d: any) => ({ page: Number(d.page) || null, where: d.where, quote: String(d.quote ?? ''), problem: String(d.problem ?? ''), fix: String(d.fix ?? ''), by: 'reader' as const, severity: SEVERITY.includes(d.severity) ? d.severity : 'P1', fixIn: FIX_IN.includes(d.fix_in) ? d.fix_in : 'other' }))
+        const read: Found[] = (reply.defects ?? []).map((d: any) => ({ page: Number(d.page) || null, where: d.where, quote: String(d.quote ?? ''), evidence: String(d.evidence ?? ''), problem: String(d.problem ?? ''), fix: String(d.fix ?? ''), by: 'reader' as const, category: Number(d.category) as Category, severity: 'P0' as const, fixIn: FIX_IN.includes(d.fix_in) ? d.fix_in : 'other' }))
+        // Nothing is changed for what the reader found until a family other than the reader's and the author's confirms it.
+        const defects = await confirmBreaking(paper, { behavior: 'proof', target: `${hash}:confirm`, finder: checker, paper: 'the printed paper' }, read)
         // What no page may show is checked mechanically too, in the printed text and in every figure's source.
         const printed = pages.text.length ? pages.text.join('\n') : source
         for (const d of printedDefects(printed)) {
           if (defects.some((x) => x.quote.includes(d.quote))) continue
           const inProse = !!sectionOf(paper, d.context, record)
-          defects.push({ page: null, where: inProse ? 'section text' : 'other', quote: d.context, problem: d.problem, fix: 'remove it, or write what it stands for', by: 'check', severity: 'P0', fixIn: inProse ? 'prose' : 'other' })
+          defects.push({ page: null, where: inProse ? 'section text' : 'other', quote: d.context, problem: d.problem, fix: 'remove it, or write what it stands for', by: 'check', category: 4, severity: 'P0', fixIn: inProse ? 'prose' : 'other' })
         }
         for (const fig of s.figures.filter((f) => f.status === 'rendered' && f.source)) {
-          for (const d of printedDefects(fig.source!)) defects.push({ page: null, where: 'figure', quote: fig.caption.slice(0, 80), problem: `${d.problem} in the figure: ${d.quote}`, fix: 'draw the figure with the value itself', by: 'check', severity: 'P0', figureId: fig.id, fixIn: 'figure' })
+          for (const d of printedDefects(fig.source!)) defects.push({ page: null, where: 'figure', quote: fig.caption.slice(0, 80), problem: `${d.problem} in the figure: ${d.quote}`, fix: 'draw the figure with the value itself', by: 'check', category: 4, severity: 'P0', figureId: fig.id, fixIn: 'figure' })
         }
         // The text never doubts itself or talks about its own making: each such sentence goes, and what it said is kept
-        // for the authors beside the text.
+        // for the authors beside the text. Such a sentence breaks nothing a reader needs, so one left does not hold the paper.
         for (const sec of s.outline?.sections ?? []) {
           for (const sentence of selfTalk(sectionText(paper, sec.id), !!s.brief?.aboutSystem)) {
-            defects.push({ page: null, where: 'section text', quote: sentence, problem: 'The text doubts itself or remarks on how it was produced or reviewed.', fix: 'Remove the sentence, or state the point it makes about the work plainly without the remark.', by: 'check', severity: 'P1', fixIn: 'prose' })
+            defects.push({ page: null, where: 'section text', quote: sentence, problem: 'The text doubts itself or remarks on how it was produced or reviewed.', fix: 'Remove the sentence, or state the point it makes about the work plainly without the remark.', by: 'check', severity: 'P2', fixIn: 'prose' })
             noteForAuthors(paper, { sectionId: sec.id, quote: '', text: `Taken out of the text: "${sentence}"`, kind: 'caution', seat: 'checker', family: checker, behavior: 'proof' })
           }
         }

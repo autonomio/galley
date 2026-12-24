@@ -415,7 +415,11 @@ export interface PlanFinding {
   answer?: { action: 'fixed' | 'rebutted'; how: string }
 }
 
-/** How much a defect matters to a reader: P0 and P1 are errors a reader would see, P2 and P3 are for a copy editor. */
+/**
+ * Whether a defect breaks the printed paper: P0 when it does, by the rubric every reading uses; P2 for what the checks
+ * fix that does not (a figure or table the text never refers to, a sentence about the paper's own making). P1 and P3
+ * are an earlier engine's. A paper is ready only with nothing but P2 and P3 left.
+ */
 export type Severity = 'P0' | 'P1' | 'P2' | 'P3'
 
 /** A printing defect found in the typeset paper: by the reader (a model reading the pages) or by the mechanical check. */
@@ -426,7 +430,11 @@ export interface ProofDefect {
   problem: string
   fix: string
   by: 'reader' | 'check'
-  /** How much it matters. A defect an earlier engine recorded has none, and counts as serious. */
+  /** How it breaks the printed paper: 1, a printed value that is false; 4, a part a reader cannot use. None for what breaks nothing. */
+  category?: Category
+  /** The words that show it breaks: the table, figure or text it is at odds with, or what is printed in its place. */
+  evidence?: string
+  /** Whether it breaks the paper. A defect an earlier engine recorded may have none, and counts as breaking. */
   severity?: Severity
   /** The figure it was found in, when the check read that figure's own source. */
   figureId?: string
