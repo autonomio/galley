@@ -362,7 +362,10 @@ function commit(paper: Paper, texts: Map<string, string>, before: Map<string, st
       const section: Section = { id, title: 'Limitations', purpose: 'The limits of the work, each stated once.', claimIds: [], words: words(text), figureIds: [], role: 'limitations' }
       s.outline!.sections.push(section)
       setPassage(paper, id, text, by, 'the limits of the work, stated in one place')
-    } else if (s.outline!.sections.some((sec) => sec.id === id)) setPassage(paper, id, text, by, `told: ${behavior.replace(/^story-/, '')}`)
+    } else if (s.outline!.sections.some((sec) => sec.id === id)) {
+      // An empty reply keeps the section's text: telling the paper again never takes a section's words away.
+      if (text.trim()) setPassage(paper, id, text, by, `told: ${behavior.replace(/^story-/, '')}`)
+    }
   }
 }
 

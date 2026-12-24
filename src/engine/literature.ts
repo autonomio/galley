@@ -255,7 +255,7 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
   let audited = 0
   for (const finding of answer.claims ?? []) {
     const assessment = String(checks.get(finding.id)?.assessment ?? '')
-    // Only a finding the independent audit upheld as stated comes into the paper. One it never checked has no verdict to
+    // Only a finding the audit upheld as stated comes into the paper. One it never checked has no verdict to
     // rest a verified citation on, and one it upheld in part would be stated whole: both stay out, as rejected ones do.
     if (!/^supported$/i.test(assessment)) continue
     // Every passage Canary quoted from a source for this finding, so the citation carries what the finding states, and
@@ -280,7 +280,7 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
       id: nextId(s.claims.map((c) => c.id), 'C'), text: tidy(String(finding.text)), kind: 'background', seedQuote: '', origin: 'review',
       need: 'external', loadBearing: false, dependsOn: [], status: 'supported',
       uncertainty: ['low', 'moderate', 'high'].includes(uncertainty ?? '') ? uncertainty : 'moderate',
-      history: [{ at: new Date().toISOString(), behavior: 'literature-review', from: '', to: tidy(String(finding.text)), reason: `finding ${finding.id} of Canary run ${lit.key}; independent audit: ${assessment}` }],
+      history: [{ at: new Date().toISOString(), behavior: 'literature-review', from: '', to: tidy(String(finding.text)), reason: `finding ${finding.id} of Canary run ${lit.key}; audit: ${assessment}` }],
     }
     s.claims.push(claim)
     claimIds.push(claim.id)

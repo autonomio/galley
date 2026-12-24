@@ -95,6 +95,24 @@ describe('the limits of a paper that is the literature review', () => {
     expect(s.passages.S3.text).toContain(limit)
   })
 
+  it('keeps the section as it stands when the story replies with no limitations', async () => {
+    const paper = reviewPaper()
+    const s = paper.state
+    const limit = 'One model screened the records and extracted the findings.'
+    s.outline = { sections: [{ id: 'S1', title: 'Results', purpose: '', claimIds: [], words: 300, figureIds: [] }, { id: 'S2', title: 'Limitations', purpose: '', claimIds: [], words: 250, figureIds: [], role: 'limitations' }], style: '', glossary: [] }
+    s.passages = {
+      S1: { sectionId: 'S1', text: 'Larger soil volumes are associated with higher survival.', revisions: [], checked: 'faithful' },
+      S2: { sectionId: 'S2', text: limit, revisions: [], checked: 'unchecked' },
+    }
+    s.frame = { title: 'Soil Volume and Street-Tree Survival', abstract: 'A', keywords: [], limitations: '', opens: '' }
+    s.round = paper.config.rounds
+    paper.settle('named:works', 'done')
+    s.authorNotes = [{ id: 'N1', sectionId: null, quote: '', text: limit, kind: 'limitation', seat: 'galley', family: null, behavior: 'literature-review', at: '' }]
+    paper.ask = (async (options: { seat: string }) => options.seat === 'checker' ? { parts: [{ id: 'S2', verdict: 'kept', what: '' }] } : { edits: [], limitations: '' }) as Paper['ask']
+    await storyCaveats.ready(paper)[0].run()
+    expect(s.passages.S2.text).toBe(limit)
+  })
+
   it('points the abstract to the section that states them, and to none before one does', () => {
     const paper = reviewPaper()
     const s = paper.state
