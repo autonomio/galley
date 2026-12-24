@@ -53,7 +53,7 @@ function literatureBlock(paper: Paper): string {
   const findings = s.claims.filter((c) => c.origin === 'review' && c.status !== 'dropped')
   return [
     `THE LITERATURE REVIEW (Canary, ${lit.searchedOn}): "${lit.question}". ${lit.counts?.reviewed ?? 0} publications read in full and included.`,
-    `Its findings, each with the sources it rests on:\n${findings.map((c) => `- ${c.text}${c.uncertainty ? ` (uncertainty ${c.uncertainty})` : ''} ${keys(c.id).join(' ')}`).join('\n') || '(none)'}`,
+    `Its findings, each with the sources it rests on:\n${findings.map((c) => `- ${c.text}${c.uncertainty ? ` (the audit's uncertainty grade for this claim alone: ${c.uncertainty})` : ''} ${keys(c.id).join(' ')}`).join('\n') || '(none)'}`,
     lit.gaps?.length ? `Where the studies are silent:\n${lit.gaps.map((g) => `- ${g}`).join('\n')}` : '',
     lit.contradictions?.length ? `Where the studies disagree:\n${lit.contradictions.map((k) => `- ${k}`).join('\n')}` : '',
   ].filter(Boolean).join('\n\n')
