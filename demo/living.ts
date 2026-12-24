@@ -43,6 +43,8 @@ type State = 'running' | 'waiting' | 'paused' | 'ready'
 export type Arrival = 'height' | 'fade' | 'none'
 
 const POLL_MS = 2500
+// A document that is no paper is asked again less and less often, at most this far apart.
+const IDLE_MS = 40_000
 const STAGES: Record<string, string> = { seed: 'Seed', aim: 'Aim', substance: 'Materials', plan: 'Plan', evidence: 'Evidence', draft: 'Draft', review: 'Review', finish: 'Finish', thesis: 'Thesis', test: 'Test', brief: 'Brief' }
 const INITIALS: Record<string, string> = { author: 'A', checker: 'C', challenger: 'Ch', verifier: 'V', adjudicator: 'Ad', referee: 'R', methods: 'M', field: 'F', citations: 'Ci', editor: 'E', galley: 'G', human: 'Y' }
 // How far apart faces stack in the margin when several work on one passage.
@@ -112,6 +114,13 @@ function depart(node: HTMLElement, how: Arrival): void {
   window.setTimeout(done, 1500)
 }
 
+// How many new elements are being filled right now (keyed). A list filled
+// inside an element that is itself arriving arrives with it: measured and
+// opened on its own, its rows were measured while their element was not yet
+// on the page, or held that element to a height without them, and stayed
+// shut until they appeared whole at the end.
+let filling = 0
+
 /**
  * Keep `parent`'s children in step with `items`, by key: an element whose item
  * is still there is updated in place, a new item gets a new element, and the
@@ -129,14 +138,17 @@ export function keyed<T>(parent: HTMLElement, items: T[], key: (item: T) => stri
     const k = key(item)
     wanted.add(k)
     let node = existing.get(k)
+    const fresh = !node
     if (!node) { node = make(item); node.dataset.key = k; made.push(node) }
-    update(node, item)
     while (cursor && cursor !== node && cursor.classList.contains('is-leaving')) cursor = cursor.nextElementSibling as HTMLElement | null
     if (cursor === node) cursor = cursor.nextElementSibling as HTMLElement | null
     else parent.insertBefore(node, cursor)
+    // On the page before it is filled, so whatever is measured in it is laid out.
+    if (fresh) filling++
+    try { update(node, item) } finally { if (fresh) filling-- }
   }
   for (const [k, node] of existing) if (!wanted.has(k)) depart(node, how)
-  arrive(made, how)
+  arrive(made, filling ? 'none' : how)
 }
 
 /** Keys made unique: a seat can work on several sections at once, so the second of a key gets `#1`, and so on. */
@@ -167,7 +179,11 @@ export function livingPaper(store: DocumentStore, link?: Router): EditorPlugin {
     let slug: string | null = null
     let live: Live | null = null
     let timer = 0
-    let polling = false
+    // The document whose read is under way. Per document: a read still out
+    // for the one open before held back every poll of the next.
+    let polling: string | null = null
+    // Reads in a row that found no paper here.
+    let misses = 0
     // Whether Activity is open is the link's to say, so it opens for whoever opens the link.
     let open = false
     let paneDrawn = false
@@ -271,14 +287,27 @@ export function livingPaper(store: DocumentStore, link?: Router): EditorPlugin {
       paneDrawn = false
     }
 
+    // The open document is read until another is opened, whatever a read
+    // brings: polling that ended at the first miss left a document opened
+    // just after its paper started (no run state yet) on the seed for good,
+    // and one 503 stopped a live paper until it was reopened.
     async function poll(): Promise<void> {
       const at = slug
-      if (!at || polling) return
-      polling = true
+      if (!at || polling === at) return
+      polling = at
+      let wait = POLL_MS
       try {
         const res = await fetch(`/api/galley-live/${encodeURIComponent(at)}`, { cache: 'no-store' })
         if (at !== slug) return
-        if (!res.ok) { stop(); return }
+        // No paper here, or none yet: nothing to show, and another look later.
+        if (res.status === 404) {
+          stop()
+          wait = Math.min(POLL_MS * 2 ** misses++, IDLE_MS)
+          return
+        }
+        // A passing failure keeps what is shown.
+        if (!res.ok) return
+        misses = 0
         live = await res.json() as Live
         draw()
         // The text and its threads as the paper has them now, merged with the writer's own work.
@@ -289,8 +318,11 @@ export function livingPaper(store: DocumentStore, link?: Router): EditorPlugin {
       } catch (error) {
         console.warn('[galley] the paper could not be read:', error)
       } finally {
-        polling = false
-        if (at === slug && live) timer = window.setTimeout(() => { void poll() }, POLL_MS)
+        if (polling === at) polling = null
+        if (at === slug) {
+          window.clearTimeout(timer)
+          timer = window.setTimeout(() => { void poll() }, wait)
+        }
       }
     }
 
@@ -478,6 +510,7 @@ export function livingPaper(store: DocumentStore, link?: Router): EditorPlugin {
     const offOpen = editor.on('open', ({ slug: opened }) => {
       stop()
       slug = opened
+      misses = 0
       void poll()
     })
     const offLayout = editor.on('layout', () => drawMarks())
