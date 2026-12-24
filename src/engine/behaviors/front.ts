@@ -249,9 +249,12 @@ export const selectDirection: Behavior = {
     return [{
       key: 'select-direction:seed', label: 'one direction',
       run: async () => {
-        // Never the challenger's family: the one who proposed the directions does not pick among them.
+        // Never the challenger's family: the one who proposed the directions does not pick among them. Where the checker
+        // sits on that family too (with two families on, say), the author's family picks.
+        const challenger = seatFamily(paper, 'challenger')
+        const seat = seatFamily(paper, 'checker') === challenger && seatFamily(paper, 'author') !== challenger ? 'author' : 'checker'
         const reply = await paper.ask<any>({
-          behavior: 'select-direction', target: 'seed', seat: 'checker', family: seatFamily(paper, 'checker'),
+          behavior: 'select-direction', target: 'seed', seat, family: seatFamily(paper, seat),
           prompt: `${HOUSE}
 
 ${BLUEPRINT}

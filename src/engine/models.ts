@@ -5,7 +5,7 @@
 // Canary calls it, Antigravity with a single-tool agent file.
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Ajv } from 'ajv'
@@ -316,22 +316,33 @@ export interface CallOptions {
   web?: boolean
 }
 
+/**
+ * A number of the run's own production filled into a prompt (its hours, calls or tokens so far) differs between a run
+ * and a replay of it that asks the same. Filled in as counter(key, value), it is sent as its value and keyed as its
+ * placeholder, so the replay finds the answer the run got.
+ */
+const COUNTER = /\u2063\{\{([A-Za-z0-9_.]+)\}\}=([^\u2063]*)\u2063/g
+export const counter = (key: string, value: string | number) => `\u2063{{${key}}}=${value}\u2063`
+/** A prompt as the model reads it: every counter as its value. */
+export const asSent = (prompt: string) => prompt.replace(COUNTER, '$2')
+
 export function requestKey(spec: ModelSpec, prompt: string, schema: Schema, images: string[] = [], web = false): string {
   // An image is part of the request by its content, so a changed page never replays an old answer.
   const seen = images.map((path) => existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : path)
-  return createHash('sha256').update(JSON.stringify({ spec, prompt, schema, ...(seen.length ? { images: seen } : {}), ...(web ? { web } : {}) })).digest('hex').slice(0, 32)
+  return createHash('sha256').update(JSON.stringify({ spec, prompt: prompt.replace(COUNTER, '{{$1}}'), schema, ...(seen.length ? { images: seen } : {}), ...(web ? { web } : {}) })).digest('hex').slice(0, 32)
 }
 
 /** One answer from one model. An identical earlier request replays from the cache. */
 export async function callModel(options: CallOptions): Promise<CallResult> {
-  const { spec, prompt, schema } = options
-  const key = requestKey(spec, prompt, schema, options.images, options.web)
+  const { spec, schema } = options
+  const key = requestKey(spec, options.prompt, schema, options.images, options.web)
+  const prompt = asSent(options.prompt)
   if (options.cacheDir) {
     const hit = join(options.cacheDir, `${key}.json`)
-    if (existsSync(hit)) {
-      const saved = JSON.parse(readFileSync(hit, 'utf8'))
-      if (saved.delivery?.mode !== 'files' || validateFileAnswer(schema, saved.data)) return { ...saved, cached: true }
-    }
+    // An entry cut short, by a write that was interrupted, is no answer: the request is made again and its answer replaces it.
+    let saved: any = null
+    try { saved = existsSync(hit) ? JSON.parse(readFileSync(hit, 'utf8')) : null } catch { /* asked again below */ }
+    if (saved && (saved.delivery?.mode !== 'files' || validateFileAnswer(schema, saved.data))) return { ...saved, cached: true }
   }
   const cwd = mkdtempSync(join(tmpdir(), 'galley-call-'))
   const started = Date.now()
@@ -342,8 +353,12 @@ export async function callModel(options: CallOptions): Promise<CallResult> {
         : await callAgy(spec, prompt, schema, cwd, timeoutMs)
     const result: CallResult = { ...answer, ms: Date.now() - started, spec, cached: false }
     if (options.cacheDir) {
+      // Written whole or not at all, so an interrupted write never leaves an entry cut short.
       mkdirSync(options.cacheDir, { recursive: true })
-      writeFileSync(join(options.cacheDir, `${key}.json`), JSON.stringify(result))
+      const path = join(options.cacheDir, `${key}.json`)
+      const temp = `${path}.${randomUUID()}.tmp`
+      writeFileSync(temp, JSON.stringify(result))
+      renameSync(temp, path)
     }
     return result
   } finally {

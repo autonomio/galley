@@ -13,6 +13,13 @@ afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 const claim = (id: string, status: Claim['status'], text: string): Claim => ({ id, text, kind: 'background', seedQuote: '', origin: 'system', need: 'external', loadBearing: false, dependsOn: [], status, history: [] })
 
 describe('reconciling the ledger', () => {
+  it('takes a claim\'s typeset mathematics only when no word or number was added, dropped or changed', () => {
+    expect(sameWords('the cost grows as log2(n) for 40 rows', 'the cost grows as $\\log_2(n)$ for 40 rows')).toBe(true)
+    expect(sameWords('the cost grows as log2(n) for 40 rows', 'the cost never grows as $\\log_2(n)$ for 40 rows')).toBe(false)
+    expect(sameWords('the cost grows as log2(n) for 40 rows', 'the cost grows as $\\log_2(n)$ for 90 rows')).toBe(false)
+    expect(sameWords('the cost grows as log2(n) for 40 rows', 'the cost grows as $\\log_2(n)$ rows')).toBe(false)
+  })
+
   it('keeps the stronger of two claims that say the same, and typesets mathematics without changing a word', async () => {
     expect(sameWords('a tree T_A of rows', 'a tree $T_A$ of rows') && sameWords('soft choice <1-p, p>', 'soft choice $\\langle 1-p, p \\rangle$')).toBe(true)
     expect(sameWords('a tree T_A of rows', 'a forest $T_A$ of rows')).toBe(false)

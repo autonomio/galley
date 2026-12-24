@@ -1,12 +1,12 @@
 // A paper on disk: its seed, its state, its journal and every model call it
 // made. Writes are atomic, so a run that dies resumes from the last settled step.
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { applyFamilies, defaultConfig, FAMILY_NAMES, familiesOn, lightSpecFor, specFor, type PaperConfig } from './config.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject, type SoftwareRole } from '../core/software-subject.js'
 import { adjudicatorModel, modelForPlace, modelSpec, readModelCatalog, resolveRouting, restrictRouting, specIdentity, SLOTS, type CatalogModel, type Place } from './model-catalog.js'
-import { callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
+import { asSent, callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
 import type { Schema } from './schema.js'
 import type { Family, Note, Outcome, PaperState, Seat } from './types.js'
 
@@ -38,6 +38,10 @@ function writeJsonAtomic(path: string, value: unknown): void {
   const temp = `${path}.${process.pid}.tmp`
   writeFileSync(temp, JSON.stringify(value, null, 2) + '\n')
   renameSync(temp, path)
+}
+
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
 }
 
 export interface AskOptions {
@@ -240,6 +244,36 @@ export class Paper {
     return paper
   }
 
+  /** The other live process that holds a paper for writing, if one does. */
+  static holder(dir: string): number | null {
+    let pid = 0
+    try { pid = Number(readFileSync(join(dir, 'run.lock'), 'utf8')) } catch { return null }
+    return Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid) ? pid : null
+  }
+
+  /**
+   * Hold a paper for writing, so one process saves its state at a time: a second process saving from its own copy would
+   * replace the first one's work. A run holds it from start to end; a person's answer or a typesetting, for its moment.
+   * Null while another live process holds it; a hold whose process is gone is taken over. Returns the release.
+   */
+  static hold(dir: string): (() => void) | null {
+    const path = join(dir, 'run.lock')
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        writeFileSync(path, String(process.pid), { flag: 'wx' })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        if (Paper.holder(dir)) return null
+        rmSync(path, { force: true })
+        continue
+      }
+      const release = () => { try { if (readFileSync(path, 'utf8') === String(process.pid)) rmSync(path, { force: true }) } catch { /* released already */ } }
+      process.once('exit', release)
+      return () => { process.removeListener('exit', release); release() }
+    }
+    return null
+  }
+
   static readConfig(dir: string): PaperConfig {
     const path = join(dir, 'paper.json')
     const overrides: Partial<PaperConfig> = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}
@@ -283,6 +317,9 @@ export class Paper {
   }
 
   save(): void {
+    // A process that does not hold the paper never saves over the one that does.
+    const holder = Paper.holder(this.dir)
+    if (holder) throw new Error(`${this.dir} is being written by another galley process (pid ${holder}); this change was not saved.`)
     writeJsonAtomic(this.path('state.json'), this.state)
   }
 
@@ -365,7 +402,7 @@ export class Paper {
         }
         const message = error instanceof Error ? error.message : String(error)
         mkdirSync(this.path('calls'), { recursive: true })
-        writeJsonAtomic(this.path('calls', file), { behavior: options.behavior, target: options.target, seat: options.seat, spec, prompt: options.prompt, error: message })
+        writeJsonAtomic(this.path('calls', file), { behavior: options.behavior, target: options.target, seat: options.seat, spec, prompt: asSent(options.prompt), error: message })
         this.journal({ event: 'call_failed', behavior: options.behavior, target: options.target, seat: options.seat, family, model: spec.model, effort: spec.effort, error: message, call: file })
         throw error instanceof ModelFailure || error instanceof RateLimited ? error : new ModelFailure(message)
       }
@@ -374,7 +411,7 @@ export class Paper {
       mkdirSync(this.path('calls'), { recursive: true })
       writeJsonAtomic(this.path('calls', file), {
         behavior: options.behavior, target: options.target, seat: options.seat, spec,
-        prompt: options.prompt, output: result.data, usage: result.usage, ms: result.ms, cached: result.cached,
+        prompt: asSent(options.prompt), output: result.data, usage: result.usage, ms: result.ms, cached: result.cached,
         ...(result.delivery ? { delivery: result.delivery } : {}),
       })
       this.journal({

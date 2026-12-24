@@ -16,6 +16,8 @@ export interface Target {
   skip?: () => void
   /** Long work outside the models (a Canary review): it runs alongside the rest of the paper instead of holding it up. */
   background?: boolean
+  /** Whether this target may be given up, where that differs from its behavior: a required behavior's improvement pass. */
+  improver?: boolean
 }
 
 export interface Behavior {
@@ -37,7 +39,7 @@ export interface Behavior {
 export class Stalled extends Error {}
 
 export interface RunOptions {
-  /** Stop after this behavior has settled (for proving one rung at a time). */
+  /** Stop after this behavior has settled, running nothing after it in the ladder (for proving one rung at a time). */
   until?: string
   log?: (line: string) => void
   /**
@@ -51,7 +53,8 @@ export interface RunOptions {
 const SYNC_EVERY_MS = 8_000
 
 async function runTarget(paper: Paper, behavior: Behavior, target: Target, log: (line: string) => void): Promise<void> {
-  const limit = behavior.attempts ?? (behavior.improver ? 2 : 3)
+  const improver = target.improver ?? behavior.improver
+  const limit = behavior.attempts ?? (improver ? 2 : 3)
   for (;;) {
     const attempt = (paper.state.attempts[target.key] ?? 0) + 1
     paper.state.attempts[target.key] = attempt
@@ -68,21 +71,21 @@ async function runTarget(paper: Paper, behavior: Behavior, target: Target, log: 
       const message = error instanceof Error ? error.message : String(error)
       paper.journal({ event: 'failed', behavior: behavior.id, target: target.key, attempt, error: message })
       log(`✗ ${behavior.id}: ${target.label}: ${message.slice(0, 300)}`)
-      if (error instanceof RateLimited) {
-        // An outage is not the work failing: it does not use up an attempt.
+      const limited = error instanceof RateLimited
+      if (limited) {
+        // An outage is not the work failing: it does not use up an attempt. A required step waits for the provider in a
+        // paused paper; an improvement, its limits waited out already, goes without it like one that keeps failing.
         paper.state.attempts[target.key] = attempt - 1
         paper.save()
-        throw new Stalled(`provider limits did not clear: ${message}`)
-      }
-      if (attempt < limit) {
+        if (!improver) throw new Stalled(`provider limits did not clear: ${message}`)
+      } else if (attempt < limit) {
         // A model that just failed gets a moment before the next attempt, so one bad minute does not use up every attempt.
         if (error instanceof ModelFailure) await new Promise((resolve) => setTimeout(resolve, attempt * 30_000))
         continue
-      }
-      if (!behavior.improver) throw new Stalled(`${behavior.id} failed ${attempt} times on ${target.label}: ${message}`)
+      } else if (!improver) throw new Stalled(`${behavior.id} failed ${attempt} times on ${target.label}: ${message}`)
       target.skip?.()
       paper.settle(target.key, 'skipped')
-      paper.note(behavior.id, `${target.label} was skipped after ${attempt} attempts: ${message.slice(0, 300)}`)
+      paper.note(behavior.id, `${target.label} was skipped ${limited ? 'as provider limits did not clear' : `after ${attempt} attempts`}: ${message.slice(0, 300)}`)
       return
     }
   }
@@ -99,6 +102,9 @@ export function branch(ladder: Behavior[], mode: Mode = 'paper'): Behavior[] {
 export async function runPaper(paper: Paper, ladder: Behavior[], options: RunOptions = {}): Promise<string | undefined> {
   const log = options.log ?? ((line: string) => console.log(line))
   const behaviors = branch(ladder, paper.config.mode)
+  // A run told to stop at a behavior never starts one after it, even once that behavior has nothing left to do.
+  const last = options.until ? behaviors.findIndex((b) => b.id === options.until) : behaviors.length - 1
+  if (last < 0) throw new Error(`There is no behavior ${options.until} to stop at: galley ladder lists them.`)
   paper.say = log
   paper.ladder = behaviors.map(({ id, stage, improver, title }) => ({ id, stage, improver, title }))
   // Anyone watching sees the run under way from its start, not from its first call.
@@ -122,7 +128,7 @@ export async function runPaper(paper: Paper, ladder: Behavior[], options: RunOpt
   const syncing = options.sync ? setInterval(sync, SYNC_EVERY_MS) : null
   syncing?.unref()
   try {
-    return await scan(paper, behaviors, options, log, sync)
+    return await scan(paper, behaviors.slice(0, last + 1), options, log, sync)
   } finally {
     clearInterval(heartbeat)
     if (syncing) clearInterval(syncing)

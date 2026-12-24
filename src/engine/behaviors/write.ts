@@ -91,7 +91,14 @@ ${section.id === REVIEW_SECTION ? `\n${literatureBlock(paper)}\n\n${REVIEW_SECTI
 Return markdown (the section body), used_claims (ids of the claims you stated) and notes.`,
             schema: obj({ markdown: str(), used_claims: arr(str()), notes: arr(obj({ quote: str(), note: str() })) }),
           })
+          // A section a person wrote while it was being drafted is theirs: the draft is not used.
+          if (s.passages[section.id]) {
+            paper.note('draft', `${section.id} was written in the editor while it was being drafted; that text stands.`)
+            return
+          }
           const { text, dropped } = dropUnknownCitations(String(reply.markdown ?? '').trim(), knownKeys(paper))
+          // A draft with no text is no draft: the step fails, and is tried again, rather than settle with no passage.
+          if (!text) throw new Error(`the draft of ${section.id} came back empty`)
           if (dropped.length) paper.note('draft', `${section.id}: removed citations to unknown keys ${[...new Set(dropped)].join(', ')}`)
           setPassage(paper, section.id, text, { kind: 'agent', family, model: paper.modelFor({ seat: 'author', family }).model, seat: 'author', behavior: 'draft' }, 'first draft')
           // The caution the text leaves out goes beside it, for the authors.
@@ -135,7 +142,9 @@ Claims and evidence for this section:
 ${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTION || (paper.config.literatureReview === 'load-bearing' && paper.state.literature?.status === 'done') ? `\n\nThis section reports a systematic review. Each citation's passage is an excerpt of the full text the review read, and the review's independent audit checked every finding against those texts: report a miscite only when a passage is about something else or contradicts the sentence, not because the excerpt leaves out a detail the finding states. Besides its findings the section may state the review's method, disagreements and open questions as given here:\n${literatureBlock(paper)}` : ''}`,
             schema: obj({ issues: arr(obj({ problem: enm(['overclaim', 'unsupported', 'miscite', 'contradiction', 'style']), severity: enm(['minor', 'material']), old: str(), new: str() })) }),
           })
-          let next = text
+          // The fixes go into the section as it stands now: a person may have changed it while the check ran.
+          const current = sectionText(paper, section.id)
+          let next = current
           let applied = 0
           let missed = 0
           for (const issue of reply.issues ?? []) {
@@ -145,7 +154,7 @@ ${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTI
             applied++
           }
           const { text: clean } = dropUnknownCitations(next, knownKeys(paper))
-          if (clean !== text) setPassage(paper, section.id, clean, { kind: 'agent', family, model: paper.modelFor({ seat: 'checker', family }).model, seat: 'checker', behavior: 'fidelity' }, `fidelity: ${applied} fixes`)
+          if (clean !== current) setPassage(paper, section.id, clean, { kind: 'agent', family, model: paper.modelFor({ seat: 'checker', family }).model, seat: 'checker', behavior: 'fidelity' }, `fidelity: ${applied} fixes`)
           s.passages[section.id].checked = missed ? 'changes_requested' : 'faithful'
           if (missed) paper.journal({ event: 'fidelity_unanchored', section: section.id, count: missed })
           paper.save()

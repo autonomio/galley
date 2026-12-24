@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { adjudicate, handleFinding } from '../../src/engine/behaviors/review.js'
+import { selectDirection } from '../../src/engine/behaviors/front.js'
 import { adjudicatorFor, applyFamilies, defaultConfig } from '../../src/engine/config.js'
+import { readModelCatalog, resolveRouting, restrictRouting } from '../../src/engine/model-catalog.js'
 import { Paper } from '../../src/engine/paper.js'
 import type { Finding } from '../../src/engine/types.js'
 
@@ -24,6 +26,25 @@ describe('model families', () => {
   it('keeps Claude writing when Gemini is off, and GPT checks', () => {
     const c = dealt(['claude', 'gpt'])
     expect(c.seats).toEqual({ author: 'claude', checker: 'gpt', challenger: 'gpt', verifier: 'gpt' })
+  })
+
+  it('never lets the family that proposed the directions choose among them, nor a judging role run on the author\'s model', async () => {
+    const c = applyFamilies({ ...defaultConfig(), seats: { author: 'claude', checker: 'gemini', challenger: 'gemini', verifier: 'gemini' } })
+    expect([c.seats.checker, c.seats.challenger]).toEqual(['gpt', 'gemini'])
+
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const routing = resolveRouting(readModelCatalog(join(dir, 'catalog.json')))
+    const apart = restrictRouting({ ...routing, places: { ...routing.places, checker: 'primary', adjudicator: 'primary' } })
+    expect([apart.places.checker, apart.places.adjudicator]).toEqual(['secondary', 'independent'])
+
+    // With two families on, the checker sits with the challenger: the author's family chooses.
+    const paper = Paper.create(join(dir, 'p'), 'seed', { families: ['claude', 'gpt'] })
+    paper.state.ideaReview = { verdict: 'reformulate', factors: [], weakest: 'early', ceiling: '', summary: '' }
+    paper.state.directions = [{ id: 'D1', title: 'One', question: '', shift: '', opens: '', residue: '' }]
+    const seats: string[] = []
+    paper.ask = (async (options: { seat: string; family: string }) => { seats.push(`${options.seat} ${options.family}`); return { choice: 'D1', reason: 'Lifts the weakest factor.' } }) as Paper['ask']
+    await selectDirection.ready(paper)[0].run()
+    expect(seats).toEqual(['author claude'])
   })
 
   it('needs two families, and settles disputes only with a third', () => {

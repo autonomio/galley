@@ -135,10 +135,22 @@ export function modelForPlace(routing: ModelRouting, place: Place): CatalogModel
   return model
 }
 
+/** Whatever the assignments say, no role that judges the Author's work runs on the Author's own model. */
+function apartFromAuthor(routing: ModelRouting): ModelRouting {
+  const author = routing.places.author as Slot
+  const shared = placeKeys.filter((place) => place !== 'author' && routing.places[place] === author)
+  if (!shared.length) return routing
+  const slots = (routing.enabled ?? SLOTS).filter((slot) => slot !== author)
+  const other = slots.find((slot) => routing.slots[slot].provider !== routing.slots[author].provider) ?? slots[0]
+  const places = { ...routing.places }
+  for (const place of shared) places[place] = place === 'adjudicator' ? 'independent' : other
+  return { ...routing, places }
+}
+
 /** Apply an explicit project family choice to its saved model assignments. */
 export function restrictRouting(routing: ModelRouting, families?: readonly Family[]): ModelRouting {
   validateRouting(routing)
-  if (!families) return routing
+  if (!families) return apartFromAuthor(routing)
   const enabled = SLOTS.filter((slot) => families.includes(modelSpec(routing.slots[slot]).family))
   const provider = (slot: Slot) => routing.slots[slot].provider
   if (new Set(enabled.map(provider)).size < 2) throw new Error('Choose at least two model families assigned to slots in Settings → Models.')

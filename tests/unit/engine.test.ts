@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { softwareSubject, softwareSubjectFromSeed } from '../../src/core/software-subject.js'
 import { Paper } from '../../src/engine/paper.js'
-import { resetHintMs } from '../../src/engine/models.js'
+import { RateLimited, resetHintMs } from '../../src/engine/models.js'
 import { buildManuscript, fillPlaceholders, importEditorEdits, syncEditor } from '../../src/engine/render.js'
 import { runPaper, Stalled, type Behavior } from '../../src/engine/scheduler.js'
 import { obj, str } from '../../src/engine/schema.js'
@@ -491,6 +491,32 @@ describe('scheduler', () => {
     expect(skipped).toBe(true)
     expect(paper.state.settled).toEqual({ 'flaky:1': 'skipped', 'after:1': 'done' })
     expect(paper.state.notes[0].text).toMatch(/skipped after 2 attempts/)
+  })
+
+  it('goes on without an improvement whose provider limits never cleared, and gives up a required behavior\'s improvement pass', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const skipped: string[] = []
+    const limited: Behavior = {
+      id: 'limited', stage: 'truth', improver: true, title: 'waits out a limit',
+      ready: () => [{ key: 'limited:1', label: 'x', run: async () => { throw new RateLimited('usage limit reached') }, skip: () => { skipped.push('limited') } }],
+    }
+    const framed: Behavior = {
+      id: 'framed', stage: 'manuscript', improver: false, title: 'required, with a pass that may be given up',
+      ready: () => [{ key: 'framed:final', label: 'y', improver: true, run: async () => { throw new Error('no frame') }, skip: () => { skipped.push('framed') } }],
+    }
+    await runPaper(paper, [limited, framed], { log: () => {} })
+    expect([paper.state.settled, skipped]).toEqual([{ 'limited:1': 'skipped', 'framed:final': 'skipped' }, ['limited', 'framed']])
+  })
+
+  it('starts nothing after the behavior a run stops at, even once that behavior is settled', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const ran: string[] = []
+    const step = (id: string): Behavior => ({ id, stage: 'skeleton', improver: false, title: id, ready: () => [{ key: `${id}:1`, label: id, run: async () => { ran.push(id) } }] })
+    await runPaper(paper, [step('extract'), step('position')], { until: 'extract', log: () => {} })
+    await runPaper(paper, [step('extract'), step('position')], { until: 'extract', log: () => {} })
+    expect(ran).toEqual(['extract'])
   })
 
   it('pauses, resumably, when a required behavior keeps failing', async () => {
