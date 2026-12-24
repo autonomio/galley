@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { applyFamilies, defaultConfig, familiesOn, lightSpecFor, specFor, type PaperConfig } from './config.js'
+import { applyFamilies, defaultConfig, FAMILY_NAMES, familiesOn, lightSpecFor, specFor, type PaperConfig } from './config.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject, type SoftwareRole } from '../core/software-subject.js'
 import { adjudicatorModel, modelForPlace, modelSpec, readModelCatalog, resolveRouting, restrictRouting, specIdentity, SLOTS, type CatalogModel, type Place } from './model-catalog.js'
 import { callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
@@ -64,6 +64,27 @@ export interface InFlight {
   what: string
   started: number
   family?: Family
+}
+
+/** A line of the journal, as it is written. */
+export interface JournalLine { at: string, event: string, [key: string]: any }
+
+/** The newest wait of one kind since the last call or settled step, with when it ends, while it lasts. */
+function lastWait(events: JournalLine[], kind: string, now: number): { e: JournalLine, until: string } | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e.event === 'call' || e.event === 'settled') return null
+    if (e.event !== kind) continue
+    const until = Date.parse(e.at) + Number(e.wait_ms)
+    return until > now ? { e, until: new Date(until).toISOString() } : null
+  }
+  return null
+}
+
+/** A provider's usage limit being waited out, from the journal: it shows until the next call or step after it. */
+export function usageLimitWait(events: JournalLine[], now = Date.now()): { family: Family, name: string, until: string } | null {
+  const wait = lastWait(events, 'provider_limit', now)
+  return wait && { family: wait.e.family, name: wait.e.identity ?? FAMILY_NAMES[wait.e.family as Family] ?? wait.e.family, until: wait.until }
 }
 
 export class Paper {
