@@ -37,6 +37,8 @@ export interface AnalysisResult {
   method: string
   /** The planned estimate it reports: its number in the analysis's plan, from 1. */
   estimate?: number
+  /** For a finding of an estimate given per group: the group it is for. */
+  group?: string
 }
 
 /** A table an analysis computed, written whole to its folder: what it holds, never its rows. */
@@ -49,6 +51,8 @@ export interface AnalysisTable {
   columns: string[]
   /** The columns that place a row (the settings or groups), each with its levels: their names, or the range of a number. */
   dims: { name: string; levels: number; values?: string[]; min?: number | string; max?: number | string }[]
+  /** For findings galley kept whole as a table: the planned estimates they report, which count as given. */
+  estimates?: number[]
 }
 
 /** A planned estimate the analysis could not give, or the member of a family it could not (its group), and why. */
@@ -281,7 +285,7 @@ export function readRun(stdout: string): { results: AnalysisResult[]; checks: As
       name: String(r.name), value, method: String(r.method ?? ''), ...(r.unit ? { unit: String(r.unit) } : {}),
       ...(num(r.n) !== undefined ? { n: num(r.n) } : {}), ...(num(r.count) !== undefined ? { count: num(r.count) } : {}),
       ...(num(r.ci_low) !== undefined && num(r.ci_high) !== undefined ? { ci_low: num(r.ci_low), ci_high: num(r.ci_high), ci_level: num(r.ci_level) ?? 0.95 } : {}),
-      ...(num(r.estimate) !== undefined ? { estimate: num(r.estimate) } : {}),
+      ...(num(r.estimate) !== undefined ? { estimate: num(r.estimate) } : {}), ...(r.group ? { group: String(r.group) } : {}),
     }]
   })
   const checks: AssumptionCheck[] = (Array.isArray(raw?.checks) ? raw.checks : []).flatMap((c: any) => c?.assumption ? [{
@@ -299,6 +303,46 @@ export function readRun(stdout: string): { results: AnalysisResult[]; checks: As
   }] : [])
   const missing: MissingEstimate[] = (Array.isArray(raw?.missing) ? raw.missing : []).flatMap((m: any) => num(m?.estimate) !== undefined ? [{ estimate: num(m.estimate)!, ...(m.group ? { group: String(m.group) } : {}), why: String(m.why ?? '') }] : [])
   return { results, checks, tables, missing }
+}
+
+const cell = (x: unknown) => {
+  const text = x === undefined || x === null ? '' : String(x)
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+}
+
+/**
+ * A column that places a table's rows, described as the harness describes one: a number by its range, a category by
+ * its values that repeat (never one that occurs once, and none for a column of mostly distinct values, which may
+ * identify people).
+ */
+function dimension(name: string, column: (string | number | undefined)[]): AnalysisTable['dims'][number] {
+  const present = column.filter((x): x is string | number => x !== undefined && x !== '')
+  if (present.every((x) => typeof x === 'number')) {
+    const xs = present as number[]
+    return { name, levels: new Set(xs).size, ...(xs.length ? { min: xs.reduce((a, b) => Math.min(a, b)), max: xs.reduce((a, b) => Math.max(a, b)) } : {}) }
+  }
+  const counts = new Map<string, number>()
+  for (const x of present) counts.set(String(x), (counts.get(String(x)) ?? 0) + 1)
+  const category = counts.size <= CATEGORY_LEVELS && counts.size <= present.length / 2
+  return { name, levels: counts.size, values: category ? [...counts].filter(([, k]) => k >= 2).map(([v]) => v) : [] }
+}
+
+/**
+ * Findings kept whole as a table in an analysis's folder (dir), beside the tables the harness writes: one row each,
+ * placed by the estimate it reports and its group.
+ */
+export function findingsTable(dir: string, name: string, about: string, findings: AnalysisResult[]): AnalysisTable {
+  const columns = (['estimate', 'group', 'name', 'value', 'unit', 'n', 'count', 'ci_low', 'ci_high', 'ci_level', 'method'] as const).filter((c) => findings.some((r) => r[c] !== undefined))
+  const safe = name.replace(/[^A-Za-z0-9_-]/g, '_') || 'findings'
+  mkdirSync(join(dir, 'tables'), { recursive: true })
+  let file = join('tables', `${safe}.csv`)
+  for (let n = 2; existsSync(join(dir, file)); n++) file = join('tables', `${safe}-${n}.csv`)
+  writeFileSync(join(dir, file), [columns.join(','), ...findings.map((r) => columns.map((c) => cell(r[c])).join(','))].join('\n') + '\n')
+  return {
+    name, about, file, rows: findings.length, columns: [...columns],
+    dims: (['estimate', 'group'] as const).filter((c) => columns.includes(c)).map((c) => dimension(c, findings.map((r) => r[c]))),
+    estimates: [...new Set(findings.flatMap((r) => r.estimate === undefined ? [] : [r.estimate]))].sort((x, y) => x - y),
+  }
 }
 
 /** Run one analysis in the sandbox: its own folder, the datasets as CSV paths, no network, a time limit; with the shared preparation first, when there is one. */

@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionsPath, query, readConnections } from '../databases.js'
-import { canSandbox, dependencyBatches, ensureAnalysisEnv, formatResult, runAnalysis, runPreparation, versions, type AnalysisRun, type MissingEstimate } from '../analysis.js'
+import { canSandbox, dependencyBatches, ensureAnalysisEnv, findingsTable, formatResult, runAnalysis, runPreparation, versions, type AnalysisResult, type AnalysisRun, type MissingEstimate } from '../analysis.js'
 import { breakingRubric, confirmBreaking, REPORT_BREAKING } from '../findings.js'
 import { analyze, datasetRows, dimsText, estimateText, preparedText, pValue, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
 import { RateLimited } from '../models.js'
@@ -73,10 +73,47 @@ export function findingsProblem(item: PlannedAnalysis, run: AnalysisRun): string
   return crowded.length ? `estimate ${crowded.join(', ')} ${crowded.length > 1 ? 'are each one number' : 'is one number'}, but several findings report ${crowded.length > 1 ? 'them' : 'it'}: return one finding for ${crowded.length > 1 ? 'each' : 'it'}, and what else the analysis computes as a table` : ''
 }
 
+/**
+ * A family the plan gives for more groups than this is kept whole as a table. A finished paper has printed a table of
+ * its own from a family over 80 groups, so a family of that size is still stated finding by finding.
+ */
+export const MAX_GROUPS = 100
+/**
+ * The most findings an analysis reports; what it prints past them is kept whole as a table. The furthest finding a
+ * finished paper has cited stood 379th among its analysis's findings.
+ */
+export const MAX_FINDINGS = 400
+
+/**
+ * A run as the paper may cite it: a family planned for more than MAX_GROUPS groups, and the findings an analysis
+ * prints past its first MAX_FINDINGS, are kept whole as tables in its folder (dir). Every seat sees what such a table
+ * holds, never its rows, as with any table, and the estimates it holds count as given.
+ */
+export function asTables(item: PlannedAnalysis, run: AnalysisRun, dir: string): AnalysisRun {
+  if (!run.ok) return run
+  const groups = (k: number) => new Set(run.results.flatMap((r) => r.estimate === k && r.group ? [r.group] : [])).size
+  const families = (item.estimates ?? []).flatMap((e, i) => e.per && groups(i + 1) > MAX_GROUPS ? [i + 1] : [])
+  const tables = [...(run.tables ?? [])]
+  let results = run.results
+  for (const k of families) {
+    tables.push(findingsTable(dir, `estimate ${k} by group`, `The findings of planned estimate (${k}) for each of its ${groups(k)} groups, kept whole as a table: a family over more than ${MAX_GROUPS} groups is not stated finding by finding.`, results.filter((r) => r.estimate === k)))
+    results = results.filter((r) => r.estimate !== k)
+  }
+  if (results.length > MAX_FINDINGS) {
+    // The cap falls on the families: the one finding of an estimate of one number is kept wherever the code printed it.
+    const single = (r: AnalysisResult) => !!r.estimate && item.estimates?.[r.estimate - 1]?.per === ''
+    let room = MAX_FINDINGS - results.filter(single).length
+    const kept = new Set(results.filter((r) => single(r) || room-- > 0))
+    tables.push(findingsTable(dir, `findings past ${MAX_FINDINGS}`, `The findings this analysis printed past its first ${MAX_FINDINGS}, kept whole as a table: an analysis states at most ${MAX_FINDINGS} findings.`, results.filter((r) => !kept.has(r))))
+    results = results.filter((r) => kept.has(r))
+  }
+  return results === run.results ? run : { ...run, results, tables }
+}
+
 /** The planned estimates, or groups of one, a run did not give: the code's reason where it gave one. */
 export function missingEstimates(item: PlannedAnalysis, run: AnalysisRun): MissingEstimate[] {
   const estimates = item.estimates ?? []
-  const given = new Set(run.results.map((r) => r.estimate))
+  const given = new Set([...run.results.map((r) => r.estimate), ...(run.tables ?? []).flatMap((t) => t.estimates ?? [])])
   // What the code said it could not give: an estimate of one number it gave has nothing missing, while a family can
   // miss some of its groups beside the ones it gave.
   const said = (run.missing ?? []).filter((m) => Number.isInteger(m.estimate) && m.estimate >= 1 && m.estimate <= estimates.length && (estimates[m.estimate - 1].per || !given.has(m.estimate)))
@@ -420,7 +457,7 @@ ${briefBlock(paper)}`,
           prompt: `${HOUSE}
 
 Write the Python for each planned analysis below, exactly as the plan says. ${prep ? `Each is a function def run(prepared, data): prepared is what the shared preparation below returned, and data maps dataset ids (${ids}) to the raw DataFrames. Start from prepared and call the shared methods; never redefine them, and never prepare the data again.` : `Each is a function def run(data): where data maps dataset ids (${ids}) to pandas DataFrames with the columns the profiles give. Apply the preparation steps first.`} Import only numpy, scipy, pandas and statsmodels; read no files, use no network, draw nothing. Return {"findings": [...], "tables": [...],${numbered(items) ? ' "missing": [...],' : ''} "checks": [...]}:
-- findings: ${numbered(items) ? `what the analysis's planned estimates call for, and nothing else: one finding for an estimate of one number, and one for each group of an estimate given per group. Each finding: estimate (the number of the planned estimate it reports), name` : 'each number the analysis computes that the paper may state. Each finding: name'} (short, unique within the analysis), value (a number computed from the data), unit ("share" for a proportion between 0 and 1, otherwise the unit), n (the observations behind it), count (for a share: how many met it), ci_low, ci_high, ci_level (the interval the plan asks for, computed by the method it names) and method (one plain sentence);
+- findings: ${numbered(items) ? `what the analysis's planned estimates call for, and nothing else: one finding for an estimate of one number, and one for each group of an estimate given per group. Each finding: estimate (the number of the planned estimate it reports), group (for an estimate given per group: the group it is for), name` : 'each number the analysis computes that the paper may state. Each finding: name'} (short, unique within the analysis), value (a number computed from the data), unit ("share" for a proportion between 0 and 1, otherwise the unit), n (the observations behind it), count (for a share: how many met it), ci_low, ci_high, ci_level (the interval the plan asks for, computed by the method it names) and method (one plain sentence);
 - tables: everything else the analysis computes that a reader may want whole, such as the full grid of a sweep or a curve at every point. Each table: name, about (one sentence: what it holds), dims (the columns that place a row: the settings or groups) and rows (a pandas DataFrame, or a list of dicts). Tables are kept whole in the evidence package; the paper cites only the findings;
 ${numbered(items) ? '- missing: each planned estimate, or group of one, the data cannot give: estimate (its number), group (for a group of an estimate given per group) and why;\n' : ''}- each check: assumption, method, statistic, p, holds (true or false) and note (what follows for the analysis).
 Never write a number from the profiles into the code, and never return a finding or a table the code did not compute from the data.
@@ -488,9 +525,10 @@ ${briefBlock(paper)}`,
               // Every analysis is given every dataset, so a private one among them keeps its single observations from
               // every seat, the checker's included.
               const ran = hidden ? withoutSingleObservations(executed) : executed
-              // Findings are held to the plan; a run whose findings are not is written again, with what is wrong.
+              // Findings are held to the plan; a run whose findings are not is written again, with what is wrong. What no
+              // paper states finding by finding is then kept whole as a table, before any seat reads the run.
               const problem = findingsProblem(item, ran)
-              const run = problem ? { ...ran, ok: false, error: problem } : ran
+              const run = problem ? { ...ran, ok: false, error: problem } : asTables(item, ran, paper.path('analysis', item.id))
               runs[item.id] = { ...run, code, attempts: (runs[item.id]?.attempts ?? 0) + 1 }
             }
             await read(group, !!errors)

@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canSandbox, formatResult, readRun, type AnalysisRun } from '../../src/engine/analysis.js'
-import { analyzeData, findingsProblem, missingEstimates, resultsText, toPlan, withoutSingleObservations } from '../../src/engine/behaviors/data.js'
+import { analyzeData, asTables, findingsProblem, MAX_FINDINGS, MAX_GROUPS, missingEstimates, resultsText, toPlan, withoutSingleObservations } from '../../src/engine/behaviors/data.js'
 import { chartCatalog, panelRows } from '../../src/engine/charts.js'
 import { addDatasets, measurementsBlock } from '../../src/engine/materials.js'
 import { RateLimited } from '../../src/engine/models.js'
@@ -58,6 +58,24 @@ describe('findings and tables', () => {
       .toEqual([{ estimate: 2, group: 'series c', why: 'too few delays' }])
     expect(missingEstimates(P1, ran([finding('median a', 1)]))).toEqual([{ estimate: 2, why: 'the code returned no finding for it' }])
     expect(missingEstimates(single, ran([finding('median', 1)], [{ estimate: 1, why: 'noise' }]))).toEqual([])
+  })
+
+  it('keeps a family planned over more groups than any paper states one by one whole as a table, and counts it as given', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const traces = Array.from({ length: MAX_GROUPS + 1 }, (_, i) => ({ ...finding(`median trace ${i}`, 1), group: `trace ${i}` }))
+    const run = asTables(P1, ran([...traces, { ...finding('p99.9 a', 2), group: 'series a' }]), dir)
+    expect(run.results.map((r) => r.name)).toEqual(['p99.9 a'])
+    expect(run.tables).toEqual([expect.objectContaining({ file: 'tables/estimate_1_by_group.csv', rows: MAX_GROUPS + 1, estimates: [1], dims: [{ name: 'estimate', levels: 1, min: 1, max: 1 }, { name: 'group', levels: MAX_GROUPS + 1, values: [] }] })])
+    expect(readFileSync(join(dir, 'tables/estimate_1_by_group.csv'), 'utf8').trim().split('\n')).toHaveLength(MAX_GROUPS + 2)
+    expect(missingEstimates(P1, run)).toEqual([])
+  })
+
+  it('caps the findings of an analysis and keeps the rest whole as a table', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const many = Array.from({ length: MAX_FINDINGS + 5 }, (_, i) => ({ ...finding(`p99.9 ${i}`, 2), group: `series ${i % 50}` }))
+    const run = asTables(P1, ran(many), dir)
+    expect(run.results).toEqual(many.slice(0, MAX_FINDINGS))
+    expect(run.tables).toEqual([expect.objectContaining({ file: `tables/findings_past_${MAX_FINDINGS}.csv`, rows: 5, estimates: [2] })])
   })
 
   it('puts into the package the scripts as they ran and the tables as plain files, never a link the analysis left', () => {
