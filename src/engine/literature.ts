@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { blockText, type PrintedBlock } from './blocks.js'
-import { canaryBusy, canaryPort, canaryPython, installedCanary, latestCanary, openalexKey } from './evidence.js'
+import { canaryPort, canaryPython, canaryService, installedCanary, latestCanary, openalexKey, withCanaryLock } from './evidence.js'
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
 import type { Citation, Claim, LiteratureReview, Section, Work } from './types.js'
@@ -42,39 +42,62 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
   return data
 }
 
-async function answering(): Promise<boolean> {
-  try { await fetch(`http://127.0.0.1:${canaryPort()}/api/runs/galley-ping`, { signal: AbortSignal.timeout(10_000) }); return true } catch { return false }
-}
+/** Whether Canary's own service answers on its port. */
+const answering = async () => Array.isArray(await canaryService())
 
-/** The service galley started last, and the commit of Canary it runs. */
-const served = () => join(homedir(), '.galley', 'canary-service.json')
-function servedBy(): { pid: number; commit: string } | null {
+/** The record of the service galley started on Canary's port, one per port, and the commit of Canary it runs. */
+const served = () => join(homedir(), '.galley', `canary-service-${canaryPort()}.json`)
+function record(): { pid: number; commit: string } | null {
   try {
     const { pid, commit } = JSON.parse(readFileSync(served(), 'utf8'))
-    process.kill(pid, 0)
-    return { pid, commit: String(commit) }
+    return { pid: Number(pid), commit: String(commit) }
+  } catch { return null }
+}
+/** The service galley started on Canary's port, while it still runs. */
+function servedBy(): { pid: number; commit: string } | null {
+  const started = record()
+  try {
+    if (started) process.kill(started.pid, 0)
+    return started
   } catch { return null }
 }
 
 /**
  * Canary's local service, on the tip of Canary's main: Canary is brought there
  * first, a service still running an older copy is restarted once no review runs
- * on it, and one is started if none is running.
+ * on it, and one is started if none is running. Returns what the person should
+ * know about the service, or ''.
  */
-export async function ensureCanary(): Promise<void> {
-  const commit = await latestCanary()
-  if (commit && await answering() && servedBy()?.commit !== commit && !(await canaryBusy())) await stopCanary()
-  await startCanary(commit)
+export async function ensureCanary(): Promise<string> {
+  const latest = await latestCanary()
+  return withCanaryLock(() => serve(latest))
 }
 
-/** Stops the service on Canary's port, so that it starts again on the installed copy. */
-async function stopCanary(): Promise<void> {
+/** The service on the copy installed now: another process may have upgraded Canary since `latest` was returned. */
+async function serve(latest: string): Promise<string> {
+  const commit = latest && installedCanary()
+  const service = await canaryService()
+  if (commit && Array.isArray(service) && servedBy()?.commit !== commit && !service.some((run: any) => run?.live) && !(await stopCanary())) {
+    return `Canary's service on port ${canaryPort()} may run an older copy of Canary, and galley cannot stop it: it did not start it, and lsof cannot find it. The review runs on that copy; restart the service to bring it to the tip of Canary's main.`
+  }
+  await startCanary(commit)
+  return ''
+}
+
+/**
+ * Stops Canary's service on its port, so that it starts again on the installed copy. Only called once Canary itself has
+ * answered there, so whatever listens on the port is its service. False when no process can be found to stop: without
+ * lsof, a service galley did not start is left running rather than failing the review.
+ */
+async function stopCanary(): Promise<boolean> {
   const listening = await new Promise<number[]>((resolve) => execFile('lsof', ['-t', `-iTCP:${canaryPort()}`, '-sTCP:LISTEN'], (error, out) => resolve(error ? [] : out.split('\n').map(Number).filter(Boolean))))
-  for (const pid of listening.length ? listening : [servedBy()?.pid ?? 0].filter(Boolean)) {
+  const pids = listening.length ? listening : [servedBy()?.pid ?? 0].filter(Boolean)
+  if (!pids.length) return false
+  for (const pid of pids) {
     try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
   }
   for (let i = 0; i < 15; i++) {
-    if (!(await answering())) return
+    if (!(await answering())) return true
     await sleep(1000)
   }
   throw new Error(`Canary's service on port ${canaryPort()} runs an older copy of Canary and did not stop`)
@@ -82,7 +105,10 @@ async function stopCanary(): Promise<void> {
 
 /** Starts Canary's service if it is not running, with the OpenAlex key when there is one, and records the commit it runs. */
 async function startCanary(commit: string): Promise<void> {
-  if (await answering()) return
+  const service = await canaryService()
+  if (Array.isArray(service)) return
+  // Another program on the port is never stopped, and Canary cannot start beside it; nor beside one that cannot be told.
+  if (service !== 'none') throw new Error(`Canary's port ${canaryPort()} is held by a program that does not answer as Canary's service; set CANARY_RUNS_PORT to a free port`)
   const key = openalexKey()
   const child = spawn(canaryPython(), ['-m', 'canary.cli', 'runs', 'serve', '--port', String(canaryPort())], { detached: true, stdio: 'ignore', env: key ? { ...process.env, OPENALEX_API_KEY: key } : process.env })
   child.unref()
@@ -99,11 +125,18 @@ async function startCanary(commit: string): Promise<void> {
   throw new Error(`Canary's service did not start on port ${canaryPort()}`)
 }
 
-export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS): Promise<string> {
-  await ensureCanary()
-  const started = await call('/api/runs', { method: 'POST', body: JSON.stringify({ yaml: declaration(question, targetPapers), name, brief: question }) })
-  if (!started?.key) throw new Error('Canary did not return a run key')
-  return String(started.key)
+/**
+ * A review submitted to Canary's service as ensureCanary leaves it, while no other galley process changes Canary: its
+ * run key, and what the person should know about the service, or ''.
+ */
+export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS): Promise<{ key: string; note: string }> {
+  const latest = await latestCanary()
+  return withCanaryLock(async () => {
+    const note = await serve(latest)
+    const started = await call('/api/runs', { method: 'POST', body: JSON.stringify({ yaml: declaration(question, targetPapers), name, brief: question }) })
+    if (!started?.key) throw new Error('Canary did not return a run key')
+    return { key: String(started.key), note }
+  })
 }
 
 /**
@@ -131,8 +164,10 @@ export async function awaitReview(key: string, onPoll: (covered: number | null) 
       if (run.ended) return { status: run.status, answered: run.answered }
     } catch (error) {
       if (++errors > 30) throw error
-      // The review runs on the installed copy, so the service comes back on that copy, never an upgrade.
-      await startCanary(installedCanary()).catch(() => {})
+      // The service comes back only on the copy galley's record says it ran, while that is still the copy installed: a
+      // review that started on a service galley did not start, or on an older copy, never finds other code under it.
+      const ran = record()?.commit
+      if (ran && ran === installedCanary()) await withCanaryLock(() => startCanary(ran)).catch(() => {})
     }
     await sleep(60_000)
   }
@@ -175,8 +210,8 @@ export function passageOf(quotes: { text: string; relation: string }[], max = 16
   return parts.join(' … ')
 }
 
-/** The review's place in the outline: after the introduction, its words taken evenly from the other sections. */
-export function withReviewSection(sections: Section[], totalWords: number): Section[] {
+/** The review's place in the outline: after the introduction unless placed `at` another, its words taken evenly from the other sections. */
+export function withReviewSection(sections: Section[], totalWords: number, at = 1): Section[] {
   if (sections.some((s) => s.id === REVIEW_SECTION)) return sections
   const share = Math.min(1800, Math.max(700, Math.round(totalWords * 0.15)))
   const rest = sections.reduce((n, s) => n + s.words, 0)
@@ -187,7 +222,7 @@ export function withReviewSection(sections: Section[], totalWords: number): Sect
     id: REVIEW_SECTION, title: 'Literature Review', words: share, claimIds: [], figureIds: [],
     purpose: 'Reports the literature review of prior work carried out for this paper: how the literature was searched, screened and read, what it establishes, where studies disagree or are silent, and where this paper stands relative to it.',
   }
-  return [...scaled.slice(0, 1), review, ...scaled.slice(1)]
+  return [...scaled.slice(0, at), review, ...scaled.slice(at)]
 }
 
 const nextId = (ids: string[], prefix: string) => `${prefix}${Math.max(0, ...ids.filter((id) => id.startsWith(prefix)).map((id) => Number(id.slice(prefix.length)) || 0)) + 1}`
@@ -196,7 +231,8 @@ const doiOf = (doi: unknown) => typeof doi === 'string' && doi ? doi.replace(/^h
 /**
  * The finished bundle into the paper: each finding the audit upheld becomes a
  * background claim, each of its sources a verified citation with the passage
- * Canary quoted, and the protocol and counts are kept for the section.
+ * Canary quoted and where in the full text it stands, and the protocol and
+ * counts are kept for the section.
  */
 export function importReview(paper: Paper, data: any, bundlePath: string): void {
   const s = paper.state
@@ -210,15 +246,19 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
   const references = new Map<string, any>((answer.references ?? []).map((r: any) => [r.id, r]))
   const evidence = new Map<string, any>((answer.evidence ?? []).map((e: any) => [e.id, e]))
   const checks = new Map<string, any>((answer.source_checks ?? []).map((c: any) => [c.claim_id, c]))
+  // Where a quoted passage stands: the paragraph of the full text Canary read, as its bundle names it, with its page.
+  const where = (id: string) => passages.get(id)?.page ? `${id} (p. ${passages.get(id).page})` : id
   const claimIds: string[] = []
   const cited = new Set<string>()
   let audited = 0
   for (const finding of answer.claims ?? []) {
     const assessment = String(checks.get(finding.id)?.assessment ?? '')
-    // A finding the independent audit did not uphold stays out of the paper.
-    if (assessment && !/^supported$|partial|qualif/i.test(assessment)) continue
-    // Every passage Canary quoted from a source for this finding, so the citation carries what the finding states.
-    const bySource = new Map<string, { quotes: { text: string; relation: string }[]; interpretation: string; ref: any }>()
+    // Only a finding the independent audit upheld as stated comes into the paper. One it never checked has no verdict to
+    // rest a verified citation on, and one it upheld in part would be stated whole: both stay out, as rejected ones do.
+    if (!/^supported$/i.test(assessment)) continue
+    // Every passage Canary quoted from a source for this finding, so the citation carries what the finding states, and
+    // the paragraphs of the full text they come from.
+    const bySource = new Map<string, { quotes: { text: string; relation: string }[]; paragraphs: string[]; interpretation: string; ref: any }>()
     for (const id of finding.evidence_ids ?? []) {
       const e = evidence.get(id)
       if (!e) continue
@@ -226,18 +266,19 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
       const ref = references.get(refId)
       const text = tidy(String(e.quote ?? ''))
       if (!ref?.paper || text.length < 20) continue
-      const entry = bySource.get(refId) ?? { quotes: [], interpretation: String(e.interpretation ?? ''), ref }
+      const entry = bySource.get(refId) ?? { quotes: [], paragraphs: [], interpretation: String(e.interpretation ?? ''), ref }
       if (!entry.quotes.some((q) => q.text === text)) entry.quotes.push({ text, relation: String(e.relation ?? 'supports') })
+      if (e.paragraph_id && !entry.paragraphs.includes(String(e.paragraph_id))) entry.paragraphs.push(String(e.paragraph_id))
       bySource.set(refId, entry)
     }
     if (!bySource.size) continue
-    if (assessment) audited++
+    audited++
     const uncertainty = String(finding.uncertainty?.class ?? finding.uncertainty_class ?? 'moderate') as Claim['uncertainty']
     const claim: Claim = {
       id: nextId(s.claims.map((c) => c.id), 'C'), text: tidy(String(finding.text)), kind: 'background', seedQuote: '', origin: 'review',
-      need: 'external', loadBearing: false, dependsOn: [], status: assessment && !/^supported$/i.test(assessment) ? 'narrowed' : 'supported',
+      need: 'external', loadBearing: false, dependsOn: [], status: 'supported',
       uncertainty: ['low', 'moderate', 'high'].includes(uncertainty ?? '') ? uncertainty : 'moderate',
-      history: [{ at: new Date().toISOString(), behavior: 'literature-review', from: '', to: tidy(String(finding.text)), reason: `finding ${finding.id} of Canary run ${lit.key}; independent audit: ${assessment || 'not reached'}` }],
+      history: [{ at: new Date().toISOString(), behavior: 'literature-review', from: '', to: tidy(String(finding.text)), reason: `finding ${finding.id} of Canary run ${lit.key}; independent audit: ${assessment}` }],
     }
     s.claims.push(claim)
     claimIds.push(claim.id)
@@ -251,10 +292,11 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
       }
       s.works[work.id] = work
       cited.add(work.id)
-      const citation: Citation = {
+      const citation: Citation & { locator: string } = {
         id: nextId(s.citations.map((c) => c.id), 'K'), claimId: claim.id, workId: work.id, passage: passageOf(best.quotes),
         role: relation === 'contradicts' ? 'contrast' : 'support', status: 'verified', chosenBy: 'auto',
-        verdict: { outcome: claim.status === 'narrowed' ? 'narrower' : 'supported', reason: `Canary literature review: ${tidy(best.interpretation) || 'verbatim passage from the full text'}`, family: 'gpt' },
+        verdict: { outcome: 'supported', reason: `Canary literature review: ${tidy(best.interpretation) || 'verbatim passage from the full text'}`, family: 'gpt' },
+        locator: `full text: ${best.paragraphs.map(where).join(', ')}`,
       }
       s.citations.push(citation)
     }

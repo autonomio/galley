@@ -18,10 +18,10 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { LADDER } from './behaviors/index.js'
-import { answerChoice } from './behaviors/truth.js'
+import { answerChoice, leaveAnswer, takeAnswers } from './behaviors/truth.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from '../core/software-subject.js'
 import { defaultConfig, FAMILIES, familiesOn, FAMILY_NAMES } from './config.js'
-import { budgetLine, canaryPython, canarySearch, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
+import { budgetLine, canaryPython, canarySearch, latestCanary, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
 import { activeModelFamilies, catalogRevision, modelForPlace, modelSpec, providerNames, readModelCatalog, resolveRouting, restrictRouting, SLOTS, type ModelRouting, type Place } from './model-catalog.js'
 import { codexBin, resetHintMs, testModel } from './models.js'
 import { readPaperDefaults } from './settings.js'
@@ -85,8 +85,19 @@ function positional(): string[] {
 
 function slugFromSeed(seed: string, file: string): string {
   const base = basename(file).replace(/\.[^.]+$/, '')
-  if (base && base !== 'seed') return base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-  return seed.split(/\s+/).slice(0, 5).join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '').slice(0, 40) || 'paper'
+  // A file name with no Latin letter or digit gives no name: the seed's first words do, or else "paper", so the paper
+  // always gets a folder of its own under papers/.
+  const named = base === 'seed' ? '' : base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  return named || seed.split(/\s+/).slice(0, 5).join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '').slice(0, 40).replace(/^-+|-+$/g, '') || 'paper'
+}
+
+/** A flag that counts something: a whole number, at least one. */
+function count(name: string): number | undefined {
+  const value = flag(name)
+  if (value === undefined) return undefined
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 1) throw new Error(`--${name} takes a whole number of at least 1, not "${value}"`)
+  return n
 }
 
 /** What each behavior is doing, in words a person reads in the status view. */
@@ -236,29 +247,56 @@ function status(paper: Paper): void {
   if (existsSync(pdf)) console.log(`  pdf      ${pdf}`)
 }
 
+/** Hold a paper for this process's writes, or say which process holds it. */
+function held(dir: string, doing: string): () => void {
+  if (!existsSync(join(dir, 'state.json'))) throw new Error(`No paper in ${dir}.`)
+  const release = Paper.hold(dir)
+  if (!release) throw new Error(`${dir} is being run by another galley process (pid ${Paper.holder(dir)}), so it cannot ${doing} now. If none is running, remove ${join(dir, 'run.lock')}.`)
+  return release
+}
+
+/** What a person gave beside the paper while a run held it, then what they did in the editor. */
+function takeIn(paper: Paper): void {
+  takeAnswers(paper)
+  syncEditor(paper)
+}
+
 async function run(dir: string): Promise<void> {
-  const paper = Paper.open(dir)
-  // The paper lives in the editor from its first step: what a person did there is taken in, and the editor's copy is written now and kept in step.
-  const taken = syncEditor(paper)
-  if (taken.decisions) console.log(`${taken.decisions} proposal decision(s) from the editor recorded.`)
-  if (taken.edits.length) console.log(`Your edits in the editor are now the paper's text: ${taken.edits.join(', ')}.`)
-  if (taken.notes) console.log(`${taken.notes} note(s) and replies from the editor became threads for the agents.`)
-  if (!paper.config.off.includes('find-evidence') && !openalexKeyed()) {
-    // Said up front, so a short budget is never discovered as a skipped search hours later.
-    const budget = await openalexBudget()
-    if (budget) console.log(budgetLine(budget))
-  }
-  const started = Date.now()
+  // One process writes a paper at a time: a second run, saving from its own copy, would replace the first one's work.
+  const release = held(dir, 'run here as well')
   try {
-    const outcome = await runPaper(paper, LADDER, { until: flag('until'), sync: syncEditor })
-    console.log(`\n${outcome ? `Outcome: ${outcome}` : 'Stopped'} after ${Math.round((Date.now() - started) / 60000)} min.`)
-  } catch (error) {
-    if (error instanceof Stalled) {
-      console.error(`\nPaused: ${error.message}\nRun the same command again to resume.`)
-      process.exitCode = 2
-    } else throw error
+    const paper = Paper.open(dir)
+    const answers = takeAnswers(paper)
+    if (answers) console.log(`${answers} citation choice(s) given while the paper was running are now recorded.`)
+    // The paper lives in the editor from its first step: what a person did there is taken in, and the editor's copy is written now and kept in step.
+    // A sidecar that cannot be read is said, as during the run, and never stops it.
+    try {
+      const taken = syncEditor(paper)
+      if (taken.decisions) console.log(`${taken.decisions} proposal decision(s) from the editor recorded.`)
+      if (taken.edits.length) console.log(`Your edits in the editor are now the paper's text: ${taken.edits.join(', ')}.`)
+      if (taken.notes) console.log(`${taken.notes} note(s) and replies from the editor became threads for the agents.`)
+    } catch (error) {
+      console.log(`… the editor copy was not synced: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`)
+    }
+    if (!paper.config.off.includes('find-evidence') && !openalexKeyed()) {
+      // Said up front, so a short budget is never discovered as a skipped search hours later.
+      const budget = await openalexBudget()
+      if (budget) console.log(budgetLine(budget))
+    }
+    const started = Date.now()
+    try {
+      const outcome = await runPaper(paper, LADDER, { until: flag('until'), sync: takeIn })
+      console.log(`\n${outcome ? `Outcome: ${outcome}` : 'Stopped'} after ${Math.round((Date.now() - started) / 60000)} min.`)
+    } catch (error) {
+      if (error instanceof Stalled) {
+        console.error(`\nPaused: ${error.message}\nRun the same command again to resume.`)
+        process.exitCode = 2
+      } else throw error
+    }
+    status(Paper.open(dir))
+  } finally {
+    release()
   }
-  status(Paper.open(dir))
 }
 
 async function doctor(): Promise<void> {
@@ -276,7 +314,12 @@ async function doctor(): Promise<void> {
   await check('codex binary', async () => `${codexBin()} (${execFileSync(codexBin(), ['--version']).toString().trim()})`)
   await check('pandoc', async () => execFileSync('pandoc', ['--version']).toString().split('\n')[0])
   await check('typst', async () => execFileSync('typst', ['--version']).toString().trim())
-  await check('canary runtime', async () => existsSync(canaryPython()) ? canaryPython() : Promise.reject(new Error('not installed')))
+  // Canary is brought to the tip of its main here, as before every use, so a fresh setup installs it rather than failing.
+  await check('canary runtime', async () => {
+    const commit = await latestCanary()
+    if (!existsSync(canaryPython())) throw new Error('not installed')
+    return `${canaryPython()}${commit ? ` at ${commit.slice(0, 7)}` : ''}`
+  })
   await check('openalex budget', async () => {
     if (openalexKeyed()) return 'API key configured'
     const budget = await openalexBudget()
@@ -300,6 +343,11 @@ async function main(): Promise<void> {
       if (!seedFile || !existsSync(seedFile)) throw new Error(`usage: galley ${command === 'write' ? 'write <seed.md> [dir]' : 'new <dir> <seed.md>'}`)
       const seed = readFileSync(seedFile, 'utf8')
       const dir = resolve(command === 'write' ? (b ?? `papers/${slugFromSeed(seed, seedFile)}`) : a)
+      // A start that is refused is refused before it copies anything into the folder: materials of the same name would
+      // replace the paper's own.
+      if (existsSync(join(dir, 'state.json'))) throw new Error(`${dir} already holds a paper`)
+      const rounds = count('rounds')
+      const words = count('words')
       const author = flag('author')
       const commitLink = flag('software-commit')
       const subject = commitLink ? softwareSubject(commitLink) : null
@@ -354,7 +402,7 @@ async function main(): Promise<void> {
         ...(mode ? { mode, stance: (stance ?? 'extend') as 'extend' | 'contest' | 'reframe', literatureReview: true, simulation: false } : {}),
         ...(materials.length ? { materials } : {}),
         ...(units.datasets.length ? { datasets: units.datasets } : {}),
-        ...(flag('rounds') ? { rounds: Math.max(1, Number(flag('rounds'))) } : {}),
+        ...(rounds ? { rounds } : {}),
         ...(author ? { authors: [{ name: author, ...(flag('affiliation') ? { affiliation: flag('affiliation') } : {}) }] } : {}),
         ...(flag('venue') ? { venue: flag('venue')! } : {}),
         ...(flag('funding') || flag('competing-interests') || flag('acknowledgements') ? { declarations: {
@@ -362,7 +410,7 @@ async function main(): Promise<void> {
           ...(flag('competing-interests') ? { competing_interests: flag('competing-interests')! } : {}),
           ...(flag('acknowledgements') ? { acknowledgements: flag('acknowledgements')! } : {}),
         } } : {}),
-        ...(flag('words') ? { words: Number(flag('words')) } : {}),
+        ...(words ? { words } : {}),
         ...(flag('editor') ? { editorDir: resolve(flag('editor')!) } : {}),
         ...(flag('editor-doc') ? { editorDoc: flag('editor-doc')! } : {}),
         ...(flag('citations') ? { citations: flag('citations') as 'auto' | 'choose' | 'mixed' } : {}),
@@ -408,7 +456,12 @@ async function main(): Promise<void> {
     case 'choose': {
       const [dir, claimId, answer] = positional()
       if (!answer) throw new Error('usage: galley choose <dir> <claim> <a,b | auto | none>')
-      console.log(answerChoice(Paper.open(resolve(dir)), claimId, answer))
+      const path = resolve(dir)
+      // While a run holds the paper, the answer waits beside it for the run to take in: written into the paper now, it
+      // would be lost at the run's next save.
+      const release = Paper.hold(path)
+      if (!release) { console.log(leaveAnswer(Paper.open(path), claimId, answer)); return }
+      try { console.log(answerChoice(Paper.open(path), claimId, answer)) } finally { release() }
       return
     }
     case 'papers': {
@@ -432,8 +485,12 @@ async function main(): Promise<void> {
     }
     case 'typeset': {
       const [dir] = positional()
-      const paper = Paper.open(resolve(dir))
-      console.log(`Made ${(await typeset(paper)).join(', ')} in ${paper.path('out')}`)
+      // Typesetting saves the paper too: while a run holds it, the run is the one that typesets it.
+      const release = held(resolve(dir), 'be typeset apart from its run')
+      try {
+        const paper = Paper.open(resolve(dir))
+        console.log(`Made ${(await typeset(paper)).join(', ')} in ${paper.path('out')}`)
+      } finally { release() }
       return
     }
     case 'open': {

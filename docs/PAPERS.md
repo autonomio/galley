@@ -60,7 +60,7 @@ In `papers/<slug>/out/`:
 | `production-journal.jsonl` | every step, model call, verdict and decision, with its time: the record that the paper was produced as described |
 | `submission.zip` | all of the above |
 
-The manuscript ends with its claim ledger as an appendix (every claim, its kind, its standing, whether the seed or the system made it, and the sources it rests on; `"ledgerAppendix": false` leaves it out), then a statement of how it was produced and its production record: model calls per family, tokens, claims added and narrowed, citations verified and rejected, referee findings and how they were resolved. The statement names the model each part of the work ran on, and who checked whom, from the run's call records. It states a safeguard (no model reviewed its own work, a third model family decided a finding) only where those records show it held; where one did not hold, it says what was the case. Numbers about the run that the text itself states are written as placeholders and filled in from that record wherever the paper is shown.
+The manuscript ends with a statement of how it was produced and its production record: model calls per family, tokens, claims added and narrowed, citations verified and rejected, referee findings and how they were resolved. The statement names the model each part of the work ran on, and who checked whom, from the run's call records. It states a safeguard (no model reviewed its own work, a third model family decided a finding) only where those records show it held; where one did not hold, it says what was the case. Numbers about the run that the text itself states are written as placeholders and filled in from that record wherever the paper is shown. The claim ledger (every claim, its kind, its standing, whether the seed or the system made it, and the sources it rests on) is the authors' to see, in the editor's working notes and the evidence package; the manuscript prints it as an appendix only with `"ledgerAppendix": true`.
 
 Behind it, in the paper's folder: `seed.md`, `state.json` (everything decided so far), `journal.jsonl` (every step, call and outcome) and `calls/` (every prompt and answer). Every sentence traces back to the call that wrote it and the evidence it rests on.
 
@@ -226,7 +226,7 @@ Open the paper's document and the team works in it with you:
 
 You can work in it at any time, while the paper is being written:
 
-- **Edit anything.** What you change becomes your revision of the paper as soon as you pause typing. A section you write before the Author reaches it is yours: the Author drafts only sections no one has written.
+- **Edit anything.** What you change becomes your revision of the paper as soon as you pause typing. A section you write before the Author reaches it is yours: the Author drafts only sections no one has written. A change to a paper already marked ready is a new revision: it is typeset and read as printed again before the paper is marked ready again.
 - **Comment anywhere, and reply in any thread.** A note or a reply becomes work for the agents within seconds of you pausing. By default the agents take it over; write `@humans` (or `@me`) to keep it yours, or `@both` to have the agents propose a change that you accept. The agents' answers arrive as replies in the same thread. Resolving a referee's thread settles it: the agents stop working on it.
 - **Your edits are never written over.** Galley reads and writes the document only while you are not typing in it; if you and an agent change the same lines at once, your version stands, and the agent's is kept in the paper's revisions.
 - **Proposed changes.** The check-mark button in the toolbar lists the changes waiting for you, each with its reason, its before and after, and the passage lit when you hover. Accept applies it as one saved, undoable edit; Decline closes it. Set `"dial": "propose"` to have every answer to a referee wait for you this way.
@@ -246,13 +246,36 @@ You can work in it at any time, while the paper is being written:
 | `fixAttempts` | 3 | answers per finding before adjudication |
 | `routing` | resolved from Settings → Models | recorded slots and role assignments for the paper |
 | `off` | none | behaviors to switch off, by id |
+| `ledgerAppendix` | `false` | `true` prints the claim ledger as an appendix |
 | `declarations` | none | `availability`, `competing_interests`, `funding` |
 
 Earlier papers retain their family-based settings in `seats`, `models`, and `lightModels`.
 
+## progress.json
+
+A running paper keeps `progress.json` in its folder for anyone watching, such as a command view over several backends: `pid`, `at` (when the file was last written), `outcome`, `inFlight` (each call or search, with when it started), `settled` and `lastSettled`, and:
+
+| Field | |
+| --- | --- |
+| `state` | where the run stands, in Poise's seven states (below) |
+| `waiting_on` | what a `waiting` run is waiting out, in words, with the time the wait ends: a model at a usage limit or out of reach (the wait the editor shows), or the OpenAlex search index; otherwise `null` |
+| `last_progress_at` | when a step last settled, done or skipped, in this run or the one before it; `null` until one has. `at` moves when work starts too, so it cannot say this |
+
+| `state` | When |
+| --- | --- |
+| `running` | the run is at work |
+| `waiting` | the run is waiting out a model's usage limit or outage, or an unavailable search index, and carries on by itself |
+| `needs_you` | the run has stopped with citation choices waiting for you (`citations` `choose` or `mixed`, or the `assisted` dial) or proposed changes waiting for your Accept (the `assisted` or `propose` dial, or `@both`) |
+| `idle` | the run has stopped without an outcome, and goes on when it is run again: after `--until`, a skeleton step that failed every attempt, or a usage limit that outlasted its wait |
+| `done` | the run finished its paper or brief: `ready_for_submission`, `finished_with_open_defects` or `thesis_ready` |
+| `failed` | the run ended without one: `no_subject`, `no_contribution` or `thesis_not_supported` |
+| `blocked` | never written: a missing account, CLI or install reaches a run only as a step that fails, which it cannot tell from any other failure, so such a run is `idle` |
+
+The run writes `state` itself: when it starts, while it works, and once more when it stops, so `needs_you`, `idle`, `done` and `failed` stay once its process is gone. A run that is killed cannot write that last state. A reader that finds `running` or `waiting` with a `pid` that is no longer alive (`kill -0` fails) reads it as `idle`.
+
 ## Requirements
 
-Sign in to the native CLIs for the models you choose (Settings → Accounts), and install `uv`, `pandoc` and `typst`. Settings → This install shows the build galley runs, its sandbox for model-written code and the version of each tool. Canary is never pinned: before every use galley installs it as a uv tool from the tip of its main, or upgrades it there, and a Canary service still running an older copy is restarted once no review runs on it. `galley doctor` checks the configured slots, tools and sources.
+Sign in to the native CLIs for the models you choose (Settings → Accounts), and install `uv`, `pandoc` and `typst`. Settings → This install shows the build galley runs, its sandbox for model-written code and the version of each tool. Canary is never pinned: before every use galley installs it as a uv tool from the tip of its main, or upgrades it there, and a Canary service still running an older copy is restarted once no review runs on it. One galley process at a time changes Canary, and a program other than Canary on its port (`CANARY_RUNS_PORT`, 8789 by default) is never stopped. `galley doctor` checks the configured slots, tools and sources, and installs Canary first when it is missing.
 
 OpenAlex budgets its API in credits per day. Without a key it allows 1,000 credits, and a search costs 10 credits whatever its page size. With a key, a paper runs 7 positioning searches and two per claim that needs evidence (about 30); without one, one deeper search per claim (about 20), so four to five papers a day get their evidence. A free key (openalex.org) gives ten times the budget: paste it in **Settings → Accounts**, where it is saved in `$GALLEY_DIR/.galley-openalex-key` (readable only by its owner) and never shown again. Without one there, galley reads `OPENALEX_API_KEY`, then the `OPENALEX_API_KEY=…` line (either case) of `~/.env` or of `~/.local/share/canary/.env`, and hands the key to Canary. `galley doctor` and the start of every run say how much of today's budget is left; a search that finds the budget spent is skipped at once, and its claims are stated as hypotheses.
 

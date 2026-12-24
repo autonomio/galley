@@ -27,6 +27,8 @@ export interface Motion {
   play(patch: TextPatch, anchor: Anchor | null, overlay: () => void): void
   /** End any motion now, every line where it ends up. */
   finish(): void
+  /** Finish, and stop listening to the root: the editor is going. */
+  destroy(): void
 }
 
 export interface MotionOptions {
@@ -85,13 +87,20 @@ export function createMotion(options: MotionOptions): Motion {
   }
 
   // One listener for every moving element: an element rests once none of its animations is still running.
-  root.addEventListener('animationend', (event) => {
+  // Removed by destroy: a host that makes an editor again on the same element would gather one per editor.
+  const ended = (event: AnimationEvent) => {
     const el = event.target as HTMLElement
     if (!moving.has(el)) return
     if (el.getAnimations().some((a) => a.playState === 'running')) return
     rest(el)
     if (!moving.size) settled()
-  })
+  }
+  root.addEventListener('animationend', ended)
+
+  function destroy(): void {
+    finish()
+    root.removeEventListener('animationend', ended)
+  }
 
   function anchor(): Anchor | null {
     if (scroller.scrollTop <= 0) return null
@@ -130,57 +139,76 @@ export function createMotion(options: MotionOptions): Motion {
     // Where the text below a change starts out: content from `top` down begins `dy` away and eases home.
     const regions: { top: number, dy: number, stagger: number }[] = []
 
+    // Every change in page order, each judged and placed where it stands
+    // when the motion starts, not where it ends up: the moving changes above
+    // it (arrivals that start with no height, rooms still closing) move it
+    // by `shift`. Judged by where they end up, new lines meant to stay below
+    // the screen were drawn on it until the arrivals above them had grown,
+    // and a second removal's ghost was drawn too high, over a paragraph.
+    const last = doc.lastElementChild as HTMLElement | null
+    const changes = [
+      ...patch.inserted.map((arrival) => ({ top: arrival.line.offsetTop, arrival })),
+      ...patch.revised.map((revision) => ({ top: revision.line.offsetTop, revision })),
+      ...patch.removed.map((run) => ({ top: run.next ? run.next.offsetTop : last ? last.offsetTop + last.offsetHeight : 0, run })),
+    ].sort((a, b) => a.top - b.top)
+    let shift = 0
     let stagger = 0
-    for (const { line, index } of patch.inserted) {
-      const top = line.offsetTop
-      if (!below(index, top)) continue
-      const height = line.offsetHeight
-      const i = Math.min(stagger++, STAGGER_LIMIT)
-      regions.push({ top: top + height, dy: -height, stagger: i })
-      writes.push(() => {
-        line.style.setProperty('--galley-flow-h', `${height}px`)
-        line.style.setProperty('--galley-flow-i', String(i))
-        line.classList.add('is-arriving')
-        moving.add(line)
-      })
-    }
-    for (const { line, index, height: before } of patch.revised) {
-      const top = line.offsetTop
-      if (!below(index, top, true)) continue
-      const height = line.offsetHeight
-      if (Math.abs(height - before) < 1) {
-        writes.push(() => { line.classList.add('is-settling'); moving.add(line) })
-        continue
+    for (const change of changes) {
+      const top = change.top
+      const start = top + shift
+      if ('arrival' in change) {
+        const { line, index } = change.arrival
+        if (!below(index, start)) continue
+        const height = line.offsetHeight
+        const i = Math.min(stagger++, STAGGER_LIMIT)
+        regions.push({ top: top + height, dy: -height, stagger: i })
+        shift -= height
+        writes.push(() => {
+          line.style.setProperty('--galley-flow-h', `${height}px`)
+          line.style.setProperty('--galley-flow-i', String(i))
+          line.classList.add('is-arriving')
+          moving.add(line)
+        })
+      } else if ('revision' in change) {
+        const { line, index, height: before } = change.revision
+        if (!below(index, start, true)) continue
+        const height = line.offsetHeight
+        if (Math.abs(height - before) < 1) {
+          writes.push(() => { line.classList.add('is-settling'); moving.add(line) })
+          continue
+        }
+        regions.push({ top: top + height, dy: before - height, stagger: 0 })
+        shift += before - height
+        writes.push(() => {
+          line.style.setProperty('--galley-flow-from', `${before}px`)
+          line.style.setProperty('--galley-flow-h', `${height}px`)
+          line.classList.add('is-revised')
+          moving.add(line)
+        })
+      } else {
+        const { run } = change
+        if (!below(run.index, start) || run.height < 1) continue
+        // The lines that are gone, as they looked, fade where they stood while the room closes.
+        const ghost = document.createElement('div')
+        ghost.className = 'galley-ghost'
+        ghost.style.top = `${start}px`
+        ghost.style.setProperty('--galley-flow-from', `${run.height}px`)
+        ghost.append(...run.lines)
+        const next = run.next
+        const margin = next ? parseFloat(getComputedStyle(next).marginTop) || 0 : 0
+        if (next) {
+          regions.push({ top, dy: run.height, stagger: 0 })
+          shift += run.height
+        }
+        writes.push(() => {
+          ghosts.append(ghost)
+          moving.add(ghost)
+          if (!next) return
+          next.style.setProperty('--galley-flow-gap', `${margin + run.height}px`)
+          next.classList.add('is-closing')
+          moving.add(next)
+        })
       }
-      regions.push({ top: top + height, dy: before - height, stagger: 0 })
-      writes.push(() => {
-        line.style.setProperty('--galley-flow-from', `${before}px`)
-        line.style.setProperty('--galley-flow-h', `${height}px`)
-        line.classList.add('is-revised')
-        moving.add(line)
-      })
-    }
-    for (const run of patch.removed) {
-      const last = doc.lastElementChild as HTMLElement | null
-      const top = run.next ? run.next.offsetTop : last ? last.offsetTop + last.offsetHeight : 0
-      if (!below(run.index, top) || run.height < 1) continue
-      // The lines that are gone, as they looked, fade where they stood while the room closes.
-      const ghost = document.createElement('div')
-      ghost.className = 'galley-ghost'
-      ghost.style.top = `${top}px`
-      ghost.style.setProperty('--galley-flow-from', `${run.height}px`)
-      ghost.append(...run.lines)
-      const next = run.next
-      const margin = next ? parseFloat(getComputedStyle(next).marginTop) || 0 : 0
-      if (next) regions.push({ top, dy: run.height, stagger: 0 })
-      writes.push(() => {
-        ghosts.append(ghost)
-        moving.add(ghost)
-        if (!next) return
-        next.style.setProperty('--galley-flow-gap', `${margin + run.height}px`)
-        next.classList.add('is-closing')
-        moving.add(next)
-      })
     }
     if (!writes.length) return
 
@@ -213,5 +241,5 @@ export function createMotion(options: MotionOptions): Motion {
     timer = window.setTimeout(() => { for (const el of [...moving]) rest(el); settled() }, REST_MS)
   }
 
-  return { enabled, anchor, play, finish }
+  return { enabled, anchor, play, finish, destroy }
 }

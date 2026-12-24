@@ -3,11 +3,11 @@
 // the production record and a Resolvent evidence package.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
-import { claim, keyFor, ledgerAppendix } from './behaviors/common.js'
+import { claim, finishedPaper, keyFor, ledgerAppendix } from './behaviors/common.js'
 import { blockText, type PrintedBlock } from './blocks.js'
 import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
@@ -16,16 +16,21 @@ import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst } from './
 import { worldModelOf } from './worldmodel.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
 import { methodWords, runsOf, sizeOf } from './simulations.js'
-import { writeReproduction } from './simulation/index.js'
+import { citable, writeReproduction } from './simulation/index.js'
 import { PLACEHOLDERS } from './prompts.js'
 import { fillPlaceholders, modelCalls, productionRecord, type Call, type Record_ } from './record.js'
 import { software, sourceStatement } from './self.js'
 import { authorsNamed, authorYear, escapeUnknownCitations, squash } from './text.js'
 import type { Annotation, AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
-import type { AuthorNote, Claim, Family, Finding, Section, Work } from './types.js'
+import type { AuthorNote, Citation, Claim, Family, Finding, Section, Work } from './types.js'
 
-function exec(cmd: string, args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => error ? reject(new Error(`${cmd} ${args.slice(0, 3).join(' ')}: ${stderr || error.message}`)) : resolve(stdout)))
+function exec(cmd: string, args: string[], cwd: string, warnings?: Set<string>): Promise<string> {
+  return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error) return reject(new Error(`${cmd} ${args.slice(0, 3).join(' ')}: ${stderr || error.message}`))
+    // Pandoc warns, and still succeeds, when it prints a paper without something it holds (a figure it cannot find).
+    for (const line of stderr.split('\n')) if (line.startsWith('[WARNING]')) warnings?.add(line.slice('[WARNING]'.length).trim())
+    resolve(stdout)
+  }))
 }
 
 // ---------------------------------------------------------------- references
@@ -57,7 +62,9 @@ async function references(paper: Paper): Promise<{ refs: Record<string, unknown>
       if (csl) work.csl = csl
     }
     const title = titleWords(work.title)
-    const ids = [work.doi ? `doi:${work.doi.toLowerCase()}` : '', title.length >= 4 ? `title:${title.join(' ')}` : ''].filter(Boolean)
+    // A title is one work's only with its first author (or, without one, its year): two works can share a title.
+    const by = work.authors[0] ? titleWords(work.authors[0]).at(-1) : work.year
+    const ids = [work.doi ? `doi:${work.doi.toLowerCase()}` : '', title.length >= 4 ? `title:${title.join(' ')}|${by ?? ''}` : ''].filter(Boolean)
     const first = ids.map((id) => firstBy.get(id)).find(Boolean)
     if (first) {
       aliases.set(key, first)
@@ -431,9 +438,10 @@ export function fitTables(markdown: string, layout: Record<string, number> = {})
     const shares = columnShares(widths)
     const dashes = shares.map((share) => Math.max(3, Math.round(share * 60)))
     const rule = `|${aligns.map((a, c) => `${a.startsWith(':') ? ':' : ''}${'-'.repeat(dashes[c])}${a.endsWith(':') ? ':' : ''}`).join('|')}|`
-    // Its height: each row as many lines as its fullest cell wraps to, at about 95 characters of 9pt text a line.
+    // Its height: each row as many lines as its fullest cell wraps to, at about 95 characters of 9pt text a line. A
+    // row's cells past the header's columns are not printed (pandoc drops them), so they take no room.
     const sum = shares.reduce((a, b) => a + b, 0)
-    const height = rows.reduce((h, r) => h + 0.42 * (1 + Math.max(1, ...r.map((cell, c) => Math.ceil(printedLength(cell) / Math.max(4, 95 * shares[c] / sum))))), 0)
+    const height = rows.reduce((h, r) => h + 0.42 * (1 + Math.max(1, ...r.slice(0, shares.length).map((cell, c) => Math.ceil(printedLength(cell) / Math.max(4, 95 * shares[c] / sum))))), 0)
     const table = [lines[i], rule, ...lines.slice(i + 2, end)]
     // A table a reading found did not fit its page is set as its level says: in smaller type, then on a page turned
     // to landscape, then both.
@@ -591,7 +599,7 @@ export function availabilityBlock(paper: Paper): PrintedBlock {
   const runs = runsOf(paper)
   const evidence = 'The claims of this manuscript, the evidence each rests on and the verbatim passages of its sources accompany it as a supplementary evidence package.'
   const analysis = analyses.length ? ' The code of each analysis of the data accompanies it as it ran, with the versions of the software it ran on (analysis/: one folder for each analysis, run with `python analysis.py data.json`).' : ''
-  const reproduction = runs.length ? ' The simulations can be rerun, and every simulated number checked against this manuscript, with the reproduction package that accompanies it (simulation/: `node simulate.mjs --verify`, or index.html in a browser).' : ''
+  const reproduction = runs.length ? ' The simulations can be rerun with the reproduction package that accompanies it (simulation/: `node simulate.mjs --verify`, or index.html in a browser), which checks every number of each run against the value recorded when this manuscript was typeset.' : ''
   return {
     id: 'availability',
     label: 'the data and code availability statement',
@@ -607,10 +615,19 @@ export function availabilityBlock(paper: Paper): PrintedBlock {
   }
 }
 
+/**
+ * Whether a text prints anything in the PDF and the Word file: both drop raw LaTeX (a ```{=latex} block, a `…`{=latex}
+ * span, an environment or a command outside math and code), so a text of only that prints nothing.
+ */
+export function printsText(text: string): boolean {
+  const left = text.replace(/```\s*\{=(?:latex|tex)\}[\s\S]*?```|`[^`\n]*`\{=(?:latex|tex)\}|(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)|\\begin\{([A-Za-z*]+)\}[\s\S]*?\\end\{\2\}|\\[A-Za-z]+(?:\[[^\]\n]*\])?(?:\{[^{}\n]*\})*/g, (_m, kept?: string) => kept ?? ' ')
+  return /[\p{L}\p{N}]/u.test(left)
+}
+
 /** The sections the paper prints, in order: a section with no text and no figure prints no heading, a hole in the paper. */
 export function printedSections(paper: Paper): Section[] {
   const s = paper.state
-  return (s.outline?.sections ?? []).filter((section) => (s.passages[section.id]?.text ?? '').trim() || s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file))
+  return (s.outline?.sections ?? []).filter((section) => printsText(s.passages[section.id]?.text ?? '') || s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file))
 }
 
 export async function buildManuscript(paper: Paper): Promise<{ markdown: string; refs: Record<string, unknown>[]; record: Record_ }> {
@@ -850,6 +867,24 @@ function editorCopy(paper: Paper): { text: string, base: Record<string, string> 
 }
 
 const fileText = (path: string): string | null => { try { return readFileSync(path, 'utf8') } catch { return null } }
+
+/**
+ * An editor file's entries (its notes, or its proposed changes). One that cannot be read, such as a file cut short,
+ * holds none, so the paper goes on; it is kept beside the run as it was, for a person to look at.
+ */
+function sidecarEntries<T>(paper: Paper, path: string, json: string, key: 'annotations' | 'proposals'): T[] {
+  try {
+    const entries = JSON.parse(json)?.[key]
+    return Array.isArray(entries) ? entries : []
+  } catch {
+    const kept = paper.path(`unreadable.${basename(path)}`)
+    if (fileText(kept) !== json) {
+      writeFileSync(kept, json)
+      paper.note('editor', `The editor's ${basename(path)} could not be read, so it was taken as empty; it is kept as it was beside the run, as ${basename(kept)}.`)
+    }
+    return []
+  }
+}
 const touchedWithin = (path: string, ms: number) => { try { return Date.now() - statSync(path).mtimeMs < ms } catch { return false } }
 const digest = (text: string | null) => (text === null ? '' : createHash('sha256').update(text).digest('hex'))
 
@@ -872,13 +907,15 @@ function writeEditorDocument(paper: Paper, seen?: { doc: string | null, notes: s
   const notesOnDisk = fileText(notesPath)
   let notes = notesOnDisk
   if (!seen || notesOnDisk === seen.notes) {
-    const existing: Annotation[] = notesOnDisk ? (JSON.parse(notesOnDisk).annotations ?? []) : []
+    const existing = notesOnDisk ? sidecarEntries<Annotation>(paper, notesPath, notesOnDisk, 'annotations') : []
     const placed = new Map(existing.map((a) => [a.id, a]))
     const lines = text.split('\n')
     const human = existing.filter((a) => !a.id.startsWith('galley-')).map((a) => withAnswers(paper, a))
     const heading = (sectionId: string | null | undefined) => s.outline?.sections.find((sec) => sec.id === sectionId)?.title ?? base.title
+    // Every finding is a thread but a minor one a referee's own edit fixed in place: one whose edit did not fit is
+    // answered like any other, and shows as its answers leave it.
     const ours = s.findings
-      .filter((f) => f.origin === 'agent' && !f.parent && (f.severity !== 'minor' || f.status === 'noted' || leftForAuthors(f)))
+      .filter((f) => f.origin === 'agent' && !f.parent && !(f.severity === 'minor' && f.status === 'applied'))
       .map((f) => findingThread(paper, f, lines, heading(f.sectionId), placed.get(`galley-${f.id}`)))
     // The caution the agents keep out of the paper, beside the words it concerns.
     const cautions = (s.authorNotes ?? []).map((n) => authorNoteThread(paper, n, lines, heading(n.sectionId), placed.get(`galley-note-${n.id}`)))
@@ -1099,7 +1136,7 @@ export function importProposalDecisions(paper: Paper): number {
   const s = paper.state
   const path = join(editorDir(paper), `${editorSlug(paper)}.proposals.json`)
   if (!existsSync(path) || !s.proposals?.length) return 0
-  const decided = (JSON.parse(readFileSync(path, 'utf8')).proposals ?? []) as { id: string; state: string }[]
+  const decided = sidecarEntries<{ id: string; state: string }>(paper, path, readFileSync(path, 'utf8'), 'proposals')
   let n = 0
   for (const d of decided) {
     const p = s.proposals.find((x) => x.id === d.id)
@@ -1150,8 +1187,11 @@ export function importEditorEdits(paper: Paper, text?: string): string[] {
   const abstract = blocks.find((b) => b.heading === 'Abstract')
   if (abstract && s.frame && abstract.body !== s.editorBase.abstract.trim()) { s.frame.abstract = abstract.body; changed.push('abstract') }
   const rest = blocks.filter((b) => b !== abstract)
+  const titles = new Set(s.outline?.sections.map((section) => section.title))
   s.outline?.sections.forEach((section, i) => {
-    const block = rest.find((b) => b.heading === section.title) ?? rest[i]
+    // A section's block is the one under its heading, or else the one in its place whose heading a person reworded: never
+    // one under another section's heading, which is that section's (a section removed above it moves it into this place).
+    const block = rest.find((b) => b.heading === section.title) ?? (rest[i] && !titles.has(rest[i].heading) ? rest[i] : undefined)
     if (!block) return
     const body = promote(block.body)
     if (body === (s.editorBase![section.id] ?? '').trim()) return
@@ -1163,7 +1203,11 @@ export function importEditorEdits(paper: Paper, text?: string): string[] {
     changed.push(section.id)
   })
   if (changed.length) {
-    paper.journal({ event: 'human_edits', sections: changed })
+    // A paper marked ready was ready as it then stood. A person's change makes a new revision, and the paper is marked
+    // again only once that revision is typeset and read as a reader sees it.
+    const reopened = finishedPaper(s.outcome) ? s.outcome : undefined
+    if (reopened) delete s.outcome
+    paper.journal({ event: 'human_edits', sections: changed, ...(reopened ? { reopened } : {}) })
     paper.save()
   }
   return changed
@@ -1179,12 +1223,12 @@ function setPassageText(paper: Paper, sectionId: string, text: string, name: str
 /** Notes a person wrote in the editor become threads; the agents answer them on the next run. */
 export function importHumanNotes(paper: Paper, json?: string): number {
   const s = paper.state
+  const path = join(editorDir(paper), `${editorSlug(paper)}.annotations.json`)
   if (json === undefined) {
-    const path = join(editorDir(paper), `${editorSlug(paper)}.annotations.json`)
     if (!existsSync(path)) return 0
     json = readFileSync(path, 'utf8')
   }
-  const annotations: Annotation[] = JSON.parse(json).annotations ?? []
+  const annotations = sidecarEntries<Annotation>(paper, path, json, 'annotations')
   const seen = new Set(s.repliesSeen ?? [])
   const assigned = (text: string) => /@(humans?|me)\b/i.test(text) ? 'humans' as const : /@both\b/i.test(text) ? 'both' as const : 'agents' as const
   const untagged = (text: string) => text.replace(/@(humans?|me|both|agents)\b/gi, '').trim()
@@ -1373,12 +1417,37 @@ function claimClass(c: Claim): string {
   return 'observed_fact'
 }
 
-function exportEvidence(paper: Paper, record: Record_): void {
+/**
+ * What a citation's passage was verified against, as the evidence package labels it: the kind of source, where in it
+ * the passage is, and what that leaves unchecked.
+ */
+function verifiedAgainst(cite: Citation, claim: Claim, work: Work, excerpts?: { source: string; text: string }[]): { kind: string; locator: string; limitation: string } {
+  // A finding of the systematic review was quoted from the full text and audited there; its locator names the
+  // paragraphs (one imported before locators were kept says only that it was the full text).
+  if (/^full text\b/i.test(cite.locator ?? '') || (!cite.locator && claim.origin === 'review')) {
+    return { kind: 'publication', locator: cite.locator ?? 'full text', limitation: 'Quoted from the full text and audited by the systematic review; galley\'s verifier did not check it again.' }
+  }
+  // A document from the web is verified against the passage copied from the copy galley fetched and kept; it is a
+  // publication only where the index turned out to hold it as one.
+  if (cite.workId.startsWith('web:')) {
+    return { kind: work.doi ? 'publication' : 'web', locator: cite.locator ?? 'fetched document', limitation: 'Verified against the passage copied from the document galley fetched and kept a copy of; the document may have changed since.' }
+  }
+  // A world model's source is verified against its excerpt there.
+  if (excerpts) {
+    const sources = excerpts.filter((e) => squash(e.text).includes(squash(cite.passage))).map((e) => e.source)
+    return { kind: 'publication', locator: cite.locator ?? (sources.length ? `world model source ${sources.join(', ')}` : 'world model excerpt'), limitation: 'Verified against the source\'s excerpt in the world model; the full text was not inspected.' }
+  }
+  return { kind: 'publication', locator: cite.locator ?? 'abstract', limitation: 'Verified against the abstract; the full text was not inspected.' }
+}
+
+/** The evidence package, in `out` (the folder a revision's outputs are written to). */
+export function exportEvidence(paper: Paper, record: Record_, out = paper.path('out')): void {
   const s = paper.state
-  const root = paper.path('out', 'evidence')
+  const root = join(out, 'evidence')
   rmSync(root, { recursive: true, force: true })
   for (const d of ['claims', 'evidence', 'sources']) mkdirSync(join(root, d), { recursive: true })
   if (paper.state.softwareEvaluation) writeFileSync(join(root, 'software-evaluation.json'), JSON.stringify(paper.state.softwareEvaluation, null, 2) + '\n')
+  const model = worldModelOf(paper)
   for (const c of s.claims.filter((x) => x.status !== 'dropped')) {
     const cid = `C-${uuidish(`${s.slug}:${c.id}`)}`
     const evidenceIds: string[] = []
@@ -1387,8 +1456,29 @@ function exportEvidence(paper: Paper, record: Record_): void {
       const work = s.works[cite.workId]
       const sid = `S-${uuidish(`${s.slug}:${cite.workId}:${cite.passage}`)}`
       const eid = `E-${uuidish(`${s.slug}:${cite.id}`)}`
-      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'publication', title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator: 'abstract', excerpt: cite.passage, access: 'inspected' }))
-      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: ['Verified against the abstract; the full text was not inspected.'], premise_claim_ids: [], claim_ids: [cid] }))
+      const basis = verifiedAgainst(cite, c, work, model?.publications.get(cite.workId)?.excerpts)
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: basis.kind, title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator: basis.locator, excerpt: cite.passage, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: [basis.limitation], premise_claim_ids: [], claim_ids: [cid] }))
+      evidenceIds.push(eid)
+    }
+    // A claim that states simulated numbers rests on the run that produced them, kept in this package.
+    const simulated = [...c.text.matchAll(/\{\{\s*(sim\.[A-Za-z0-9_.]+?)\s*\}\}/g)].map((m) => m[1])
+    for (const run of runsOf(paper).filter((r) => simulated.some((key) => key.startsWith(`sim.${r.id}.`)))) {
+      const numbers = citable(run.result).filter((n) => simulated.includes(n.key)).map((n) => `${n.key} = ${n.value} (${n.meaning})`).join('; ')
+      const sid = `S-${uuidish(`${s.slug}:simulation:${run.id}`)}`
+      const eid = `E-${uuidish(`${s.slug}:simulation:${c.id}:${run.id}`)}`
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'simulation', title: `Simulation ${run.id}: ${run.title}`, uri: null, date: s.createdAt.slice(0, 10), locator: `simulations/${run.id}.json`, excerpt: numbers || run.title, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'simulation', summary: `Simulated by ${methodWords(run.result.method)} with ${sizeOf(run.result)}, seed ${run.result.provenance.seed}: ${numbers || run.title}`, source_ids: [sid], independent: false, limitations: ['A simulation shows what follows from the inputs its specification assumes, each with its basis; it observes nothing.'], premise_claim_ids: [], claim_ids: [cid] }))
+      evidenceIds.push(eid)
+    }
+    // A claim that states numbers galley measured in the authors' data rests on those measurements, kept in this package.
+    for (const id of new Set([...c.text.matchAll(/\{\{\s*data\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))) {
+      const m = s.measurements?.[id]
+      if (!m) continue
+      const sid = `S-${uuidish(`${s.slug}:measurement:${id}`)}`
+      const eid = `E-${uuidish(`${s.slug}:measurement:${c.id}:${id}`)}`
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'reasoning', title: `Measurement ${id} of the authors' data`, uri: null, date: s.createdAt.slice(0, 10), locator: `measurements.json#/${Object.keys(s.measurements!).indexOf(id)}`, excerpt: m.summary || m.value, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'derivation', summary: `Computed from the authors' data: ${m.summary || m.value}`, source_ids: [sid], independent: false, limitations: [], premise_claim_ids: [], claim_ids: [cid] }))
       evidenceIds.push(eid)
     }
     const study = s.softwareEvaluation
@@ -1484,6 +1574,8 @@ export function contentHash(paper: Paper): string {
     ...(corrected.length ? { corrected } : {}),
     // A part written again from its records, and a table or figure set to fit its page, print a new revision too.
     ...(s.blocks ? { blocks: s.blocks } : {}), ...(s.layout ? { layout: s.layout } : {}),
+    // So does the claim ledger, printed as an appendix only when it is asked for.
+    ...(paper.config.ledgerAppendix === true ? { ledgerAppendix: true } : {}),
     passages: Object.values(s.passages).map((p) => p.text), frame: s.frame, outcome: s.outcome,
     // The claim ledger is printed as an appendix, so a restated claim is a new revision too.
     claims: s.claims.map((c) => [c.id, c.status, c.text]),
@@ -1493,13 +1585,42 @@ export function contentHash(paper: Paper): string {
   })).digest('hex').slice(0, 16)
 }
 
+/** What typesetting makes, afresh for every revision. Anything else in out/ (a thesis brief) is left where it is. */
+const OUTPUTS = new Set(['paper.pdf', 'paper-review.pdf', 'paper.tex', 'paper.docx', 'paper.typ', 'refs.bib', 'refs.json', 'manuscript.md', 'signoff.md', 'production-journal.jsonl', 'submission.zip', 'evidence', 'figures', 'analysis', 'simulation'])
+
+/**
+ * A revision written whole in `next` takes the place of the one in `out` at once, so a download never mixes two
+ * revisions. What typesetting does not make moves across with it; what it makes is the new revision's alone.
+ */
+function swapIn(next: string, out: string): void {
+  if (existsSync(out)) for (const name of readdirSync(out)) if (!OUTPUTS.has(name) && !existsSync(join(next, name))) renameSync(join(out, name), join(next, name))
+  const old = join(dirname(next), 'out.old')
+  rmSync(old, { recursive: true, force: true })
+  if (existsSync(out)) renameSync(out, old)
+  renameSync(next, out)
+  rmSync(old, { recursive: true, force: true })
+}
+
 export async function typeset(paper: Paper): Promise<string[]> {
   const build = paper.path('build')
   const out = paper.path('out')
   mkdirSync(build, { recursive: true })
-  mkdirSync(out, { recursive: true })
+  // The paper as it stands: what a person changed in the editor is taken in before anything is built from it. The
+  // editor's copy is a convenience: a failure to write it is noted, never a reason the paper stops.
+  try { syncEditor(paper) } catch (error) { paper.note('typeset', `The editor copy of the manuscript was not written: ${(error as Error).message.slice(0, 200)}`) }
+  // The revision is written beside the one being served, and replaces it only once it is whole.
+  const next = join(build, 'out.next')
+  rmSync(next, { recursive: true, force: true })
+  mkdirSync(next, { recursive: true })
   // The review's flow figure is drawn from its counts by the system before the manuscript is built around it.
   const flowSource = paper.state.literature?.status === 'done' ? reviewFlowTypst(paper.state.literature) : null
+  const drawn = [...paper.state.figures.filter((f) => f.status === 'rendered' && f.file).map((f) => f.file!), ...(flowSource ? [REVIEW_FLOW] : [])]
+  // A paper whose figures were kept only with its outputs (build/ does not travel with a paper) is typeset with those.
+  for (const file of drawn) {
+    if (existsSync(join(build, file)) || !existsSync(join(out, file))) continue
+    mkdirSync(dirname(join(build, file)), { recursive: true })
+    copyFileSync(join(out, file), join(build, file))
+  }
   if (flowSource) {
     const figures = join(build, 'figures')
     mkdirSync(figures, { recursive: true })
@@ -1513,56 +1634,63 @@ export async function typeset(paper: Paper): Promise<string[]> {
   // Typst is written with pandoc's smart quotes off, so the quotes stay as printedQuotes wrote them.
   const typstOut = ['-t', 'typst-smart']
   const made: string[] = []
-  await exec('pandoc', [...common, ...typstOut, '-o', join(out, 'paper.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=10.5pt', '-V', 'section-numbering=1.1', '-V', `header-includes=${TYPST_HEADER}`], build)
+  const warnings = new Set<string>()
+  await exec('pandoc', [...common, ...typstOut, '-o', join(next, 'paper.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=10.5pt', '-V', 'section-numbering=1.1', '-V', `header-includes=${TYPST_HEADER}`], build, warnings)
   made.push('paper.pdf')
   // The version many journals ask for at submission: line-numbered, with room between lines.
   try {
-    await exec('pandoc', [...common, ...typstOut, '-o', join(out, 'paper-review.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=11pt', '-V', 'section-numbering=1.1',
-      '-V', `header-includes=${TYPST_HEADER}\n#set par.line(numbering: "1", numbering-scope: "page")\n#set par(leading: 1.1em)`], build)
+    await exec('pandoc', [...common, ...typstOut, '-o', join(next, 'paper-review.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=11pt', '-V', 'section-numbering=1.1',
+      '-V', `header-includes=${TYPST_HEADER}\n#set par.line(numbering: "1", numbering-scope: "page")\n#set par(leading: 1.1em)`], build, warnings)
     made.push('paper-review.pdf')
   } catch (error) {
     paper.note('typeset', `paper-review.pdf was not produced: ${(error as Error).message.slice(0, 200)}`)
   }
+  // LaTeX and Word name the authors as the byline reads: pandoc's templates for them print an author's name only from
+  // plain text (an author with an affiliation printed as "true"), so each author is given to them that way.
+  const byline = paper.config.authors.flatMap((a) => ['-M', `author=${[a.name, a.affiliation].filter(Boolean).join(', ')}`])
   // Each source numbers its sections as the PDF does, so "Section 4" points somewhere in every format; the Typst source
   // is set exactly as the PDF was.
   const formats: [string, string, string[]][] = [
-    ['latex', 'paper.tex', ['--number-sections']],
-    ['docx', 'paper.docx', ['--number-sections']],
+    ['latex', 'paper.tex', ['--number-sections', ...byline]],
+    ['docx', 'paper.docx', ['--number-sections', ...byline]],
     ['typst-smart', 'paper.typ', ['-V', 'papersize=a4', '-V', 'fontsize=10.5pt', '-V', 'section-numbering=1.1', '-V', `header-includes=${TYPST_HEADER}`]],
   ]
   for (const [format, file, options] of formats) {
     try {
-      await exec('pandoc', [...common, '-s', '-t', format, ...options, '-o', join(out, file)], build)
+      await exec('pandoc', [...common, '-s', '-t', format, ...options, '-o', join(next, file)], build, warnings)
       made.push(file)
     } catch (error) {
       paper.note('typeset', `${file} was not produced: ${(error as Error).message.slice(0, 200)}`)
     }
   }
-  try { await exec('pandoc', ['refs.json', '-f', 'csljson', '-t', 'biblatex', '-s', '-o', join(out, 'refs.bib')], build); made.push('refs.bib') } catch { /* LaTeX users can still use the PDF */ }
-  copyFileSync(join(build, 'manuscript.md'), join(out, 'manuscript.md'))
-  if (existsSync(paper.path('journal.jsonl'))) copyFileSync(paper.path('journal.jsonl'), join(out, 'production-journal.jsonl'))
-  copyFileSync(join(build, 'refs.json'), join(out, 'refs.json'))
-  const figures = join(build, 'figures')
-  if (existsSync(figures)) {
-    mkdirSync(join(out, 'figures'), { recursive: true })
-    for (const fig of paper.state.figures.filter((f) => f.status === 'rendered' && f.file)) copyFileSync(join(build, fig.file!), join(out, fig.file!))
-    if (existsSync(join(build, REVIEW_FLOW))) copyFileSync(join(build, REVIEW_FLOW), join(out, REVIEW_FLOW))
+  try { await exec('pandoc', ['refs.json', '-f', 'csljson', '-t', 'biblatex', '-s', '-o', join(next, 'refs.bib')], build); made.push('refs.bib') } catch { /* LaTeX users can still use the PDF */ }
+  if (warnings.size) paper.note('typeset', `Pandoc made the paper with warnings: ${[...warnings].join('; ').slice(0, 600)}`)
+  copyFileSync(join(build, 'manuscript.md'), join(next, 'manuscript.md'))
+  copyFileSync(join(build, 'refs.json'), join(next, 'refs.json'))
+  // Every figure the paper prints goes with it.
+  for (const file of drawn.filter((f) => existsSync(join(build, f)))) {
+    mkdirSync(dirname(join(next, file)), { recursive: true })
+    copyFileSync(join(build, file), join(next, file))
   }
-  exportEvidence(paper, productionRecord(paper))
+  exportEvidence(paper, productionRecord(paper), next)
   // The analyses of the authors' data, as the code that ran them.
-  try { writeAnalysisPackage(paper, join(out, 'analysis')) } catch (error) { paper.note('typeset', `The analysis package was not written: ${(error as Error).message.slice(0, 200)}`) }
+  try { writeAnalysisPackage(paper, join(next, 'analysis')) } catch (error) { paper.note('typeset', `The analysis package was not written: ${(error as Error).message.slice(0, 200)}`) }
   // The runnable reproduction of the paper's simulations: a reader reruns them and checks every simulated number with Node or a browser.
   if (runsOf(paper).length) {
-    try { writeReproduction(join(out, 'simulation'), runsOf(paper), { title: paper.config.title || paper.state.frame?.title }) } catch (error) { paper.note('typeset', `The simulation reproduction package was not written: ${(error as Error).message.slice(0, 200)}`) }
+    try { writeReproduction(join(next, 'simulation'), runsOf(paper), { title: paper.config.title || paper.state.frame?.title }) } catch (error) { paper.note('typeset', `The simulation reproduction package was not written: ${(error as Error).message.slice(0, 200)}`) }
   }
-  writeFileSync(join(out, 'signoff.md'), signoff(paper, record))
-  // The editor's copy is a convenience: a failure to write it is noted, never a reason the paper stops.
-  try { syncEditor(paper) } catch (error) { paper.note('typeset', `The editor copy of the manuscript was not written: ${(error as Error).message.slice(0, 200)}`) }
+  writeFileSync(join(next, 'signoff.md'), signoff(paper, record))
+  // The journal goes into the package last, with this render recorded in it, so the package names the render it came from.
+  paper.journal({ event: 'typeset', hash: contentHash(paper), files: made })
+  if (existsSync(paper.path('journal.jsonl'))) copyFileSync(paper.path('journal.jsonl'), join(next, 'production-journal.jsonl'))
   try {
-    rmSync(join(out, 'submission.zip'), { force: true })
-    await exec('zip', ['-qr', 'submission.zip', ...made, 'manuscript.md', 'refs.json', 'evidence', 'production-journal.jsonl', ...(existsSync(join(out, 'figures')) ? ['figures'] : []), ...(existsSync(join(out, 'analysis')) ? ['analysis'] : []), ...(existsSync(join(out, 'simulation')) ? ['simulation'] : [])], out)
+    await exec('zip', ['-qr', 'submission.zip', ...made, 'manuscript.md', 'refs.json', 'signoff.md', 'evidence', ...['production-journal.jsonl', 'figures', 'analysis', 'simulation'].filter((name) => existsSync(join(next, name)))], next)
     made.push('submission.zip')
-  } catch { /* the folder itself is the package */ }
+  } catch (error) {
+    // The folder itself is the package.
+    paper.note('typeset', `submission.zip was not made: ${(error as Error).message.slice(0, 200)}`)
+  }
+  swapIn(next, out)
   return made
 }
 

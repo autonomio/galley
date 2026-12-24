@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { modelForPlace, specIdentity, type Place } from './model-catalog.js'
-import { Paper } from './paper.js'
+import { Paper, usageLimitWait } from './paper.js'
 import { FAMILY_NAMES } from './config.js'
 import type { Family, PaperState } from './types.js'
 
@@ -315,17 +315,7 @@ export function liveView(dir: string, options: { limit?: number } = {}): LiveVie
   const lines = existsSync(join(dir, 'journal.jsonl')) ? readFileSync(join(dir, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean) : []
   const events = lines.map((line) => { try { return JSON.parse(line) as JournalEvent } catch { return null } }).filter((e): e is JournalEvent => !!e)
   // A usage limit being waited out shows until the next call or step after it.
-  let waiting: LiveView['waiting'] = null
-  if (running) {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i]
-      if (e.event === 'call' || e.event === 'settled') break
-      if (e.event !== 'provider_limit') continue
-      const until = new Date(Date.parse(e.at) + Number(e.wait_ms)).toISOString()
-      if (Date.parse(until) > Date.now()) waiting = { family: e.family, name: e.identity ?? FAMILY_NAMES[e.family as Family] ?? e.family, until }
-      break
-    }
-  }
+  const waiting: LiveView['waiting'] = running ? usageLimitWait(events) : null
   const done = new Set(Object.keys(s.settled).map((key) => key.split(':')[0]))
   // A thesis's stages, as the CLI's status names them.
   const stages = mode === 'thesis' ? [

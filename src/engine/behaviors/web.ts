@@ -28,6 +28,22 @@ const UA = process.env.GALLEY_USER_AGENT || 'scholarly-client/0.1'
 
 export interface Fetched { url: string; title: string; text: string; sha256: string; kind: 'pdf' | 'html' | 'text'; file: string; retrieved: string }
 
+/** A response's body, read only as far as a limit: null for one larger, which is never held in memory whole. */
+async function readUpTo(response: Response, limit: number): Promise<Buffer | null> {
+  if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); return null }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const reader = response.body?.getReader()
+  for (;;) {
+    const part = await reader?.read()
+    if (!part || part.done) break
+    size += part.value.length
+    if (size > limit) { await reader!.cancel(); return null }
+    chunks.push(part.value)
+  }
+  return Buffer.concat(chunks)
+}
+
 /** A document fetched by galley itself and kept: its copy, its text and a fingerprint, so the citation can be checked later. */
 export async function fetchDocument(paper: Paper, url: string): Promise<Fetched | { url: string; error: string }> {
   let host = ''
@@ -36,8 +52,8 @@ export async function fetchDocument(paper: Paper, url: string): Promise<Fetched 
   try {
     const response = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'text/html,application/pdf,text/plain;q=0.9,*/*;q=0.5' }, redirect: 'follow', signal: AbortSignal.timeout(60_000) })
     if (!response.ok) return { url, error: `HTTP ${response.status}` }
-    const body = Buffer.from(await response.arrayBuffer())
-    if (body.length > MAX_BYTES) return { url, error: 'larger than 25 MB' }
+    const body = await readUpTo(response, MAX_BYTES)
+    if (!body) return { url, error: 'larger than 25 MB' }
     const type = response.headers.get('content-type') ?? ''
     const sha256 = createHash('sha256').update(body).digest('hex')
     const dir = paper.path('sources')

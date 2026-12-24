@@ -109,8 +109,8 @@ describe('the typeset review', () => {
       return options.seat === 'checker'
         ? { defects: [{ page: 2, where: 'section text', quote: 'as Figure ?? shows', problem: 'The figure reference did not resolve.', fix: 'Name the figure.', fix_in: 'prose' }] }
         : { edits: [
-          { old: 'as Figure ?? shows', new: 'as Figure 1 shows [@caption2026]' },
-          { old: 'The switch takes', new: 'The switch takes [@uncited2026]' },
+          { defects: [1, 2], old: 'as Figure ?? shows', new: 'as Figure 1 shows [@caption2026]' },
+          { defects: [1], old: 'The switch takes', new: 'The switch takes [@uncited2026]' },
         ] }
     }) as Paper['ask']
     await proof.ready(paper)[0].run()
@@ -130,6 +130,34 @@ describe('the typeset review', () => {
     const redrawn = contentHash(paper)
     Object.assign(s.figures[0], { source: '#text[p99 {{data.A5}} ms]' })
     expect(new Set([before, redrawn, contentHash(paper)]).size).toBe(3)
+  })
+
+  it('counts a defect fixed only when an edit made for it went in, and leaves a ledger entry the reply skips for a person', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const s = paper.state
+    s.outline = { sections: [{ id: 'S1', title: 'Results', purpose: '', claimIds: ['C1'], words: 300, figureIds: [] }], style: '', glossary: [] }
+    s.passages = { S1: { sectionId: 'S1', text: 'The switch takes 422 ms. The meter reads 10 ms.', revisions: [], checked: 'faithful' } }
+    s.claims = [{ id: 'C1', text: 'The switch always takes 200 ms.', kind: 'background', seedQuote: '', origin: 'seed', need: 'internal', loadBearing: false, dependsOn: [], status: 'internal', history: [] }]
+    s.frame = { title: 'T', abstract: 'A', keywords: [], limitations: '', opens: '' }
+    s.round = paper.config.rounds
+    paper.settle('frame:final', 'done')
+    paper.settle('story:read:3', 'done')
+    paper.settle(`typeset:${contentHash(paper)}`, 'done')
+    paper.ask = (async (options: { seat: string; target: string }) => options.target.endsWith(':ledger')
+      ? { items: [] }
+      : options.seat === 'checker'
+        ? { defects: [
+          { page: 1, where: 'section text', quote: 'takes 422 ms', problem: 'At odds with Table 1.', fix: 'Say 420 ms.', severity: 'P1', fix_in: 'prose' },
+          { page: 1, where: 'section text', quote: 'reads 10 ms', problem: 'The unit is wrong.', fix: 'Say 10 s.', severity: 'P1', fix_in: 'prose' },
+          { page: 9, where: 'appendix', quote: 'always takes 200 ms', problem: 'The text reports 422 ms.', fix: 'Restate it.', severity: 'P1', fix_in: 'ledger' },
+        ] }
+        : { edits: [{ defects: [1], old: 'takes 422 ms', new: 'takes 420 ms' }, { defects: [2], old: 'reads 10 minutes', new: 'reads 10 s' }] }) as Paper['ask']
+    await proof.ready(paper)[0].run()
+
+    expect(s.passages.S1.text).toBe('The switch takes 420 ms. The meter reads 10 ms.')
+    expect(s.proof?.fixed).toBe(1)
+    expect(s.proof?.left.map((d) => d.quote)).toEqual(['reads 10 ms', 'always takes 200 ms'])
   })
 
   it('sends back every figure a reader names by its printed number, and tells the author the figures as printed', async () => {

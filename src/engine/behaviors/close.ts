@@ -107,13 +107,25 @@ export function reviewDone(paper: Paper): boolean {
 /** A claim's standing, weakest first: of two claims that say the same, the ledger keeps the stronger. */
 const STANDING = ['open', 'unsupported', 'assumed', 'internal', 'narrowed', 'supported']
 const idNumber = (id: string) => Number(id.replace(/\D/g, '')) || 0
-/** The letters of a text, with LaTeX's backslashes gone: typesetting its mathematics may add command names, never change a word. */
-const letters = (text: string) => text.replace(/\\/g, '').replace(/[^a-z]/gi, '').toLowerCase()
+/**
+ * Whether typesetting a claim's mathematics left every word and number as it was. Its letters and digits, outside the
+ * dollar signs and inside them, are the claim's own, in order, with none added or left out; only a command name in the
+ * mathematics ($\log$, $\frac$, $\langle$) may stand for the claim's own word or be one typesetting adds.
+ */
 export function sameWords(text: string, typeset: string): boolean {
-  const before = letters(text), after = letters(typeset)
-  if (!typeset.includes('$') || after.length > before.length * 1.5 + 20) return false
+  if (!typeset.includes('$')) return false
+  const before = text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
   let i = 0
-  for (const ch of after) if (ch === before[i]) i++
+  for (const [k, part] of typeset.toLowerCase().split('$').entries()) {
+    for (const unit of part.match(k % 2 ? /\\[a-z]+|[\p{L}\p{N}]/gu : /[\p{L}\p{N}]/gu) ?? []) {
+      if (unit.startsWith('\\')) {
+        if (before.startsWith(unit.slice(1), i)) i += unit.length - 1
+        continue
+      }
+      if (!before.startsWith(unit, i)) return false
+      i += unit.length
+    }
+  }
   return i === before.length
 }
 
@@ -214,6 +226,8 @@ export function finalFrame(paper: Paper): Target[] {
     if (!paper.isSettled('reconcile:ledger') && !paper.config.off.includes('reconcile')) return []
     return [{
       key: 'frame:final', label: 'title, abstract and keywords from the reviewed text',
+      // The frame behavior is required for the first frame, not for this pass: giving it up keeps the first frame.
+      improver: true,
       run: async () => {
         const frame = s.frame!
         const reply = await paper.ask<any>({
@@ -253,8 +267,8 @@ export const typeset: Behavior = {
     return [{
       key: `typeset:${hash}`, label: 'PDF, LaTeX, Word and the evidence package',
       run: async () => {
-        const made = await render(paper)
-        paper.journal({ event: 'typeset', hash, files: made })
+        // Rendering records itself in the journal, before the journal goes into the package it makes.
+        await render(paper)
         // Rendering can fill in references; the key stays the hash it was asked for.
         paper.settle(`typeset:${hash}`, 'done')
       },
@@ -273,7 +287,8 @@ export const ready: Behavior = {
     // The typeset paper has been read as a reader sees it, on this very revision.
     if (!paper.config.off.includes('proof') && !paper.isSettled(`proof:${contentHash(paper)}`)) return []
     return [{
-      key: 'ready:paper', label: 'every gate on one revision',
+      // Marked for this revision: a paper a person changed after it was marked is marked again once the gates hold on that.
+      key: `ready:${contentHash(paper)}`, label: 'every gate on one revision',
       run: async () => {
         // Ready only when the last reading of the typeset paper left nothing a reader would see as an error. Otherwise
         // the run still ends, and says so: what is still open is on the sign-off sheet.

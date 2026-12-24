@@ -97,12 +97,18 @@ export function createDocPicker(handlers: { select(slug: string): void, opening(
 
   function onKey(e: KeyboardEvent): void {
     if (inDialog(e.target)) return
+    // The keys are the menu's only while focus is in the picker: tabbed on
+    // into the document, ArrowDown pulled focus back into the menu instead
+    // of moving the caret.
+    const inside = element.contains(document.activeElement)
     if (e.key === 'Escape') {
-      e.preventDefault()
       close()
+      if (!inside) return
+      e.preventDefault()
       trigger.focus()
       return
     }
+    if (!inside) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const items = Array.from(menu.querySelectorAll<HTMLElement>('.galley-picker-item'))
       if (!items.length) return
