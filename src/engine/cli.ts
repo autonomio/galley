@@ -85,8 +85,19 @@ function positional(): string[] {
 
 function slugFromSeed(seed: string, file: string): string {
   const base = basename(file).replace(/\.[^.]+$/, '')
-  if (base && base !== 'seed') return base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-  return seed.split(/\s+/).slice(0, 5).join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '').slice(0, 40) || 'paper'
+  // A file name with no Latin letter or digit gives no name: the seed's first words do, or else "paper", so the paper
+  // always gets a folder of its own under papers/.
+  const named = base === 'seed' ? '' : base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  return named || seed.split(/\s+/).slice(0, 5).join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '').slice(0, 40).replace(/^-+|-+$/g, '') || 'paper'
+}
+
+/** A flag that counts something: a whole number, at least one. */
+function count(name: string): number | undefined {
+  const value = flag(name)
+  if (value === undefined) return undefined
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 1) throw new Error(`--${name} takes a whole number of at least 1, not "${value}"`)
+  return n
 }
 
 /** What each behavior is doing, in words a person reads in the status view. */
@@ -300,6 +311,11 @@ async function main(): Promise<void> {
       if (!seedFile || !existsSync(seedFile)) throw new Error(`usage: galley ${command === 'write' ? 'write <seed.md> [dir]' : 'new <dir> <seed.md>'}`)
       const seed = readFileSync(seedFile, 'utf8')
       const dir = resolve(command === 'write' ? (b ?? `papers/${slugFromSeed(seed, seedFile)}`) : a)
+      // A start that is refused is refused before it copies anything into the folder: materials of the same name would
+      // replace the paper's own.
+      if (existsSync(join(dir, 'state.json'))) throw new Error(`${dir} already holds a paper`)
+      const rounds = count('rounds')
+      const words = count('words')
       const author = flag('author')
       const commitLink = flag('software-commit')
       const subject = commitLink ? softwareSubject(commitLink) : null
@@ -354,7 +370,7 @@ async function main(): Promise<void> {
         ...(mode ? { mode, stance: (stance ?? 'extend') as 'extend' | 'contest' | 'reframe', literatureReview: true, simulation: false } : {}),
         ...(materials.length ? { materials } : {}),
         ...(units.datasets.length ? { datasets: units.datasets } : {}),
-        ...(flag('rounds') ? { rounds: Math.max(1, Number(flag('rounds'))) } : {}),
+        ...(rounds ? { rounds } : {}),
         ...(author ? { authors: [{ name: author, ...(flag('affiliation') ? { affiliation: flag('affiliation') } : {}) }] } : {}),
         ...(flag('venue') ? { venue: flag('venue')! } : {}),
         ...(flag('funding') || flag('competing-interests') || flag('acknowledgements') ? { declarations: {
@@ -362,7 +378,7 @@ async function main(): Promise<void> {
           ...(flag('competing-interests') ? { competing_interests: flag('competing-interests')! } : {}),
           ...(flag('acknowledgements') ? { acknowledgements: flag('acknowledgements')! } : {}),
         } } : {}),
-        ...(flag('words') ? { words: Number(flag('words')) } : {}),
+        ...(words ? { words } : {}),
         ...(flag('editor') ? { editorDir: resolve(flag('editor')!) } : {}),
         ...(flag('editor-doc') ? { editorDoc: flag('editor-doc')! } : {}),
         ...(flag('citations') ? { citations: flag('citations') as 'auto' | 'choose' | 'mixed' } : {}),
