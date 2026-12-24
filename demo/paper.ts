@@ -8,9 +8,6 @@ import { openPaperStatus, openPaperWizard } from './wizard.js'
 
 // The engine writes the paper's document within a moment of starting; open it once it exists.
 async function openWhenWritten(editor: Editor, paper: string): Promise<void> {
-  // A paper written into the document already open comes in through the live view as it is written. Opening it again
-  // now would show the seed before the run has any state.
-  if (editor.slug === paper) return
   for (let i = 0; i < 40; i++) {
     await editor.refresh()
     if (editor.documents().some((d) => d.slug === paper)) { await editor.open(paper); return }
