@@ -4,11 +4,11 @@ The PRISMA 2020 work (#95, #97–#107) is tested against this one finished Canar
 
 ## The review
 
-- Run `galley-prisma-fixture-96-202612241342`, submitted on 2026-12-24 through galley's own `submitReview`, with the declaration a paper's review sends and a target of 8 papers. `recording.json` has every detail.
+- Run `galley-prisma-fixture-96-202612241604`, submitted on 2026-12-24 through galley's own `submitReview`, with the declaration a paper's review sends and a target of 8 papers. It took galley's normal path: Canary at the tip of its main, on the service galley started, searching with galley's OpenAlex key. `recording.json` has every detail.
 - The question: *In randomized controlled trials of primary total knee arthroplasty, how much does intravenous tranexamic acid reduce total blood loss compared with placebo?* It is narrow and clinical, and its trials report one outcome in one unit, so that Canary has figures to group (#103).
-- Canary 0.16.0, commit `4f5e6bf`. All 34 engine sources the bundle records match the installed copy (`canary.engine_sources_matching` in `recording.json`), so the run was made on that copy.
-- Canary took 90 minutes and ended the run `partial` and answered, from 9 papers (4 core, 5 supporting). It holds 10 studies with 16 results, 8 of them with an estimate, and 6 syntheses: three summaries of effect estimates without a meta-analysis, two results imported from earlier meta-analyses, and one other. None is a statistical synthesis, and no analysis was imported, so `analyses.json` is empty.
-- Canary's checklist has 8 items complete, 17 partial and 29 missing. The title is not reported as a systematic review: its list of unfinished work names three OpenAlex searches that stopped after their first page, because OpenAlex refused keyless paging (HTTP 401), and screening that stopped at the paper target.
+- Canary 0.36.5, commit `67149ea`. All 34 engine sources the bundle records match the installed copy (`canary.engine_sources_matching` in `recording.json`), so the run was made on that copy.
+- Canary took 98 minutes and ended the run `partial` and answered, from 8 papers (3 core, 5 supporting). It holds 9 studies with 10 results, 9 of them with an estimate and its confidence interval, and 5 syntheses: two summaries of effect estimates without a meta-analysis, two results imported from earlier meta-analyses, and one narrative synthesis. None is a statistical synthesis, and no analysis was imported, so `analyses.json` is empty.
+- Canary's checklist has 11 items complete, 25 partial and 18 missing. The title is not reported as a systematic review: its list of unfinished work names the one search, which stopped at its page limit (5 pages, 1,000 of 2,314 matches), 982 records still to screen, a report read in full without an eligibility decision, and screening that stopped at the paper target.
 - The recorder then added these decisions with `POST /api/runs/{key}/review-decisions`, shaped as Canary's dashboard records them, by "Fixture Author":
   - `disclosure:registration`: unregistered;
   - `disclosure:support`: none;
@@ -21,12 +21,12 @@ The PRISMA 2020 work (#95, #97–#107) is tested against this one finished Canar
 |:---|:---|---:|:---|
 | `GET /api/runs` | `runs.json` | 72 B | this run's row, with only the fields galley reads |
 | `GET /api/runs/{key}` | `run.json` | 115 B | only the fields galley reads |
-| `GET /api/runs/{key}/bundle` | `bundle.json` | 357 KB | only the fields galley reads, of 11.8 MB |
-| `GET /api/runs/{key}/prisma/checklist` | `prisma/checklist.json` | 117 KB | whole |
-| `GET /api/runs/{key}/prisma/methods` | `prisma/methods.json` | 798 KB | whole |
-| `GET /api/runs/{key}/prisma/protocol` | `prisma/protocol.json` | 16 KB | whole |
-| `GET /api/runs/{key}/prisma/report` | `prisma/report.html` | 96 KB | whole |
-| `GET /api/runs/{key}/studies` | `studies.json` | 756 KB | whole |
+| `GET /api/runs/{key}/bundle` | `bundle.json` | 256 KB | only the fields galley reads, of 8.9 MB |
+| `GET /api/runs/{key}/prisma/checklist` | `prisma/checklist.json` | 130 KB | whole |
+| `GET /api/runs/{key}/prisma/methods` | `prisma/methods.json` | 472 KB | whole |
+| `GET /api/runs/{key}/prisma/protocol` | `prisma/protocol.json` | 6 KB | whole |
+| `GET /api/runs/{key}/prisma/report` | `prisma/report.html` | 112 KB | whole |
+| `GET /api/runs/{key}/studies` | `studies.json` | 947 KB | whole |
 | `GET /api/runs/{key}/syntheses` | `syntheses.json` | 11 KB | whole |
 | `GET /api/runs/{key}/analyses` | `analyses.json` | 73 B | whole |
 | `GET /api/runs/{key}/review-decisions` | `review-decisions.json` | 3 KB | whole |
@@ -64,6 +64,6 @@ try {
 npm run record:canary
 ```
 
-This records the run `recording.json` names again, from the Canary on galley's port, and adds any of the decisions it lacks. It takes under a minute.
+This records the run `recording.json` names again, from the Canary on galley's port, and adds any of the decisions it lacks. It takes a few minutes.
 
-`npm run record:canary -- --new` starts a fresh review with the same question and target through galley's `submitReview`, waits for it to end and records it. That takes hours and spends OpenAlex credits. Before it submits, galley brings Canary to the tip of its main and, when no review runs on it, restarts the service on the port on the new copy. When that service is someone else's, set `GALLEY_CANARY_PYTHON` to Canary's interpreter (`~/.local/share/uv/tools/canary/bin/python3`), so that galley neither upgrades Canary nor restarts the service; the first recording ran so. A review outlives a terminal session only as a launchd job: the first recording ran as one, logging to `~/Library/Logs/galley-canary-fixture.log`. `record.mjs` lists its other options.
+`npm run record:canary -- --new` starts a fresh review with the same question and target through galley's `submitReview`, waits for it to end and records it. That takes hours and spends OpenAlex credits. Before it submits, galley brings Canary to the tip of its main and, when no review runs on it, restarts the service on the port on the new copy, with galley's OpenAlex key if it has one. Without a key, OpenAlex refuses to page a search past its first page (HTTP 401), so a keyless review stops each search at 200 records. When the service is someone else's, setting `GALLEY_CANARY_PYTHON` to Canary's interpreter (`~/.local/share/uv/tools/canary/bin/python3`) keeps galley from upgrading Canary or restarting the service, but then the review runs on whichever copy is installed. A review outlives a terminal session only as a launchd job: this recording ran as one, logging to `~/Library/Logs/galley-canary-fixture-0.36.log`. `record.mjs` lists its other options.
