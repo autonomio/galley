@@ -24,25 +24,30 @@ export function choicesAction(link?: Router): EditorAction {
 
   async function open(editor: Editor): Promise<void> {
     const slug = editor.slug
-    if (!slug || panel) return
-    panel = document.createElement('div')
-    panel.className = 'demo-proposals'
-    document.body.append(panel)
+    if (!slug || panel?.dataset.doc === slug) return
+    // The panel is of the document on screen: another document's (Back or Forward between two) gives way to it.
+    panel?.remove()
+    const own = document.createElement('div')
+    own.className = 'demo-proposals'
+    own.dataset.doc = slug
+    panel = own
+    document.body.append(own)
     const render = async () => {
-      if (!panel) return
+      if (panel !== own) return
       // A failed read still draws the panel, Close and all, or it would stay open with no way to shut it.
       const response = await fetch(url(slug)).catch(() => null)
-      const choices: Choice[] = response?.ok ? await response.json().then((b) => b.choices ?? [], () => []) : []
-      if (!panel) return
+      // Only a 404 says there is no paper; a body that cannot be read is a failed read too, never "nothing waiting".
+      const choices: Choice[] | null = response?.ok ? await response.json().then((b) => b.choices ?? []).catch(() => null) : null
+      if (panel !== own) return
       panel.replaceChildren()
       const head = document.createElement('div')
       head.className = 'demo-proposals-head'
-      head.textContent = !response ? 'The choices could not be read' : response.ok ? (choices.length ? `${choices.length} claim${choices.length === 1 ? '' : 's'} waiting for your choice` : 'No citation choices waiting') : 'No paper from this document yet'
+      head.textContent = response?.status === 404 ? 'No paper from this document yet' : !choices ? 'The choices could not be read' : choices.length ? `${choices.length} claim${choices.length === 1 ? '' : 's'} waiting for your choice` : 'No citation choices waiting'
       const x = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Close', className: 'demo-link' })
       x.addEventListener('click', close)
       head.append(x)
       panel.append(head)
-      for (const choice of choices) {
+      for (const choice of choices ?? []) {
         const card = document.createElement('div')
         card.className = 'demo-proposal'
         const claim = document.createElement('div')
