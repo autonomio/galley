@@ -6,7 +6,7 @@ import { fillPlaceholders, promptRecord } from '../record.js'
 import { systemBlock } from '../self.js'
 import { datasetSources, materialsBlock, measurementsBlock } from '../materials.js'
 import { simulationsBlock } from '../simulations.js'
-import { literatureBlock } from '../literature.js'
+import { literatureBlock, systematicReview } from '../literature.js'
 import { softwareBlock, softwarePaperPurpose } from '../software.js'
 import { authorYear, citationKey } from '../text.js'
 import { nobj, str, type Schema } from '../schema.js'
@@ -84,7 +84,7 @@ export function describeClaim(paper: Paper, c: Claim): string {
         : 'evidence: none verified; state it plainly as the paper states its own claims, and add a note for the authors that it has no verified source; or leave it out if the section works without it'
   // The audit's grade of this one claim, never the certainty of the evidence for an outcome, which only the review's
   // assessors rate (studies.ts): its label keeps the two apart wherever a seat repeats it.
-  const review = c.origin === 'review' ? `, finding of the targeted review, the audit's uncertainty grade for this claim alone: ${c.uncertainty ?? 'moderate'}` : ''
+  const review = c.origin === 'review' ? `, finding of the ${systematicReview(paper.state.literature) ? 'systematic' : 'targeted'} review, the audit's uncertainty grade for this claim alone: ${c.uncertainty ?? 'moderate'}` : ''
   return `- ${c.id} [${c.kind}${c.loadBearing ? ', load-bearing' : ''}${review}] ${c.text}\n  ${support}${c.softwareEvidence?.length ? `\n  Software evaluation evidence: ${c.softwareEvidence.join(', ')}.` : ''}`
 }
 

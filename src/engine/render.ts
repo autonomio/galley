@@ -14,7 +14,7 @@ import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
 import { CATEGORIES } from './findings.js'
 import { FAMILY_WORDS, type Paper } from './paper.js'
-import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst, TARGETED } from './literature.js'
+import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst, reviewKind, reviewName, reviewRecordNotes, shown, systematicReview, TARGETED } from './literature.js'
 import { abstractAnswers, checklistSignoff, completeChecklist, PRISMA_PLACEHOLDERS, prismaInline, prismaPart, refreshChecklist, sectionAnswers, titleAnswers } from './prisma.js'
 import { worldModelOf } from './worldmodel.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
@@ -251,7 +251,8 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
   const of = (behavior: string) => calls.filter((c) => c.behavior === behavior)
   const lit = paper.state.literature?.status === 'done' ? paper.state.literature : null
   const everyCitation = lit ? 'every citation outside the literature review' : 'every citation'
-  const count = (key: string) => Number(record[key] ?? 0).toLocaleString('en-US')
+  // A count of the review's record flow may be Canary's words for one it cannot give exactly ("at least 1,142").
+  const count = (key: string) => shown(record[key] ?? 0)
   const wm = paper.config.worldModel
   const work = whoDid(calls, [
     ['extract', "extracted the seed's claims"], ['plan', 'planned the argument'], ['draft', 'drafted every section'], ['respond', 'answered the referees'],
@@ -292,7 +293,7 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
   const simulated = sims.length ? ` The Monte Carlo simulation${sims.length > 1 ? 's' : ''} (${sims.map((r) => `${r.id}, ${methodWords(r.result.method)} with ${sizeOf(r.result)}, seed ${r.result.provenance.seed}`).join('; ')}) ran on ${theAuthors(paper, true)} machine with galley's simulation engine${designers.length ? `, from a specification ${listed(designers)} wrote` : ''}; every simulated number in the text is filled in from that run at the precision its Monte Carlo error supports, and the evidence package holds each specification with its results, so every number can be reproduced.` : ''
   // Canary can audit a review with the model that carried it out; the statement then says so.
   const sameAudit = !!lit?.models && lit.models.audit === lit.models.research
-  const review = lit ? ` The literature review (targeted) ${paper.config.literatureReview === 'load-bearing' ? 'this paper reports' : 'reported in its own section'} was carried out with Canary: ${modelName(lit.models?.research)} planned the search of OpenAlex, screened the candidates, read the full texts and quoted the passages behind each finding, and ${sameAudit ? 'the same model' : modelName(lit.models?.audit)} audited every finding against those passages; the review's citations rest on them.` : ''
+  const review = lit ? ` The ${reviewName(lit)} ${paper.config.literatureReview === 'load-bearing' ? 'this paper reports' : 'reported in its own section'} was carried out with Canary: ${modelName(lit.models?.research)} planned the search of OpenAlex, screened the candidates, read the full texts and quoted the passages behind each finding, and ${sameAudit ? 'the same model' : modelName(lit.models?.audit)} audited every finding against those passages; the review's citations rest on them.` : ''
   // A paper built on a world model says so, and whether it searched anything else.
   const checker = listed(namesOf(of('find-evidence')))
   const sources = wm
@@ -313,7 +314,7 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
 | Claims | ${record['run.claims']} (${record['run.claims_seed']} from the seed, ${Number(record['run.claims_review'] ?? 0) ? `${record['run.claims_review']} from the literature review, ` : ''}${record['run.claims_added']} added; ${record['run.claims_narrowed']} narrowed; ${record['run.claims_unsupported']} stated as hypotheses) |
 | Works screened for citations | ${record['run.works_screened']} |
 | Claim–source pairs | ${record['run.citations_verified']} verified against the source's passage, ${record['run.citations_rejected']} rejected |
-${sims.length ? `| Simulations | ${sims.map((r) => { const noted = r.result.provenance.checks.filter((c) => !c.ok).length; return `${r.id}: ${methodWords(r.result.method)}, ${sizeOf(r.result)}; ${r.result.provenance.ok ? 'every check passed' : `${noted} ${noted === 1 ? 'check' : 'checks'} noted`}` }).join('; ')} |\n` : ''}${lit ? `| Literature review (targeted) | ${count('lit.discovered')} records found, ${count('lit.screened')} screened, ${count('lit.retrieved')} read in full, ${count('lit.reviewed')} included; ${count('lit.findings')} findings, ${count('lit.audited')} audited |\n` : ''}| Referee findings | ${findingsSummary(paper, record, calls, theAuthors(paper))} |
+${sims.length ? `| Simulations | ${sims.map((r) => { const noted = r.result.provenance.checks.filter((c) => !c.ok).length; return `${r.id}: ${methodWords(r.result.method)}, ${sizeOf(r.result)}; ${r.result.provenance.ok ? 'every check passed' : `${noted} ${noted === 1 ? 'check' : 'checks'} noted`}` }).join('; ')} |\n` : ''}${lit ? `| ${reviewName(lit).replace(/^\w/, (c) => c.toUpperCase())} | ${count('lit.discovered')} records found, ${count('lit.screened')} screened, ${count('lit.retrieved')} read in full, ${count('lit.reviewed')} included; ${count('lit.findings')} findings, ${count('lit.audited')} audited |\n` : ''}| Referee findings | ${findingsSummary(paper, record, calls, theAuthors(paper))} |
 | Verifier calibration | ${record['run.calibration'] === 'none to check' ? 'no verified citations to check' : `${record['run.calibration']} planted defective citations caught${String(record['run.calibration_controls']).endsWith(' of 0') ? '' : `; ${record['run.calibration_controls']} unaltered controls accepted`}`} |
 
 : The production record of this manuscript.
@@ -734,7 +735,7 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   // The review's flow figure and tables come after every figure and table before them, and are referred to by number.
   const numbers = { figure: body.join('\n\n').match(/\]\([^)]*\)\{#fig-/g)?.length ?? 0, table: tablesIn([...body, ...appendices.map(([, text]) => text)].join('\n\n')) }
   const review = reviewAppendix(paper, (workId) => s.works[workId] ? `[@${keyFor(paper, s.works[workId])}]` : workId, flow, { figure: numbers.figure + 1, table: numbers.table + 1 })
-  if (review) appendices.push(['The literature review: protocol, queries and included publications', review])
+  if (review) appendices.push([`The literature review: ${s.literature?.methods ? 'methods, record flow' : 'protocol, queries'} and included publications`, review])
   // A paper that is the review prints Canary's studies and syntheses, numbered after every table before them, its numbers filled.
   const studied = studiesAppendix(paper, (workId) => s.works[workId] ? `[@${keyFor(paper, s.works[workId])}]` : '', tablesIn([...body, ...appendices.map(([, text]) => text)].join('\n\n')) + 1)
   if (studied) appendices.push(['The literature review: studies, results and syntheses', fillPlaceholders(studied, record).text])
@@ -1101,7 +1102,7 @@ export function thesisMarkdown(paper: Paper): string {
       test.already.length ? `Already stated in: ${test.already.join('; ')}.` : '',
       test.revisedFrom ? `The thesis was formulated again after a first test. It first read: ${prose(test.revisedFrom)}` : '',
     ].filter(Boolean).join('\n\n') : paper.config.off.includes('test-thesis') ? '## Tested against the literature\n\nThe test was turned off for this run, so the thesis was not tested.' : '',
-    lit ? `## The literature it draws on\n\nA literature review run with Canary on ${lit.searchedOn} asked: "${lit.question}" Of ${thousands(lit.counts?.discovered ?? 0)} records found, ${thousands(lit.counts?.screened ?? 0)} were screened, ${thousands(lit.counts?.retrieved ?? 0)} read in full and ${thousands(lit.counts?.reviewed ?? 0)} included. It is a targeted review, not a systematic review in the formal sense.` : '',
+    lit ? `## The literature it draws on\n\nA literature review run with Canary on ${lit.searchedOn} asked: "${lit.question}" Of ${shown(lit.counts?.discovered ?? 0)} records found, ${shown(lit.counts?.screened ?? 0)} were screened, ${shown(lit.counts?.retrieved ?? 0)} read in full and ${shown(lit.counts?.reviewed ?? 0)} included. It is ${reviewKind(lit)}.` : '',
     used.size ? `## Sources\n\n${[...used].map((k) => source(byKey.get(k)!)).join('\n')}` : '',
   ]
   return `${parts.filter(Boolean).join('\n\n')}\n`
@@ -1434,13 +1435,14 @@ ${list(s.findings.filter((f) => f.assignee === 'humans' && f.status === 'open').
 ## Steps skipped along the way
 ${list(s.notes.filter((n) => / was skipped /.test(n.text)).map((n) => `${n.behavior}: ${n.text}`), 'None.')}
 
-${lit ? `## The literature review (targeted)
-Targeted means that ${TARGETED}
+${lit ? `${systematicReview(lit) ? `## The systematic review
+Systematic means that ${reviewKind(lit).replace(/^a systematic review: /, '')}.` : `## The literature review (targeted)
+Targeted means that ${TARGETED}`}
 Question: ${lit.question}
 Canary run ${lit.key}, searched ${lit.searchedOn}: ${lit.counts?.discovered} records identified, ${lit.counts?.screened} screened, ${lit.counts?.retrieved} read in full and ${lit.counts?.reviewed} included; ${lit.counts?.findings} findings, cited from ${lit.counts?.cited} publications. The full research bundle is ${lit.bundle}. Check that the question is the one you want answered; the findings appear in the claim ledger as "from the literature review".
 What it cannot claim about how it was done, as its run recorded it. ${paper.config.literatureReview === 'load-bearing' ? 'Check that the paper\'s Limitations section, or the Limitations subsection of its discussion, states each of these, with the limits of the evidence after them:' : 'galley left these beside the review\'s section as comments; the paper does not state them:'}
 ${list(lit.limits ?? [], 'None recorded.')}
-${paper.config.literatureReview === 'load-bearing' ? `The limits of the evidence, as Canary recorded them:\n${list(lit.caveats ?? [], 'None recorded.')}\n` : ''}
+${paper.config.literatureReview === 'load-bearing' ? `The limits of the evidence, as Canary recorded them:\n${list(lit.caveats ?? [], 'None recorded.')}\n` : ''}${lit.status === 'done' ? `The review's record, as galley read it from Canary:\n${list(reviewRecordNotes(lit), 'Nothing to note.')}\n` : ''}
 ` : ''}${checklistSignoff(paper)}${runsOf(paper).length ? `## Simulations: check what each one assumes
 ${runsOf(paper).map((r) => `${r.id} ${r.title} (${methodWords(r.result.method)}, ${sizeOf(r.result)}, seed ${r.result.provenance.seed}${r.result.provenance.ok ? '' : `; checks: ${r.result.provenance.checks.filter((c) => !c.ok).map((c) => c.detail).join('; ')}`})\n${r.result.spec.inputs.map((i) => `- ${i.name} ~ ${i.dist}: ${r.assumptions.find((a) => a.name === i.name)?.basis ?? 'no basis given'}`).join('\n')}`).join('\n\n')}
 
@@ -1494,11 +1496,11 @@ function claimClass(c: Claim): string {
  * What a citation's passage was verified against, as the evidence package labels it: the kind of source, where in it
  * the passage is, and what that leaves unchecked.
  */
-function verifiedAgainst(cite: Citation, claim: Claim, work: Work, excerpts?: { source: string; text: string }[]): { kind: string; locator: string; limitation: string } {
+function verifiedAgainst(cite: Citation, claim: Claim, work: Work, excerpts?: { source: string; text: string }[], review = 'literature review (targeted)'): { kind: string; locator: string; limitation: string } {
   // A finding of the systematic review was quoted from the full text and audited there; its locator names the
   // paragraphs (one imported before locators were kept says only that it was the full text).
   if (/^full text\b/i.test(cite.locator ?? '') || (!cite.locator && claim.origin === 'review')) {
-    return { kind: 'publication', locator: cite.locator ?? 'full text', limitation: 'Quoted from the full text and audited by the literature review (targeted); galley\'s verifier did not check it again.' }
+    return { kind: 'publication', locator: cite.locator ?? 'full text', limitation: `Quoted from the full text and audited by the ${review}; galley's verifier did not check it again.` }
   }
   // A document from the web is verified against the passage copied from the copy galley fetched and kept; it is a
   // publication only where the index turned out to hold it as one.
@@ -1529,7 +1531,7 @@ export function exportEvidence(paper: Paper, record: Record_, out = paper.path('
       const work = s.works[cite.workId]
       const sid = `S-${uuidish(`${s.slug}:${cite.workId}:${cite.passage}`)}`
       const eid = `E-${uuidish(`${s.slug}:${cite.id}`)}`
-      const basis = verifiedAgainst(cite, c, work, model?.publications.get(cite.workId)?.excerpts)
+      const basis = verifiedAgainst(cite, c, work, model?.publications.get(cite.workId)?.excerpts, reviewName(s.literature))
       writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: basis.kind, title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator: basis.locator, excerpt: cite.passage, access: 'inspected' }))
       writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: [basis.limitation], premise_claim_ids: [], claim_ids: [cid] }))
       evidenceIds.push(eid)
@@ -1588,7 +1590,10 @@ export function exportEvidence(paper: Paper, record: Record_, out = paper.path('
     writeFileSync(join(root, 'simulations', `${r.id}.json`), JSON.stringify({ id: r.id, title: r.title, purpose: r.purpose, assumptions: r.assumptions, spec: r.result.spec, provenance: r.result.provenance, outputs: r.result.outputs, events: r.result.events, numbers: r.result.numbers, series: r.result.series }, null, 2))
   }
   // The systematic review's protocol and counts, beside Canary's own bundle in the paper folder.
-  if (s.literature?.status === 'done') writeFileSync(join(root, 'literature-review.json'), JSON.stringify({ question: s.literature.question, canary_run: s.literature.key, searched: s.literature.searchedOn, models: s.literature.models, protocol: s.literature.protocol, counts: s.literature.counts, disagreements: s.literature.contradictions, open_questions: s.literature.gaps, findings: s.literature.claimIds }, null, 2))
+  // Canary's methods appendix goes whole, every search request as submitted included: the paper's appendix prints it in short.
+  const methods = s.literature?.status === 'done' && s.literature.methods?.file ? paper.path(s.literature.methods.file) : ''
+  if (methods && existsSync(methods)) { mkdirSync(join(root, dirname(s.literature!.methods!.file!)), { recursive: true }); copyFileSync(methods, join(root, s.literature!.methods!.file!)) }
+  if (s.literature?.status === 'done') writeFileSync(join(root, 'literature-review.json'), JSON.stringify({ question: s.literature.question, canary_run: s.literature.key, searched: s.literature.searchedOn, models: s.literature.models, protocol: s.literature.protocol, counts: s.literature.counts, record_flow: s.literature.flow, draft_title: s.literature.title, disagreements: s.literature.contradictions, open_questions: s.literature.gaps, findings: s.literature.claimIds }, null, 2))
   // Measurements carry their exact specification, so anyone holding the data can recompute every number.
   const measurements = Object.values(s.measurements ?? {})
   if (measurements.length) writeFileSync(join(root, 'measurements.json'), JSON.stringify(measurements.map((m) => m.spec

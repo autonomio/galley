@@ -6,6 +6,7 @@
 // citation and formal statement the reviewed text held, it still holds. Code checks that nothing the research rests
 // on is gone, and a family other than the author's reads every change against what it was; a change that fails
 // either is undone, and the paper keeps the text it had.
+import { reviewNaming } from '../literature.js'
 import type { Paper } from '../paper.js'
 import { HOUSE, STYLE } from '../prompts.js'
 import { fillPlaceholders, productionRecord, promptRecord, type Record_ } from '../record.js'
@@ -488,7 +489,7 @@ export const storyRegister: Behavior = {
 - internal labels (run names such as S1, section numbers standing in for names) only where the reader needs them to find something; elsewhere, the thing's name.${talk.length ? `
 - These sentences speak of how the paper was made, which the paper never does outside its section on the use of AI. Rewrite each so that it states the work itself (its method, its data, its sources), or remove it where it says nothing else:
 ${talk.join('\n')}` : ''}${review ? `
-- The paper's literature review screened the records that covered most of its question, not every record its searches found: it is a targeted review, not a systematic review in the formal sense. Wherever the paper names it, name it so, and where the paper reports it, say plainly that it is not a systematic review in the formal sense${paper.config.literatureReview === 'load-bearing' ? ', though the paper rests on it' : ''}.` : ''}
+- The paper's literature review ${reviewNaming(paper)}` : ''}
 Leave alone what already reads as one; return no edits when the whole paper does.`,
     })
   }),
