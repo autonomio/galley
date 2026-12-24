@@ -1,9 +1,10 @@
 // A paper that is the literature review ships Canary's PRISMA 2020 checklist completed with where paper.pdf states
 // each entry, read back from the typeset paper, never above Canary's status; and its abstract is written to PRISMA
 // 2020 for Abstracts, every figure a placeholder filled from Canary's answers, each finding with its certainty, which
-// the story step leaves in place.
+// the story step leaves in place. The paper is the recorded review's (tests/fixtures/canary-review) wherever the
+// recording holds what a test needs.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,8 +17,12 @@ import { fillPlaceholders, productionRecord } from '../../src/engine/record.js'
 import { contentHash, typeset } from '../../src/engine/render.js'
 import type { Judged } from '../../src/engine/studies.js'
 import type { PrismaEntry } from '../../src/engine/types.js'
+import { reviewedPaper } from '../fixtures/canary-review/paper.js'
+import { type Replay, recorded, recording, replayCanary } from '../fixtures/canary-review/replay.js'
 
-// Canary's checklist for run r1, shaped as Canary 0.36.5's route answers (canary/prisma.py, prisma_abstract.py): a few of its 54 entries.
+// Canary's checklist for run r1, shaped as Canary 0.36.5's route answers (canary/prisma.py, prisma_abstract.py): a few of its 54 entries,
+// for what the recorded review lacks: judgements of bias from missing results and of certainty, competing interests
+// recorded with Canary, and the abstract's other cases.
 const passage = (text: string) => ({ text, evidence: ['/methods'], supplier: 'run' })
 const element = (status: string, requirement: string, ...texts: string[]) => ({ requirement, basis: texts.length ? 'saved_run' : 'not_recorded', status, location: texts.length ? '#answer' : null, passages: texts.map(passage) })
 const item = (id: string, title: string, heading: string, status: string, ...elements: ReturnType<typeof element>[]) => ({ id, title, heading, reader_question: '', status, elements, missing_elements: [], see_also: [] })
@@ -74,11 +79,15 @@ const checklist = (studies: 'counted' | 'unknown', declared = false) => ({
 
 let served: ReturnType<typeof checklist> | null = null
 let dir = ''
-/** Nothing of the host's Canary is touched: the test's own home, interpreter and port, and a stub for its service. */
-function stubCanary() {
+/** Nothing of the host's Canary is touched: the test's own home and interpreter. */
+function stubHome() {
   dir = mkdtempSync(join(tmpdir(), 'galley-prisma-'))
   vi.stubEnv('HOME', dir)
   vi.stubEnv('GALLEY_CANARY_PYTHON', join(dir, 'no-python'))
+}
+/** The test's own home, interpreter and port, and a stub for Canary's service. */
+function stubCanary() {
+  stubHome()
   vi.stubEnv('CANARY_RUNS_PORT', '1')
   vi.stubGlobal('fetch', async (url: string) => {
     const path = new URL(url).pathname
@@ -134,8 +143,33 @@ function reviewPaper(): Paper {
   s.frame = { title: 'Soil Volume and Street-Tree Survival', abstract: ABSTRACT, keywords: ['street trees'], limitations: '', opens: '' }
   keepQuotes(p, [{ item: 'abstract-9', quote: 'Most included studies are from temperate cities' }])
   s.outline = { sections: [sectionOf('S1', 'Introduction'), sectionOf('S2', 'Discussion'), { ...sectionOf('S3', 'Limitations'), role: 'limitations' }], style: '', glossary: [] }
-  // Long enough that the Limitations section is printed past the first page.
-  s.passages = { S1: passageOf('S1', Array(32).fill('Street trees in paved cities die young, and the soil their roots can reach is one reason the literature gives for it.').join(' ').replace(/(([^.]*\.){4})/g, '$1\n\n')), S2: passageOf('S2', 'Soil volume matters for survival ({{lit.certainty1}}).'), S3: passageOf('S3', LIMITS) }
+  s.passages = { S1: passageOf('S1', 'Street trees in paved cities die young, and the soil their roots can reach is one reason the literature gives for it.'), S2: passageOf('S2', 'Soil volume matters for survival ({{lit.certainty1}}).'), S3: passageOf('S3', LIMITS) }
+  return p
+}
+
+const OPEN_TEXTS = 'The review read only open-access full texts, so trials without an open copy are not included.'
+const FEW_TRIALS = 'The evidence is limited by the few trials whose full texts could be read.'
+/** The recorded review's abstract, written to PRISMA 2020 for Abstracts: each figure its placeholder, and the words quoted for each item it states in words. */
+const RECORDED_ABSTRACT = `We asked how much intravenous tranexamic acid reduces total blood loss in primary total knee arthroplasty. We included randomized controlled trials of primary total knee arthroplasty that compared intravenous tranexamic acid with placebo. Records were searched in {{prisma.sources}}. Each trial's estimate was summarised without meta-analysis. The review included {{prisma.studies}} with {{prisma.participants}}, all of primary unilateral knee arthroplasty for osteoarthritis. For total blood loss ({{prisma.outcome.1}}), every trial favoured tranexamic acid over placebo. ${FEW_TRIALS} Funding: {{prisma.funding}}. Registration: {{prisma.registration}}.`
+const QUOTED = [
+  { item: 'abstract-2', quote: 'how much intravenous tranexamic acid reduces total blood loss' },
+  { item: 'abstract-3', quote: 'randomized controlled trials of primary total knee arthroplasty that compared intravenous tranexamic acid with placebo' },
+  { item: 'abstract-6', quote: 'summarised without meta-analysis' },
+  { item: 'abstract-7:3', quote: 'primary unilateral knee arthroplasty for osteoarthritis' },
+  { item: 'abstract-8:1', quote: 'For total blood loss' },
+  { item: 'abstract-8:4', quote: 'every trial favoured tranexamic acid over placebo' },
+  { item: 'abstract-9', quote: FEW_TRIALS },
+]
+
+/** The recorded review's paper as its authors would write it, with the declarations they recorded with Canary and their competing interests, which they did not. */
+async function recordedPaper(): Promise<Paper> {
+  const p = await reviewedPaper(join(dir, 'p'), { authors: [{ name: 'Fixture Author', affiliation: 'Fixture Hospital' }], editorDir: join(dir, 'docs'),
+    declarations: { funding: 'The review received no specific funding.', registration: 'The review was not registered.', competing_interests: 'none', availability: 'The extracted data are available from the authors on request.' } })
+  const s = p.state
+  s.frame = { title: 'Intravenous Tranexamic Acid and Total Blood Loss in Primary Total Knee Arthroplasty', abstract: RECORDED_ABSTRACT, keywords: ['tranexamic acid'], limitations: '', opens: '' }
+  keepQuotes(p, QUOTED)
+  s.outline = { sections: [sectionOf('S1', 'Introduction'), sectionOf('S2', 'Discussion'), { ...sectionOf('S3', 'Limitations'), role: 'limitations' }], style: '', glossary: [] }
+  s.passages = { S1: passageOf('S1', 'Tranexamic acid is given to reduce bleeding in knee arthroplasty.'), S2: passageOf('S2', 'The trials agree that tranexamic acid reduces total blood loss.'), S3: passageOf('S3', OPEN_TEXTS) }
   return p
 }
 
@@ -143,66 +177,100 @@ const entry = (p: Paper, id: string) => p.state.literature!.prisma!.entries!.fin
 const RANK = { missing: 0, partial: 1, complete: 2, inapplicable: -1 }
 /** The text printed on each page of paper.pdf. */
 const pages = (p: Paper) => execFileSync('pdftotext', ['-layout', p.path('out', 'paper.pdf'), '-']).toString().split('\f')
+/** A page's text as one run of words, the soft hyphens Typst breaks words at taken out. */
+const plain = (text: string) => text.replace(/\u00ad\s*/g, '').replace(/\s+/g, ' ')
 const pageOf = (place: string) => Number(place.match(/, p\. (\d+)(?: \(in part\))?$/)![1])
 
-describe('the PRISMA 2020 checklist a review paper ships', () => {
+describe('the PRISMA 2020 checklist the recorded review ships', () => {
   let p: Paper
+  let made: string[]
+  let replay: Replay
   beforeAll(async () => {
-    stubCanary()
-    served = checklist('counted', true)
-    p = reviewPaper()
-    p.state.frame!.abstract = RATED
-    await typeset(p)
+    stubHome()
+    replay = await replayCanary()
+    p = await recordedPaper()
+    made = await typeset(p)
   // pandoc and Typst take longer than a unit test's usual limit on a busy machine.
   }, 120_000)
-  afterAll(unstub)
+  afterAll(async () => {
+    await replay?.close()
+    unstub()
+  })
 
-  it('gives an answered entry the section and page of paper.pdf that state it', () => {
-    const printed = pages(p)
-    const [limits] = entry(p, '23c').elements[0].places
-    expect(limits).toMatch(/^Limitations, p\. \d+$/)
-    expect(pageOf(limits)).toBeGreaterThan(1)
-    expect(printed[pageOf(limits) - 1]).toContain('Limitations')
-    expect(printed[pageOf(limits) - 1]).toContain('every record its searches found')
-    const [question] = entry(p, '4').elements[0].places
-    expect(question).toMatch(/^Appendix A, p\. \d+$/)
-    expect(printed[pageOf(question) - 1]).toContain('Question.')
-    expect(entry(p, 'abstract-9').elements[0].places).toEqual(['Abstract, p. 1'])
-    // Every entry still answered points to pages paper.pdf has.
+  it('is typeset with the checklist it ships, every entry Canary answers on a page and in a section of paper.pdf, and Canary\'s numbers (#95)', () => {
+    expect(made).toContain('prisma-checklist.md')
+    expect(existsSync(p.path('out', 'prisma-checklist.md'))).toBe(true)
+    expect(execFileSync('unzip', ['-Z1', p.path('out', 'submission.zip')]).toString().split('\n')).toEqual(expect.arrayContaining(['prisma-checklist.md', 'figures/review-flow.png']))
+    // Each place is a page paper.pdf has, in a section whose heading it prints on that page or before it.
+    const printed = pages(p).filter((page) => page.trim())
+    const lines = printed.map((page) => page.split('\n').map((line) => line.trim()))
+    const unplaced: string[] = []
     for (const e of p.state.literature!.prisma!.entries!) {
-      for (const el of e.elements.filter((x) => x.status === 'complete' || x.status === 'partial')) {
-        expect(el.places.length, `${e.id}`).toBeGreaterThan(0)
-        for (const place of el.places) expect(pageOf(place)).toBeLessThanOrEqual(printed.filter((t) => t.trim()).length)
-      }
+      e.elements.forEach((el, i) => {
+        if (el.canary !== 'complete' && el.canary !== 'partial') return
+        if (!el.places.length) unplaced.push(`${e.id}:${i + 1}`)
+        for (const place of el.places) {
+          const [, section, page] = place.match(/^(.+), p\. (\d+)(?: \(in part\))?$/)!
+          // A numbered section's heading is its number and title.
+          const heading = section.replace(/^Section /, '')
+          expect(Number(page), place).toBeLessThanOrEqual(printed.length)
+          expect(lines.slice(0, Number(page)).flat().some((line) => line.startsWith(heading)), `${e.id}:${i + 1} at ${place}`).toBe(true)
+        }
+      })
+    }
+    // What galley's own printing does not carry: 23a:1, the authors' word to Canary that the Discussion interprets the
+    // results, which no part galley prints answers; and 24c:1, Canary's answer from its protocol history, where galley
+    // prints amendments only as the authors declare them.
+    expect(unplaced).toEqual(['23a:1', '24c:1'])
+    // Each result's source report and the questions the review leaves open are placed where the run answers them.
+    expect(entry(p, '19').elements[3].places).toEqual([expect.stringMatching(/^Appendix B, p\. \d+$/)])
+    expect(entry(p, '23d').elements[1].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/)])
+    // The abstract gives Canary's figures, and the flow figure and the appendix's count table each row of its record flow.
+    const abstract = plain(printed[0])
+    for (const figure of ['Records were searched in OpenAlex (last searched 2026-12-24).', 'The review included 8 studies from 8 included reports', 'For total blood loss (3 studies, participant total unknown)']) expect(abstract).toContain(figure)
+    const drawn = readFileSync(p.path('build', 'figures', 'review-flow.typ'), 'utf8')
+    const table = plain(entry(p, '16a').elements[0].places.map((place) => printed[pageOf(place) - 1]).join('\n'))
+    for (const r of recorded('/api/runs/{key}/prisma/methods').flow.table) {
+      expect(drawn).toContain(`${r.label}: *${r.value}*`)
+      expect(table).toContain(`${r.label} ${r.value}`)
     }
   })
 
-  it('places what the methods and studies appendices state, and an entry printed only in part as partial', () => {
+  it('gives an answered entry the section and page of paper.pdf that state it', () => {
+    const printed = pages(p).map(plain)
+    const [limits, selection] = entry(p, '23c').elements[0].places
+    expect(limits).toMatch(/^Limitations, p\. \d+$/)
+    expect(printed[pageOf(limits) - 1]).toContain(OPEN_TEXTS)
+    expect(printed[pageOf(selection) - 1]).toContain('Recorded limitation.')
+    const [question] = entry(p, '4').elements[0].places
+    expect(question).toMatch(/^Appendix A, p\. \d+$/)
+    expect(printed[pageOf(question) - 1]).toContain(`Question. ${recording().question}`)
+    const [sources] = entry(p, '19').elements[3].places
+    expect(pageOf(sources)).toBeGreaterThan(1)
+    expect(printed[pageOf(sources) - 1]).toContain('Results of the included studies.')
+    expect(printed[pageOf(entry(p, '23d').elements[1].places[0]) - 1]).toContain('Questions the review leaves open.')
+    expect(entry(p, 'abstract-9').elements[0].places).toEqual(['Abstract, p. 1'])
+  })
+
+  it('places what the methods and studies appendices state, and an element Canary answers in part where it is printed in part', () => {
     // Canary answers 6:1 from its searches, which the methods appendix prints, and 23c:1 from the limitations of the
     // selection the run recorded, which it prints with them as well as in the Limitations section.
     expect(entry(p, '6').elements[0].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/)])
+    expect(entry(p, '6').elements[1]).toMatchObject({ canary: 'partial', status: 'partial', places: [expect.stringMatching(/^Appendix A, p\. \d+ \(in part\)$/)] })
     expect(entry(p, '23c').elements[0].places).toEqual([expect.stringMatching(/^Limitations, p\. \d+$/), expect.stringMatching(/^Appendix A, p\. \d+$/)])
-    // Who excluded the records is in the record flow's figure and count table.
-    expect(entry(p, '16a').elements[2]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix A, p\. \d+$/)] })
-    // The missing-results tool's answers to its questions are not printed: at most partial, and its place says so.
-    expect(entry(p, '21').elements[0]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix B, p\. \d+$/)] })
-    expect(entry(p, '21').elements[1]).toMatchObject({ canary: 'complete', status: 'partial', places: [expect.stringMatching(/^Appendix B, p\. \d+ \(in part\)$/)] })
-    expect(entry(p, '21')).toMatchObject({ canary: 'complete', status: 'partial' })
-    // The certainty is communicated wherever results are reported: the abstract, the section that states the finding
-    // and the evidence summary.
-    // Each result's source report is in the results table, and the questions the review leaves open in its appendix.
-    expect(entry(p, '19').elements[3]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix B, p\. \d+$/)] })
-    expect(entry(p, '23d').elements[1]).toMatchObject({ status: 'partial', places: [expect.stringMatching(/^Appendix A, p\. \d+$/)] })
-    expect(entry(p, '22').elements[2].places).toEqual(['Abstract, p. 1', expect.stringMatching(/^Section 2 Discussion, p\. \d+$/), expect.stringMatching(/^Appendix B, p\. \d+$/)])
+    // Who excluded the records is in the record flow's figure and count table, and with the full-text outcomes.
+    expect(entry(p, '16a').elements[2]).toMatchObject({ status: 'complete', places: expect.arrayContaining([expect.stringMatching(/^Appendix A, p\. \d+$/)]) })
+    // The included publications are listed with the methods, and the studies they report in the studies appendix.
+    expect(entry(p, '17').elements[0].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/), expect.stringMatching(/^Appendix B, p\. \d+$/)])
   })
 
   it('places each declaration the paper prints, and fills the abstract\'s funding and registration from those recorded with Canary', () => {
-    expect(entry(p, '24a').elements[0].places).toEqual([expect.stringMatching(/^Registration and protocol, p\. \d+$/)])
+    // The registration is stated with the protocol in the methods appendix and among the declarations.
+    expect(entry(p, '24a').elements[0].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/), expect.stringMatching(/^Registration and protocol, p\. \d+$/)])
     expect(entry(p, '25').elements[0].places).toEqual([expect.stringMatching(/^Funding, p\. \d+$/)])
-    expect(entry(p, '26').elements[0].places).toEqual([expect.stringMatching(/^Competing interests, p\. \d+$/)])
     expect(entry(p, '27').elements[0].places).toEqual([expect.stringMatching(/^Data and code availability, p\. \d+$/)])
     expect(entry(p, 'abstract-12')).toMatchObject({ canary: 'complete', status: 'complete' })
-    expect(fillPlaceholders('Funding: {{prisma.funding}}. Registration: {{prisma.registration}}.', productionRecord(p)).text).toBe('Funding: The review received no funding. Registration: PROSPERO CRD42026000001.')
+    expect(fillPlaceholders('Funding: {{prisma.funding}}. Registration: {{prisma.registration}}.', productionRecord(p)).text).toBe('Funding: None declared. The review received no specific funding. Registration: Not registered. The review was not registered.')
   })
 
   it('never raises a status above Canary\'s', () => {
@@ -217,24 +285,48 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
     }
   })
 
-  it('ships the completed checklist in out/ and in submission.zip, and its open entries on the sign-off sheet', () => {
+  it('ships the completed checklist with where each entry is, and its open entries on the sign-off sheet', () => {
     const shipped = readFileSync(p.path('out', 'prisma-checklist.md'), 'utf8')
     expect(shipped).toContain(`| Discussion | 23c | Limitations of the review methods | partial | ${entry(p, '23c').elements[0].places.join(' and ')} |`)
     expect(shipped).toContain('| Registration and protocol | 24c | Amendments | missing (Canary: complete) | not found in the paper (Canary: complete) |')
-    expect(execFileSync('unzip', ['-Z1', p.path('out', 'submission.zip')]).toString().split('\n')).toContain('prisma-checklist.md')
     expect(readFileSync(p.path('out', 'signoff.md'), 'utf8')).toContain('- 24c Amendments: missing (Canary: complete; not found in the paper)')
   })
 
   it('turns an entry back to missing once the passage behind it is no longer printed', async () => {
     p.state.passages.S3.text = ''
-    const searches = p.state.literature!.methods!.sections[0]
+    const searches = p.state.literature!.methods!.sections.find((s) => s.title === 'Searches')!
     searches.entries = searches.entries.filter((e) => e.label !== 'Recorded limitation')
-    p.state.frame!.abstract = ABSTRACT.replace(`${LIMITED} `, '')
+    p.state.frame!.abstract = RECORDED_ABSTRACT.replace(` ${FEW_TRIALS}`, '')
     await typeset(p)
     expect(entry(p, '23c')).toMatchObject({ canary: 'partial', status: 'missing' })
     expect(entry(p, '23c').elements[0].places).toEqual([])
     expect(entry(p, 'abstract-9')).toMatchObject({ canary: 'partial', status: 'missing' })
   }, 60_000)
+})
+
+describe('the PRISMA 2020 checklist of a review whose judgements and competing interests Canary holds', () => {
+  // The recorded review holds no judgement of bias from missing results or of certainty, and its authors recorded no
+  // competing interests with Canary: these are Canary's answers stubbed.
+  let p: Paper
+  beforeAll(async () => {
+    stubCanary()
+    served = checklist('counted', true)
+    p = reviewPaper()
+    p.state.frame!.abstract = RATED
+    await typeset(p)
+  }, 120_000)
+  afterAll(unstub)
+
+  it('places a judgement printed only in part as partial, each certainty where results are reported, and the competing interests', () => {
+    // The missing-results tool's answers to its questions are not printed: at most partial, and its place says so.
+    expect(entry(p, '21').elements[0]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix B, p\. \d+$/)] })
+    expect(entry(p, '21').elements[1]).toMatchObject({ canary: 'complete', status: 'partial', places: [expect.stringMatching(/^Appendix B, p\. \d+ \(in part\)$/)] })
+    expect(entry(p, '21')).toMatchObject({ canary: 'complete', status: 'partial' })
+    // The certainty is communicated wherever results are reported: the abstract, the section that states the finding
+    // and the evidence summary.
+    expect(entry(p, '22').elements[2].places).toEqual(['Abstract, p. 1', expect.stringMatching(/^Section 2 Discussion, p\. \d+$/), expect.stringMatching(/^Appendix B, p\. \d+$/)])
+    expect(entry(p, '26').elements[0].places).toEqual([expect.stringMatching(/^Competing interests, p\. \d+$/)])
+  })
 })
 
 describe('the abstract of a review paper', () => {
