@@ -91,6 +91,11 @@ export interface Sample {
   columns: Map<string, Float64Array>
   /** Weights per draw summing to 1, or null when every draw counts the same. */
   weights: Float64Array | null
+  /**
+   * How many independent draws it amounts to, where fewer than it holds: a filter's particles, once resampled, descend
+   * from fewer initial ones and are copies of them.
+   */
+  independent?: number
 }
 
 export interface RunSize {
@@ -164,6 +169,8 @@ export interface EventSummary {
   hits: number
   n: number
   nonfinite: number
+  /** The independent trials the n samples amount to, where fewer: a bound on an event that never or always held rests on these. */
+  trials?: number
 }
 
 export interface Histogram {

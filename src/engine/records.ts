@@ -90,7 +90,8 @@ export async function datasetFromRecord(link: string, dir: string, overrides: Pa
     const path = join(folder, basename(file.name))
     writeFileSync(path, Buffer.from(await response.arrayBuffer()))
     if (extname(path).toLowerCase() === '.zip') {
-      const unpacked = join(folder, basename(path, '.zip'))
+      // The extension is taken off as the file has it, so an archive named .ZIP unpacks beside itself, not onto itself.
+      const unpacked = join(folder, basename(path, extname(path)))
       mkdirSync(unpacked, { recursive: true })
       execFileSync('unzip', ['-q', '-o', path, '-d', unpacked])
     }

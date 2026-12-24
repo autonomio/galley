@@ -235,6 +235,9 @@ async function canarySearchOnce(question: string, items: (SearchQuery & { worksp
 }
 
 export function workFromHit(hit: SearchHit): Work {
+  // What the index says the work is (a thesis, a book, a report), for a reference no DOI record types: otherwise it
+  // prints as a journal article.
+  const kind = INDEX_TYPES[hit.type ?? '']
   return {
     id: hit.id,
     doi: hit.doi ? hit.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').toLowerCase() : null,
@@ -245,6 +248,7 @@ export function workFromHit(hit: SearchHit): Work {
     abstract: hit.abstract,
     citedBy: null,
     url: hit.url,
+    ...(kind ? { kind } : {}),
   }
 }
 

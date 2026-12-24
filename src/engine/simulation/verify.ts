@@ -1,6 +1,7 @@
-// Checking a rerun against what a paper cites, and the command line of a reproduction package. It
-// is pure, so the published engine carries it: `node simulate.mjs --verify` and the package's page
-// run this same code, bundled with the engine that produced the numbers.
+// Checking a rerun against the numbers recorded for a paper when it was typeset, and the command
+// line of a reproduction package. The check compares with that record, never with the paper's text,
+// and says so. It is pure, so the published engine carries it: `node simulate.mjs --verify` and the
+// package's page run this same code, bundled with the engine that produced the numbers.
 import { citable, placeholders } from './cite.js'
 import { ENGINE, simulate } from './core.js'
 import type { SimulationResult } from './types.js'
@@ -42,9 +43,10 @@ export interface Comparison {
   ok: boolean
 }
 
+// A number too small for its decimals is written with its exponent (1.23e-105), and is a number all the same.
 const numeric = (text: string): number | null => {
   const t = text.replace(/,/g, '').replace(/%$/, '')
-  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null
+  return /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(t) ? Number(t) : null
 }
 
 // A stored run comes back from JSON with null where it held NaN or an infinity, so a value that is
@@ -91,7 +93,7 @@ export interface Io {
 export const USAGE = [
   'node simulate.mjs                  every simulation in specs/: each citable number under its placeholder key',
   'node simulate.mjs specs/S1.json    one simulation, as published or after you change it',
-  'node simulate.mjs --verify         rerun every simulation and check each number against what the paper cites',
+  'node simulate.mjs --verify         rerun every simulation and check each number against the paper\'s recorded numbers',
   'node simulate.mjs --json           the numbers as JSON',
 ].join('\n')
 
@@ -167,9 +169,9 @@ export function main(flags: string[], io: Io): number {
       changed++
       io.print(`${r.id}  this is not the spec the paper ran (fingerprint ${r.provenance.fingerprint}, the paper's ${expected.fingerprint}), so its numbers are its own`)
     }
-    if (!c.differences.length) io.print(`${r.id}  all ${c.matched} numbers match the paper`)
+    if (!c.differences.length) io.print(`${r.id}  all ${c.matched} numbers match the paper's recorded numbers`)
     else {
-      io.print(`${r.id}  ${c.differences.length} of ${expected.numbers.length} numbers differ from the paper:`)
+      io.print(`${r.id}  ${c.differences.length} of ${expected.numbers.length} numbers differ from the paper's recorded numbers:`)
       for (const line of pad([['', 'paper', 'rerun', ''], ...c.differences.map((d) => [`{{${d.key}}}`, d.paper, d.rerun, d.meaning])])) io.print(`    ${line}`)
     }
   }
@@ -181,12 +183,12 @@ export function main(flags: string[], io: Io): number {
     broken++
   }
   const faults = [
-    differing ? `${differing} of ${numbers} numbers differ from the paper` : '',
+    differing ? `${differing} of ${numbers} numbers differ from the paper's recorded numbers` : '',
     changed ? `${changed} spec${changed > 1 ? 's are' : ' is'} not the one the paper ran` : '',
     broken ? `${broken} spec${broken > 1 ? 's' : ''} could not be checked` : '',
   ].filter(Boolean)
   io.print(faults.length
     ? `Not verified: ${faults.join('; ')}.`
-    : `Verified: all ${numbers} numbers of ${io.specs.length} simulation${io.specs.length === 1 ? '' : 's'} match the paper (engine ${ENGINE}, ${runtime}).`)
+    : `Verified: all ${numbers} numbers of ${io.specs.length} simulation${io.specs.length === 1 ? '' : 's'} match the paper's recorded numbers (engine ${ENGINE}, ${runtime}).`)
   return faults.length ? 1 : 0
 }

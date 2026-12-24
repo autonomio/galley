@@ -162,6 +162,23 @@ describe('simulation engine', () => {
     expect(compare(cited, big).differences.map((d) => d.key)).toEqual(['sim.S8.big.mean'])
   })
 
+  it('cites a result too small for its decimals, and checks it back', () => {
+    const tiny = run({ ...base, id: 'T1', method: 'monte_carlo', draws: 100, inputs: [{ name: 'x', dist: '1e-105' }], outputs: ['x'] })
+    expect(placeholders(tiny)['sim.T1.x.mean']).toBe('1.000e-105')
+    expect(compare(expectedOf(tiny), tiny).ok).toBe(true)
+  })
+
+  it('bounds an event a filter never saw by the particles it kept, not by their copies', () => {
+    // A fixed state seen once, sharply: the filter resamples onto the few particles near the observation, and the
+    // event's probability is about 10%. Fifty particles in each of two filters descend from seven.
+    const r = run({
+      ...base, id: 'Q1', seed: 18, method: 'sequential', draws: null, inputs: [], outputs: ['x'], events: [{ name: 'high', when: 'x > 0.5256' }],
+      sequential: { states: [{ name: 'x', init: 'uniform(0, 1)', next: 'x' }], observations: [{ name: 'y', values: [0.5, null, null], likelihood: 'normal(x, 0.02)' }], steps: null, particles: 50, replicates: 2, resample: 'systematic', threshold: 0.5 },
+    })
+    expect(r.events.high).toMatchObject({ hits: 0, n: 100, trials: 7 })
+    expect(placeholders(r)['sim.Q1.high.p']).toBe('< 40%')
+  })
+
   it('publishes a reproduction package that reruns with Node alone and verifies what the paper cites', () => {
     const out = mkdtempSync(join(tmpdir(), 'galley-reproduction-'))
     const dir = join(out, 'simulation')
@@ -180,8 +197,12 @@ describe('simulation engine', () => {
       expect(files.map((f) => relative(dir, f).split(sep).join('/')).sort()).toEqual(['README.md', 'SPEC.md', 'engine.mjs', 'expected/S1.json', 'expected/W2.json', 'index.html', 'simulate.mjs', 'specs/S1.json', 'specs/W2.json'])
       expect(checks).toEqual([true])
       expect(readFileSync(join(dir, 'README.md'), 'utf8')).toMatch(/and every number matched/)
+      // It says what it checks against: the numbers recorded for the paper, never the paper's text.
+      expect(readFileSync(join(dir, 'README.md'), 'utf8')).toMatch(/not with the text of the paper/)
       const node = (...args: string[]) => spawnSync(process.execPath, [join(dir, 'simulate.mjs'), ...args], { encoding: 'utf8' })
-      expect(node('--verify').status).toBe(0)
+      const verified = node('--verify')
+      expect(verified.status).toBe(0)
+      expect(verified.stdout).toMatch(/match the paper's recorded numbers/)
       // A published simulation whose spec went missing fails the check.
       renameSync(join(dir, 'specs', 'W2.json'), join(out, 'W2.json'))
       const incomplete = node('--verify')

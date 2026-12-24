@@ -285,7 +285,12 @@ export function doiOfUri(uri: string | undefined): string | null {
   if (!uri) return null
   const doi = uri.match(/^https?:\/\/(?:dx\.)?doi\.org\/(10\.\d{4,9}\/[^\s?#]+)/i)?.[1]
     ?? uri.match(/\/doi\/(?:abs\/|full\/|pdf\/|epdf\/|book\/)?(10\.\d{4,9}\/[^\s?#]+)/i)?.[1]
-  if (doi) return decodeURIComponent(doi).replace(/\/(pdf|full|abstract)$/i, '').replace(/\.pdf$/i, '').toLowerCase()
+  if (doi) {
+    // A % that starts no escape is a character of the DOI: one source's odd address never stops the world model indexing.
+    let decoded = doi
+    try { decoded = decodeURIComponent(doi) } catch { /* kept as written */ }
+    return decoded.replace(/\/(pdf|full|abstract)$/i, '').replace(/\.pdf$/i, '').toLowerCase()
+  }
   const arxiv = uri.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/i)?.[1]
   return arxiv ? `10.48550/arxiv.${arxiv}` : null
 }

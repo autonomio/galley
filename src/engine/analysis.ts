@@ -221,7 +221,9 @@ export function runPreparation(python: string, dir: string, prep: string, data: 
       if (error) return resolve({ ok: false, error: (stderr || error.message).split('\n').slice(-12).join('\n').slice(0, 1500) })
       try {
         const raw = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1) ?? '{}')
-        const steps = (Array.isArray(raw?.steps) ? raw.steps : []).map((s: any) => ({
+        // A preparation that reports no steps has not been checked, so nothing builds on it: it is written again.
+        if (!Array.isArray(raw?.steps)) return resolve({ ok: false, error: 'prepare() returned no report of its steps: its "report" must list each step with the rows before and after it' })
+        const steps = raw.steps.map((s: any) => ({
           step: String(s?.step ?? ''), note: String(s?.note ?? ''),
           ...(num(s?.rows_before) !== undefined ? { rows_before: num(s.rows_before) } : {}), ...(num(s?.rows_after) !== undefined ? { rows_after: num(s.rows_after) } : {}),
         })).filter((s: { step: string }) => s.step)
@@ -330,6 +332,8 @@ export function formatNumber(x: number): string {
   if (!Number.isFinite(x)) return String(x)
   if (Number.isInteger(x)) return x.toLocaleString('en-US')
   const digits = Math.abs(x) >= 1000 ? 1 : Math.max(0, 3 - Math.floor(Math.log10(Math.abs(x) || 1)))
+  // toFixed takes at most 100 decimals: a number too small for them is written with its exponent, to four figures.
+  if (digits > 100) return String(Number(x.toPrecision(4)))
   return Number(x.toFixed(digits)).toLocaleString('en-US', { maximumFractionDigits: digits })
 }
 

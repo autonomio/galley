@@ -7,9 +7,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyOutline, placeReview } from '../../src/engine/behaviors/front.js'
 import { draft } from '../../src/engine/behaviors/write.js'
-import { panelLabels } from '../../src/engine/charts.js'
+import { panelLabels, panelRows } from '../../src/engine/charts.js'
 import { Paper } from '../../src/engine/paper.js'
 import { buildManuscript } from '../../src/engine/render.js'
+import { simulate } from '../../src/engine/simulation/index.js'
 import { applyExact } from '../../src/engine/text.js'
 import type { ChartPanel, Claim } from '../../src/engine/types.js'
 
@@ -34,6 +35,17 @@ describe('the printed paper', () => {
     expect(panelLabels(panel(['−0.75', '+0.75']))).toEqual(['Rank correlation −0.75', 'Rank correlation +0.75'])
     expect(panelLabels(panel(['Old software', 'New software']))).toEqual(['Old software', 'New software'])
     expect(panelLabels({ ...panel(['+0.75', '0.5']), group: '2025' } as ChartPanel)).toEqual(['Run +0.75', 'Run 0.5'])
+  })
+
+  it('writes those labels into the rows a chart is drawn from', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const out = simulate({ id: 'S1', title: 'Draws', method: 'monte_carlo', seed: 1, draws: 100, inputs: [{ name: 'x', dist: 'uniform(0, 1)' }], model: [], outputs: ['x'], events: [], correlations: [], sequential: null })
+    if (!out.ok) throw new Error('the spec did not run')
+    paper.state.simulations = Object.fromEntries(['S1', 'S2'].map((id) => [id, { id, title: 'Draws', purpose: '', assumptions: [], result: out.result }]))
+    const drawn = panelRows(paper, { kind: 'hist', data: ['sim:S1:x', 'sim:S2:x'], labels: ['−0.75', '+0.75'], group: 'Rank correlation', x: '', y: '', unit: '', marks: [] })
+    if ('problem' in drawn) throw new Error(drawn.problem)
+    expect([...new Set(drawn.rows.map((r) => r['Rank correlation']))]).toEqual(['Rank correlation −0.75', 'Rank correlation +0.75'])
   })
 
   it('keeps one review of the literature, the outline\'s own until the review is in, and prints no heading for a section with no text', async () => {

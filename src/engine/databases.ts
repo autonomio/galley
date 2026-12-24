@@ -46,7 +46,12 @@ export const connectionsPath = () => process.env.GALLEY_CONNECTIONS || join(home
 export function readConnections(): Connection[] {
   const path = connectionsPath()
   if (!existsSync(path)) return []
-  try { return (JSON.parse(readFileSync(path, 'utf8')).connections ?? []) as Connection[] } catch { return [] }
+  // A file that cannot be read as connections is never taken for an empty one: the next save would write over every
+  // connection in it.
+  let connections: unknown
+  try { connections = JSON.parse(readFileSync(path, 'utf8')).connections ?? [] } catch (error) { throw new Error(`the connections file ${path} cannot be read (${(error as Error).message}); repair or remove it`) }
+  if (!Array.isArray(connections)) throw new Error(`the connections file ${path} holds no list of connections; repair or remove it`)
+  return connections as Connection[]
 }
 
 /** Save a connection under its name; the file is readable by its owner only. */
@@ -64,6 +69,9 @@ export const publicConnection = ({ password: _password, ...rest }: Connection) =
 /** The limits every query runs under, whatever the SQL asks: read-only, bounded in time and in what it returns. */
 export const LIMITS = { readonly: 1, max_execution_time: 300, max_result_rows: 1_000_000, max_result_bytes: 1_000_000_000, result_overflow_mode: 'throw' }
 
+/** A user or password as an address escapes it; a % that starts no escape is a character of it, as typed. */
+const unescaped = (text: string) => { try { return decodeURIComponent(text) } catch { return text } }
+
 /** One line, as the person gives it: user@host for SSH, or an http(s):// or clickhouse:// address. */
 export function parseConnectionLine(line: string): { via: 'ssh'; host: string } | { via: 'http'; url: string; user?: string; password?: string; database?: string } {
   const text = line.trim()
@@ -71,7 +79,7 @@ export function parseConnectionLine(line: string): { via: 'ssh'; host: string } 
   if (address) {
     const [, scheme, user, password, hostname, port, database] = address
     const secure = /^(clickhouses|https)$/i.test(scheme)
-    return { via: 'http', url: `${secure ? 'https' : 'http'}://${hostname}:${port ?? (secure ? '8443' : '8123')}`, ...(user ? { user: decodeURIComponent(user) } : {}), ...(password ? { password: decodeURIComponent(password) } : {}), ...(database ? { database } : {}) }
+    return { via: 'http', url: `${secure ? 'https' : 'http'}://${hostname}:${port ?? (secure ? '8443' : '8123')}`, ...(user ? { user: unescaped(user) } : {}), ...(password ? { password: unescaped(password) } : {}), ...(database ? { database } : {}) }
   }
   const ssh = text.replace(/^ssh:\/\//i, '').replace(/\/.*$/, '')
   if (/^[\w.-]+@[\w.-]+$/.test(ssh) || /^[\w.-]+$/.test(ssh)) return { via: 'ssh', host: ssh }
@@ -90,7 +98,9 @@ const settingFlags = (limits: Record<string, string | number>) => Object.entries
 
 /** One query, read-only and bounded, returning the server's text (CSV with names, unless the SQL names its own format). */
 export async function query(c: Pick<Connection, 'via' | 'url' | 'user' | 'password' | 'host' | 'container'>, database: string, sql: string, format = 'CSVWithNames'): Promise<string> {
-  const statement = `${sql.trim().replace(/;\s*$/, '')}${/\bFORMAT\s+\w+\s*$/i.test(sql.trim()) ? '' : ` FORMAT ${format}`}`
+  // The format is looked for once the closing semicolon is gone, so a statement that names its own keeps only that one.
+  const text = sql.trim().replace(/;\s*$/, '')
+  const statement = `${text}${/\bFORMAT\s+\w+\s*$/i.test(text) ? '' : ` FORMAT ${format}`}`
   if (c.via === 'http') {
     const params = new URLSearchParams({ database, ...Object.fromEntries(Object.entries(LIMITS).map(([k, v]) => [k, String(v)])) })
     const response = await fetch(`${c.url}/?${params}`, {
@@ -186,6 +196,6 @@ export async function resolveConnection(spec: DatabaseSpec): Promise<Connection>
   return connection
 }
 
-/** A name for a connection a person made: the database and where it is. */
+/** A name for a connection a person made: the database and where it is, its port included, since one host can run several. */
 export const connectionName = (d: Pick<Discovered, 'host' | 'url' | 'container'>, database: string) =>
-  `${database} on ${d.host ?? new URL(d.url!).hostname}${d.container ? ` (${d.container})` : ''}`
+  `${database} on ${d.host ?? new URL(d.url!).host}${d.container ? ` (${d.container})` : ''}`

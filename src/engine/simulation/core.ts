@@ -57,7 +57,7 @@ function eventPrecision(name: string, e: EventSummary, more: string): Check {
   const label = `precision of ${name}`
   if (!e.n) return { name: label, ok: false, detail: `${name} could not be decided in any sample` }
   if (e.hits === 0 || e.hits === e.n) {
-    return { name: label, ok: true, detail: `${name} ${e.hits ? 'held' : 'did not hold'} in every one of ${e.n} samples, so its probability is ${e.hits ? 'above' : 'below'} what the run can resolve` }
+    return { name: label, ok: true, detail: `${name} ${e.hits ? 'held' : 'did not hold'} in every one of ${e.n} samples${e.trials ? `, which descend from ${e.trials} independent ones,` : ''} so its probability is ${e.hits ? 'above' : 'below'} what the run can resolve` }
   }
   const points = 100 * e.mcse
   return { name: label, ok: points <= EVENT_PRECISION, detail: `the Monte Carlo standard error of its probability is ${Number(points.toPrecision(2))} percentage points${points > EVENT_PRECISION ? `; ${more} would sharpen it` : ''}` }
@@ -100,7 +100,7 @@ export function simulate(raw: unknown): Outcome {
   }
   const events: Record<string, EventSummary> = {}
   for (const e of model.events) {
-    const s = describeEvent(draws.replicates.map((r) => ({ values: r.columns.get(e.name)!, weights: r.weights })))
+    const s = describeEvent(draws.replicates.map((r) => ({ values: r.columns.get(e.name)!, weights: r.weights, independent: r.independent })))
     events[e.name] = s
     checks.push(eventPrecision(e.name, s, more))
     if (s.nonfinite) checks.push(unfinished(e.name, s.nonfinite, s.n))

@@ -46,7 +46,10 @@ export function chartCatalog(paper: Paper): ChartData[] {
 /** A measurement of the authors' data with its interval, as the analysis code printed it. */
 function measured(paper: Paper, id: string): { value: number; low: number; high: number; level?: number; method: string } | null {
   const m = paper.state.measurements?.[id]
-  const result = m?.analysis ? paper.state.analysis?.runs?.[m.analysis]?.results.find((x) => x.name === m.name) : undefined
+  const run = m?.analysis ? paper.state.analysis?.runs?.[m.analysis] : undefined
+  // The paper rests nothing on results a statistician found wrong, so no figure draws them, their bounds least of all.
+  if (!m || !run || run.defects?.length) return null
+  const result = run.results.find((x) => x.name === m.name)
   if (!result || result.ci_low === undefined || result.ci_high === undefined) return null
   const scale = result.unit === 'share' ? 100 : 1
   return { value: result.value * scale, low: result.ci_low * scale, high: result.ci_high * scale, level: result.ci_level, method: result.method }

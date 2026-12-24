@@ -1,7 +1,7 @@
 // A reference prints as the publication it is: a chapter in its book and series, a paper in its proceedings with the
 // series volume once, a preprint as a preprint, a thesis as a thesis, and a formula in a title as the formula.
 import { describe, expect, it, vi } from 'vitest'
-import { cleanCsl, completeByTitle, cslFromWork, refineFromCrossref, refineFromDatacite, texToCsl } from '../../src/engine/evidence.js'
+import { cleanCsl, completeByTitle, cslFromWork, refineFromCrossref, refineFromDatacite, texToCsl, workFromHit } from '../../src/engine/evidence.js'
 import type { Work } from '../../src/engine/types.js'
 
 describe('reference records', () => {
@@ -72,6 +72,11 @@ describe('reference records', () => {
     expect(thesis).toMatchObject({ kind: 'thesis', institution: 'Rutgers, The State University of New Jersey', url: 'http://dl.acm.org/citation.cfm?id=1087202' })
     expect(cleanCsl(cslFromWork(thesis))).toMatchObject({ type: 'thesis', author: [{ family: 'Ronneburger', given: 'Detlef' }] })
     vi.unstubAllGlobals()
+  })
+
+  it('cites a thesis a search found as a thesis, not as a journal article', () => {
+    const work = workFromHit({ id: 'W2', doi: null, title: 'Latency in virtual power plants', year: 2015, venue: 'DiVA', type: 'dissertation', authors: ['Ann Lee'], abstract: '', oa: null, url: null })
+    expect(cleanCsl(cslFromWork(work))).toMatchObject({ type: 'thesis', author: [{ family: 'Lee', given: 'Ann' }] })
   })
 
   it('cites an arXiv record as a preprint, whatever type its registry gave it', () => {

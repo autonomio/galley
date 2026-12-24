@@ -10,11 +10,11 @@
 // described. Without a Python and a sandbox, galley's built-in operations measure
 // instead.
 import { createHash } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionsPath, query, readConnections } from '../databases.js'
 import { canSandbox, dependencyBatches, ensureAnalysisEnv, formatResult, runAnalysis, runPreparation, versions, type AnalysisRun, type MissingEstimate } from '../analysis.js'
-import { analyze, datasetRows, estimateText, preparedText, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
+import { analyze, datasetRows, dimsText, estimateText, preparedText, pValue, saveMaterials, type AnalysisSpec, type Material, type Measurement } from '../materials.js'
 import { RateLimited } from '../models.js'
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
@@ -40,12 +40,17 @@ const PLAN_SCHEMA = obj(PLAN_FIELDS)
 
 export const planText = (plan: PlannedAnalysis[]) => plan.map((a) => `${a.id} (for ${a.claims.join(', ') || 'the paper'}, on ${a.datasets.join(', ')}): ${a.question}\n  method: ${a.method}\n  uncertainty: ${a.uncertainty}\n  estimates: ${(a.estimates ?? []).map((e, i) => `(${i + 1}) ${estimateText(e)}`).join('; ') || 'none named'}\n  assumptions: ${a.assumptions.join('; ') || 'none named'}\n  checks: ${a.checks.join('; ') || 'none named'}`).join('\n')
 
-function toPlan(reply: any, datasetIds: string[]): PlannedAnalysis[] {
-  return (reply.analyses ?? []).slice(0, 12).map((a: any, i: number) => ({
-    id: /^P\d+$/.test(a.id) ? a.id : `P${i + 1}`, claims: (a.claims ?? []).map(String), question: String(a.question ?? ''), method: String(a.method ?? ''),
+export function toPlan(reply: any, datasetIds: string[]): PlannedAnalysis[] {
+  const listed = (reply.analyses ?? []).slice(0, 12)
+  // An analysis without a valid id is numbered after the ids the reply gives, so it never takes one a later analysis has.
+  const taken = new Set(listed.map((a: any) => a?.id).filter((id: unknown) => typeof id === 'string' && /^P\d+$/.test(id)))
+  let next = 0
+  const fresh = () => { do next++; while (taken.has(`P${next}`)); return `P${next}` }
+  return listed.map((a: any) => ({
+    id: /^P\d+$/.test(a.id) ? a.id : fresh(), claims: (a.claims ?? []).map(String), question: String(a.question ?? ''), method: String(a.method ?? ''),
     uncertainty: String(a.uncertainty ?? ''), estimates: (a.estimates ?? []).flatMap((e: any) => typeof e === 'string' ? (e ? [{ what: e, per: '' }] : []) : e?.what ? [{ what: String(e.what), per: String(e.per ?? '') }] : []), assumptions: (a.assumptions ?? []).map(String), checks: (a.checks ?? []).map(String),
     datasets: (a.datasets ?? []).map(String).filter((d: string) => datasetIds.includes(d)),
-  })).filter((a: PlannedAnalysis, i: number, all: PlannedAnalysis[]) => a.question && all.findIndex((b) => b.id === a.id) === i)
+  })).filter((a: PlannedAnalysis) => a.question).filter((a: PlannedAnalysis, i: number, all: PlannedAnalysis[]) => all.findIndex((b) => b.id === a.id) === i)
 }
 
 /** A finding reports one of its analysis's planned estimates; what else an analysis computes belongs in a table. */
@@ -78,14 +83,29 @@ export function missingEstimates(item: PlannedAnalysis, run: AnalysisRun): Missi
   return [...said, ...silent].sort((x, y) => x.estimate - y.estimate)
 }
 
+/**
+ * A run on a private dataset as the models and the paper may see it. A finding that rests on one observation is that
+ * observation, which the dataset's profile never shows either: it is left out, and recorded as missing by its estimate,
+ * never by its name or its group.
+ */
+export function withoutSingleObservations(run: AnalysisRun): AnalysisRun {
+  const single = run.results.filter((r) => r.n === 1)
+  if (!single.length) return run
+  const counts = new Map<number, number>()
+  for (const r of single) if (Number.isInteger(r.estimate)) counts.set(r.estimate!, (counts.get(r.estimate!) ?? 0) + 1)
+  const why = (k: number) => `${k > 1 ? `${k} of its findings rest on one observation each` : 'a finding of it rests on one observation'} of a private dataset, which never leaves this machine`
+  return { ...run, results: run.results.filter((r) => r.n !== 1), missing: [...(run.missing ?? []), ...[...counts].map(([estimate, k]) => ({ estimate, why: why(k) }))] }
+}
+
 /** What an analysis that ran gave, as a statistician reads it: its findings as the paper would state them, its checks, what it could not give and its tables. */
 export function resultsText(item: PlannedAnalysis, run: AnalysisRun): string {
   const missing = missingEstimates(item, run)
   return [
     `Findings:\n${run.results.map((r) => `- ${r.estimate ? `(${r.estimate}) ` : ''}${formatResult(r).summary}`).join('\n') || '- none'}`,
-    `Checks:\n${run.checks.map((c) => `- ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.statistic !== undefined ? `, statistic ${Number(c.statistic.toPrecision(4))}` : ''}${c.p !== undefined ? `, p = ${c.p.toPrecision(2)}` : ''}). ${c.note}`).join('\n') || '- none'}`,
+    `Checks:\n${run.checks.map((c) => `- ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.statistic !== undefined ? `, statistic ${Number(c.statistic.toPrecision(4))}` : ''}${c.p !== undefined ? `, p = ${pValue(c.p)}` : ''}). ${c.note}`).join('\n') || '- none'}`,
     missing.length ? `Planned estimates it did not give:\n${missing.map((m) => `- (${m.estimate}) ${item.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`).join('\n')}` : '',
-    run.tables?.length ? `Tables, kept whole and never cited row by row:\n${run.tables.map((t) => `- ${t.name}: ${t.about} (${t.rows} rows; columns: ${t.columns.join(', ')})`).join('\n')}` : '',
+    // A table's levels show the statistician a setting a sweep left out, which its rows and columns alone would not.
+    run.tables?.length ? `Tables, kept whole and never cited row by row:\n${run.tables.map((t) => `- ${t.name}: ${t.about} (${t.rows} rows${t.dims.length ? `, by ${dimsText(t.dims)}` : ''}; columns: ${t.columns.join(', ')})`).join('\n')}` : '',
   ].filter(Boolean).join('\n')
 }
 
@@ -249,9 +269,13 @@ ${briefBlock(paper, { fullSchema: true })}`,
         })).extracts ?? []
         const extracts: NonNullable<typeof a.extracts> = []
         const runOne = async (e: any) => {
-          const unit = databasesOf(paper).find((u) => u.id === e.database) ?? databasesOf(paper)[0]
+          // A database the paper does not have is never read in its stead: with several, the extract is written again
+          // naming one of them; with only one, there is no other it can mean.
+          const all = databasesOf(paper)
+          const unit = all.find((u) => u.id === e.database) ?? (all.length === 1 ? all[0] : undefined)
           const id = /^E\d+$/.test(e.id) ? e.id : `E${extracts.length + 1}`
-          const record = { id, database: unit.id, purpose: String(e.purpose ?? ''), sql: String(e.sql ?? '').trim(), ok: false } as NonNullable<typeof a.extracts>[number]
+          const record = { id, database: unit?.id ?? String(e.database ?? ''), purpose: String(e.purpose ?? ''), sql: String(e.sql ?? '').trim(), ok: false } as NonNullable<typeof a.extracts>[number]
+          if (!unit) return { ...record, error: `it names the database "${record.database}", which this paper does not have; name one of ${all.map((u) => u.id).join(', ')}` }
           const problem = extractProblem(record.sql)
           if (problem) return { ...record, error: problem }
           const connection = readConnections().find((c) => c.name === unit.connection)
@@ -308,6 +332,15 @@ export const analyzeData: Behavior = {
       key: 'analyze:data', label: `analyses of ${datasets.map((d) => d.name).join(', ')}`,
       run: async () => {
         const a = s.analysis!
+        // A database none of whose extracts could be taken leaves nothing to measure: every planned analysis is recorded
+        // as not computed, so none is described, and the plan goes on from the rest of the paper.
+        if (!datasets.length) {
+          a.notComputed = a.plan.map((p) => ({ id: p.id, question: p.question, why: 'there was no data to run it on: no extract could be taken from the database' }))
+          s.measurements = {}
+          if (a.plan.length) paper.note('analyze', `No extract could be taken from the database, so none of the planned analyses was computed: ${a.plan.map((p) => p.id).join(', ')}`, true)
+          paper.save()
+          return
+        }
         const python = a.plan.length && canSandbox() ? await ensureAnalysisEnv((line) => paper.say(`… analyze: ${line}`)) : null
         if (!python) {
           a.mode = 'operations'
@@ -319,6 +352,7 @@ export const analyzeData: Behavior = {
         a.mode = 'code'
         a.environment = await versions(python)
         const data = Object.fromEntries(datasets.map((d) => [d.id, paper.path(d.file!)]))
+        const hidden = datasets.some((d) => d.private)
         const ids = datasets.map((d) => d.id).join(', ')
         const context = `The field and its conventions: ${a.field}. ${a.conventions.join(' ')}\nPreparation:\n${a.preparation.map((p) => `- ${p}`).join('\n') || '- none'}`
 
@@ -347,6 +381,8 @@ ${briefBlock(paper)}`,
         for (let i = 0; i < 2 && !prepared.ok; i++) {
           try { prep = await writePrep(i ? prepared.error : '') } catch (error) { if (error instanceof RateLimited) throw error; prepared = { ok: false, error: (error as Error).message.slice(0, 300) }; continue }
           prepared = prep ? await runPreparation(python, paper.path('analysis', 'preparation'), prep, data) : { ok: false, error: 'no code was written' }
+          // A preparation that reports none of the steps the plan names has not been checked, so no analysis builds on it.
+          if (prepared.ok && a.preparation.length && !prepared.report?.steps.length) prepared = { ok: false, error: `prepare() reported none of the ${a.preparation.length} preparation steps the plan names: report each step it applied, with the rows before and after it` }
         }
         a.prepare = { ok: prepared.ok, code: prep, ...(prepared.report ? { report: prepared.report } : {}), ...(prepared.error ? { error: prepared.error } : {}) }
         if (!prepared.ok) { prep = ''; paper.note('analyze', `The shared preparation did not run (${(prepared.error ?? '').split('\n').at(-1)}), so each analysis prepares its own data.`, true) }
@@ -371,29 +407,39 @@ ${briefBlock(paper)}`,
         })).analyses ?? []
         type Ran = AnalysisRun & { code: string; attempts: number; defects?: string[] }
         const runs: Record<string, Ran> = {}
-        // What a statistician sent back, as it first ran: it stands, with what was found, if the code written again does not run.
+        // What a statistician sent back, as it first ran, with its folder kept aside from the code written again: it
+        // stands, with what was found, if that code does not run or what it gives cannot be read. It is never run again,
+        // since a fresh run of the same code may give results other than the ones that were read.
         const sentBack: Record<string, Ran> = {}
+        const aside = (id: string) => paper.path('analysis', `${id}.first`)
+        // The analyses a statistician read again once their code was written again.
+        const reread = new Set<string>()
         const reading = `${context}${preparedText(a.prepare) ? `\nThe shared preparation every analysis started from, as it ran:\n${preparedText(a.prepare)}` : ''}`
         // A statistician reads what ran against its plan while the code can still be written again: what is wrong goes
-        // back through the one rewrite every analysis has, and what the last reading still finds stays on the record.
+        // back through the one rewrite every analysis has, and what the last reading still finds stays on the record. A
+        // statistician who cannot be reached, past every wait for a provider's limits, or whose reply leaves an analysis
+        // out, leaves it unread, and the authors are told: what already ran is never thrown away for want of a reading.
         const read = async (group: PlannedAnalysis[], last: boolean) => {
-          let readings: Record<string, Reading>
-          try { readings = await readResults(paper, group, runs, reading) } catch (error) {
-            if (error instanceof RateLimited) throw error
-            paper.note('analyze', `No statistician could read what ${group.map((g) => g.id).join(', ')} gave: ${(error as Error).message.slice(0, 300)}`)
-            return
-          }
+          let readings: Record<string, Reading> = {}
+          let why = 'the reply left it out'
+          try { readings = await readResults(paper, group, runs, reading) } catch (error) { why = (error as Error).message.slice(0, 300) }
+          const unread: string[] = []
           for (const item of group) {
             const run = runs[item.id]
             const found = readings[item.id]
-            if (!run?.ok || !found) continue
+            if (!run?.ok) continue
+            if (!found) { unread.push(item.id); continue }
+            if (last) reread.add(item.id)
             // The methods are written from the plan, so the plan says what ran.
             if (found.described) Object.assign(item, found.described)
             if (!found.defects.length) continue
             if (last) { run.defects = found.defects; continue }
             sentBack[item.id] = { ...run, defects: found.defects }
+            rmSync(aside(item.id), { recursive: true, force: true })
+            if (existsSync(paper.path('analysis', item.id))) renameSync(paper.path('analysis', item.id), aside(item.id))
             runs[item.id] = { ...run, ok: false, error: `it ran, but a statistician reading what it gave against its plan found it wrong: ${found.defects.map((d, i) => `(${i + 1}) ${d}`).join(' ')}` }
           }
+          if (unread.length) paper.note('analyze', `No statistician could read what ${unread.join(', ')} gave${last ? ' when written again' : ''}: ${why}`, true)
           if (Object.keys(readings).length) paper.journal({ event: 'results-read', analyses: Object.keys(readings), defects: Object.fromEntries(Object.entries(readings).filter(([, r]) => r.defects.length).map(([id, r]) => [id, r.defects.length])), described: Object.keys(readings).filter((id) => readings[id].described), last })
         }
         // Analyses that build on one another are written together; the rest a few to a call, side by side.
@@ -408,7 +454,10 @@ ${briefBlock(paper)}`,
             }
             for (const item of group) {
               const code = String(codes.find((c: any) => c.id === item.id)?.code ?? '')
-              const ran: AnalysisRun = code ? await runAnalysis(python, paper.path('analysis', item.id), code, data, prep) : { ok: false, results: [], checks: [], error: why, ms: 0 }
+              const executed: AnalysisRun = code ? await runAnalysis(python, paper.path('analysis', item.id), code, data, prep) : { ok: false, results: [], checks: [], error: why, ms: 0 }
+              // Every analysis is given every dataset, so a private one among them keeps its single observations from
+              // every seat, the checker's included.
+              const ran = hidden ? withoutSingleObservations(executed) : executed
               // Findings are held to the plan; a run whose findings are not is written again, with what is wrong.
               const problem = findingsProblem(item, ran)
               const run = problem ? { ...ran, ok: false, error: problem } : ran
@@ -421,12 +470,13 @@ ${briefBlock(paper)}`,
         // What failed, or was found wrong, is written again once, with what was wrong.
         const failed = a.plan.filter((p) => !runs[p.id]?.ok)
         if (failed.length) await attempt(failed, Object.fromEntries(failed.map((p) => [p.id, runs[p.id]?.error ?? 'it did not run'])))
-        // A run sent back whose code, written again, did not run stands as it first ran, with what was found wrong in it.
-        // It runs again so that the script and tables on disk are the ones its results came from.
+        // A run sent back whose code, written again, did not run, or gave what no statistician could read, stands as it
+        // first ran, with what was found wrong in it: its own results, and its script and tables back in its folder.
         for (const [id, first] of Object.entries(sentBack)) {
-          if (runs[id]?.ok) continue
-          const again = await runAnalysis(python, paper.path('analysis', id), first.code, data, prep)
-          if (again.ok) runs[id] = { ...again, code: first.code, attempts: runs[id]?.attempts ?? first.attempts, defects: first.defects }
+          if (runs[id]?.ok && reread.has(id)) { rmSync(aside(id), { recursive: true, force: true }); continue }
+          rmSync(paper.path('analysis', id), { recursive: true, force: true })
+          if (existsSync(aside(id))) renameSync(aside(id), paper.path('analysis', id))
+          runs[id] = { ...first, attempts: runs[id]?.attempts ?? first.attempts }
         }
         // A planned estimate with no finding is recorded as missing, with the code's reason where it gave one.
         for (const p of a.plan) if (runs[p.id]?.ok) runs[p.id].missing = missingEstimates(p, runs[p.id])
@@ -497,7 +547,7 @@ ${s.claims.map((c) => `- ${c.id} [${c.kind}] ${c.text}`).join('\n')}`,
     const id = /^A\d+$/.test(a.id) && !measurements[a.id] ? a.id : `A${i + 1}`
     const dataset = datasets.find((d) => d.id === a.dataset || d.name === a.dataset) ?? datasets[0]
     const spec: AnalysisSpec = { id, dataset: dataset.id, op: a.op, column: a.column, column2: a.column2, by: a.by, value: a.value, where: a.where }
-    measurements[id] = analyze(datasetRows(paper, dataset), spec)
+    measurements[id] = analyze(datasetRows(paper, dataset), spec, dataset.private)
   }
   paper.journal({ event: 'measured', behavior: 'analyze', mode: 'operations', count: Object.keys(measurements).length, failed: Object.values(measurements).filter((m) => m.error).map((m) => m.id) })
   return measurements
