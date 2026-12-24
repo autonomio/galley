@@ -215,8 +215,8 @@ export const PRISMA_PLACEHOLDERS: Record<string, string> = {
   'prisma.sources': 'the sources the review searched, each with the date it was last searched',
   'prisma.studies': 'the number of studies the review included, with the reports they come from',
   'prisma.participants': 'the total number of participants in the included studies',
-  'prisma.funding': 'the primary source of funding for the review, as disclosed to Canary',
-  'prisma.registration': 'the register and registration number of the review, as disclosed to Canary',
+  'prisma.funding': 'the primary source of funding for the review, as the authors declared it and Canary recorded it',
+  'prisma.registration': 'the register and registration number of the review, as the authors declared them and Canary recorded them',
 }
 
 interface Figure { key: string; meaning: string; value: string }
