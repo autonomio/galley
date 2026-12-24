@@ -14,7 +14,7 @@ afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 const paper = (id: string, title: string) => ({ ref: id, title, doi: `https://doi.org/10.1/${id}`, authors: ['A. Author'], year: 2024, url: `https://openalex.org/${id}` })
 
 const bundle = {
-  bundle: { created_at: '2026-11-19T00:00:00Z' },
+  bundle: { created_at: '2026-11-19T00:00:00Z', specification: { resolved: { retrieval: { selection: 'coverage', target_papers: 50, corpus: 'fresh', access: 'open_full_text' } } } },
   research: {
     query_net: { concepts: [{ name: 'telecom batteries' }], eligibility: { core: 'Measured timings.', supporting: 'Methods.', exclusion: 'Unrelated.' }, queries: [{ search: 'telecom battery frequency reserve' }, { search: 'base station battery delay' }] },
     answer: {

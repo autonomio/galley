@@ -19,6 +19,8 @@ const REVIEW_MODEL = { model: CANARY_MODEL.selector, effort: CANARY_MODEL.effort
 const TARGET_PAPERS = 50
 /** What the start dialog says about the review: who does it and how much it reads. */
 export const REVIEW_SETTINGS = { research: REVIEW_MODEL.model, audit: REVIEW_MODEL.model, papers: TARGET_PAPERS }
+/** What "targeted" means, said once where galley names the review to the authors: it is not a systematic review. */
+export const TARGETED = `Canary screens the records that cover most of the question, reads at least ${TARGET_PAPERS} full papers, and stops by a recorded rule. It does not screen every record its searches find.`
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The declaration Canary compiles: the question and the review's fixed settings. */
@@ -336,18 +338,61 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
   }
   lit.counts.excludedScreening = Math.max(0, lit.counts.screened - lit.counts.retrieved)
   lit.counts.excludedFullText = Math.max(0, lit.counts.retrieved - lit.counts.reviewed)
-  lit.limits = [
-    'It searched one database, OpenAlex, and read only publications with an open-access full text, so closed-access work without an open copy is not included.',
-    'The search stopped on a coverage rule, not on exhaustion, so it does not claim complete recall.',
-  ]
-  // The review's limits are the authors' to see beside its section, never printed.
+  lit.limits = processLimits(data, lit)
+  lit.caveats = (answer.caveats ?? []).map((c: any) => tidy(String(typeof c === 'string' ? c : c?.description ?? c?.text ?? ''))).filter(Boolean).slice(0, 8)
+  // The review's limits are the authors' to see beside the text as well. galley wrote them from the record and no
+  // seat's call made them, so they are galley's own notes. A paper that is the review has no review section to put
+  // them beside: they stand on the paper as a whole, and its Limitations section states them.
   const notes = (s.authorNotes ??= [])
-  for (const limit of lit.limits) if (!notes.some((n) => n.text === limit)) notes.push({ id: `N${notes.length + 1}`, sectionId: REVIEW_SECTION, quote: '', text: limit, kind: 'limitation', seat: 'checker', family: 'gpt', behavior: 'literature-review', at: new Date().toISOString() })
+  const beside = paper.config.literatureReview === 'load-bearing' ? null : REVIEW_SECTION
+  for (const limit of lit.limits) if (!notes.some((n) => n.text === limit)) notes.push({ id: `N${notes.length + 1}`, sectionId: beside, quote: '', text: limit, kind: 'limitation', seat: 'galley', family: null, behavior: 'literature-review', at: new Date().toISOString() })
   lit.gaps = (answer.gaps ?? []).map((g: any) => tidy(String(g.description ?? ''))).filter(Boolean).slice(0, 8)
   lit.contradictions = (answer.contradictions ?? []).map((k: any) => tidy(String(k.description ?? ''))).filter(Boolean).slice(0, 6)
   lit.claimIds = claimIds
   const section = s.outline?.sections.find((sec) => sec.id === REVIEW_SECTION)
   if (section) section.claimIds = claimIds
+}
+
+/** A recorded text as a sentence, ending in its own stop. */
+const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
+
+/** A source as a reader knows it, by the name its record gives it. */
+const SOURCES: Record<string, string> = { openalex: 'OpenAlex' }
+
+/**
+ * What the review cannot claim about how it was done, each taken from what its run recorded: the sources it searched,
+ * the full texts it could read, who screened, how it chose its records, why it stopped and which searches were cut
+ * off. What the record does not say is not stated. Each is worded as the review's method, never as a remark on who
+ * did or did not review the paper, which the printed reading takes out of a paper (proof.ts).
+ */
+function processLimits(data: any, lit: LiteratureReview): string[] {
+  const research = data?.research ?? {}
+  const run = research.run ?? {}
+  const coverage = research.coverage ?? research.answer?.coverage ?? {}
+  // The review as it was declared, in the bundle's own record of it.
+  const declared = data?.bundle?.specification?.resolved?.retrieval ?? {}
+  const limits: string[] = []
+  // A query that names no source searched OpenAlex, Canary's default.
+  const sources = [...new Set<string>([...(research.query_net?.queries ?? []).map((q: any) => String(q?.source ?? 'openalex')), ...(run.additional_sources ?? []).map(String)])].map((key) => SOURCES[key] ?? key)
+  if (sources.length === 1) limits.push(`It searched one bibliographic source, ${sources[0]}, so work ${sources[0]} does not index is not included.`)
+  else if (sources.length) limits.push(`It searched ${sources.length} sources (${sources.join(', ')}), so work none of them indexes is not included.`)
+  const unread = Array.isArray(research.access?.excluded) ? research.access.excluded.length : 0
+  // The declared access decides; a run that declared none is read by its access record, which only retrieval of
+  // public full texts makes.
+  const openOnly = declared.access ? declared.access === 'open_full_text' : !!research.access
+  if (openOnly) limits.push(`It read only publications with an open-access full text, so work without an open copy is not included${unread ? `; of the publications it sought in full, ${thousands(unread)} could not be read` : ''}.`)
+  else if (unread) limits.push(`Of the publications it sought in full, ${thousands(unread)} could not be read.`)
+  if (lit.models?.research) limits.push(`One model screened the records and extracted the findings, rather than people working independently, and ${lit.models.audit === lit.models.research ? 'the same model audited each finding in a separate session' : 'a second model audited each finding'}.`)
+  const selection = String(coverage.selection_method ?? run.selection_method ?? declared.selection ?? '')
+  if (selection && !/screen[-_ ]?all/i.test(selection)) limits.push('It screened the records that covered most of its question rather than every record its searches found, so it does not claim complete recall.')
+  if (lit.stopping) limits.push(`It stopped screening by the rule it recorded: ${sentence(lit.stopping)}`)
+  const target = Number(coverage.target_papers ?? run.minimum_papers ?? run.target_papers ?? declared.target_papers)
+  const scarcity = tidy(String(coverage.scarcity_statement ?? ''))
+  if (lit.counts && lit.counts.reviewed < target) limits.push(`It included ${thousands(lit.counts.reviewed)} papers read in full, fewer than its target of ${thousands(target)}${scarcity ? `: ${sentence(scarcity)}` : '.'}`)
+  const searches = Object.values(coverage.search_progress?.queries ?? {}) as any[]
+  const cut = searches.filter((q) => q?.truncated === true).length
+  if (cut) limits.push(`${cut} of its ${searches.length} searches stopped before their last page of results, so the records they matched beyond the pages it retrieved were not considered.`)
+  return limits
 }
 
 /** The review's placeholders, for the one section that reports it. */
@@ -370,7 +415,15 @@ export const LIT_PLACEHOLDERS: Record<string, string> = {
 export function literatureBlock(paper: Paper): string {
   const lit = paper.state.literature
   if (lit?.status !== 'done' || !lit.protocol) return ''
-  return `THE LITERATURE REVIEW, a targeted review and not a systematic review in the formal sense, carried out for this paper with Canary (searched ${lit.searchedOn}). Its method, disagreements and open questions below may be stated as facts of the review:
+  // A paper that is the review states the review's limits, of how it was done and of the evidence it found, where it
+  // states its limitations; a review in support of a paper leaves them to the authors.
+  const stated = paper.config.literatureReview === 'load-bearing'
+  const limits = stated
+    ? `Its limits, which the paper states where it states its limitations (its Limitations section, or the Limitations subsection of its discussion) and nowhere else, each as given here, changing only what it needs to read in its place:
+Of how it was done: ${(lit.limits ?? []).join(' ') || 'none recorded'}
+Of the evidence it found: ${lit.caveats?.length ? lit.caveats.map(sentence).join(' ') : 'no caveats recorded.'} Where the studies disagree, below, is a limit of the evidence too.`
+    : `Its limits, for notes to the authors and never for the text: ${(lit.limits ?? []).join(' ')}`
+  return `THE LITERATURE REVIEW, a targeted review and not a systematic review in the formal sense, carried out for this paper with Canary (searched ${lit.searchedOn}). Its method, ${stated ? 'limits, ' : ''}disagreements and open questions below may be stated as facts of the review:
 Review question: ${lit.question}
 Source: OpenAlex (titles, abstracts and indexed full text); open-access full texts only.
 Concepts searched: ${lit.protocol.concepts.join('; ') || 'as in the question'}
@@ -380,7 +433,7 @@ Eligible as supporting studies: ${lit.protocol.eligibility.supporting}
 Excluded: ${lit.protocol.eligibility.exclusion}
 How it was done: the search was planned from the question; records were chosen for screening by how much of the question each would cover, screened by title and abstract, read in full, and each finding was extracted with the verbatim passages it rests on; an independent audit checked every finding against those passages.
 Why the search stopped: ${lit.stopping || 'a coverage rule, not exhaustion'}
-Its limits, for notes to the authors and never for the text: ${(lit.limits ?? []).join(' ')}
+${limits}
 Appendix: the paper's appendix gives the full protocol, how the records were narrowed (with a figure), every query and every included publication, each in the references.
 Where the studies disagree: ${lit.contradictions?.join(' | ') || 'none recorded'}
 What they leave open: ${lit.gaps?.join(' | ') || 'none recorded'}
