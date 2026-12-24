@@ -111,7 +111,9 @@ export function restateDirection(paper: Paper, direction: any, behavior: string)
   const s = paper.state
   const now = chosenDirection(s)
   if (!now || !s.selectedDirection || !direction?.question) return
-  const next = { title: String(direction.title || now.title), question: String(direction.question), shift: String(direction.shift || now.shift) }
+  // An empty shift keeps the one before only for the same question: a narrowed question would carry its promise on.
+  const question = String(direction.question)
+  const next = { title: String(direction.title || now.title), question, shift: String(direction.shift || (question === now.question ? now.shift : '')) }
   if (next.title === now.title && next.question === now.question && next.shift === now.shift) return
   s.selectedDirection.restated = { ...next, by: behavior }
   paper.journal({ event: 'direction-restated', behavior, id: s.selectedDirection.id, title: next.title, question: next.question, shift: next.shift })
@@ -127,7 +129,7 @@ export function briefBlock(paper: Paper, options: { fullSchema?: boolean } = {})
     paper.config.authors?.length ? `The paper has ${paper.config.authors.length === 1 ? 'one author' : `${paper.config.authors.length} authors`}.` : '',
   ]
   const chosen = chosenDirection(paper.state)
-  if (chosen) lines.push(`Selected direction: ${chosen.title}: ${chosen.question} (shift: ${chosen.shift})`)
+  if (chosen) lines.push(`Selected direction: ${chosen.title}: ${chosen.question}${chosen.shift ? ` (shift: ${chosen.shift})` : ''}`)
   // A paper that is a systematic review carries the review's protocol into every prompt.
   const review = paper.config.literatureReview === 'load-bearing' ? literatureBlock(paper) : ''
   // A paper built on a world model reads the world model's claims closest to what it is about.

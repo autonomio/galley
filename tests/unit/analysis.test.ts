@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { canSandbox, dependencyBatches, formatResult, readRun, runAnalysis, runPreparation } from '../../src/engine/analysis.js'
+import { canSandbox, dependencyBatches, formatNumber, formatResult, readRun, runAnalysis, runPreparation } from '../../src/engine/analysis.js'
 import { analysisSeal } from '../../src/engine/sandbox.js'
 
 let dir = ''
@@ -28,6 +28,10 @@ describe('analysis results', () => {
       expect(formatResult({ ...result, unit })).toMatchObject({ value: `2 ${unit}`, ci: `95% CI 1 ${unit} to 3 ${unit}` })
     }
     expect(formatResult({ ...result, unit: 'ms (label)' })).toMatchObject({ value: '2 ms', ci: '95% CI 1 ms to 3 ms', summary: expect.stringContaining('; unit: ms (label)') })
+  })
+
+  it('writes a number too small for its decimals with its exponent', () => {
+    expect([formatNumber(1e-100), formatNumber(-1.23456e-120), formatNumber(0.0499)]).toEqual(['1e-100', '-1.235e-120', '0.0499'])
   })
 })
 
@@ -96,5 +100,12 @@ def p95(x):
     expect(checked).toEqual({ ok: true, report: { steps: [{ step: 'keep recorded delays', rows_before: 200, rows_after: 200, note: 'blank rows dropped' }], definitions: ['delays are in ms'] } })
     const run = await runAnalysis(python!, join(dir, 'P1'), 'def run(prepared, data):\n    d = prepared["delays"]\n    return {"results": [{"name": "p95", "value": p95(d), "unit": "ms", "n": int(d.size), "method": "sample quantile"}], "checks": []}', { M1: join(dir, 'm1.csv') }, prep)
     expect(run.results).toEqual([{ name: 'p95', value: 147, unit: 'ms', n: 200, method: 'sample quantile' }])
+  })
+
+  it('does not pass a preparation that reports none of its steps', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    writeFileSync(join(dir, 'm1.csv'), 'delay\n1\n2\n')
+    const checked = await runPreparation(python!, join(dir, 'preparation'), 'def prepare(data):\n    return {"delays": data["M1"]["delay"]}', { M1: join(dir, 'm1.csv') })
+    expect(checked).toMatchObject({ ok: false, error: expect.stringContaining('no report of its steps') })
   })
 })

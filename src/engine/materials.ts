@@ -476,27 +476,33 @@ export function availabilityStatement(paper: Paper): string {
   }).join(' ')
 }
 
-/** What galley measured in the authors' datasets, for every seat that writes or judges the paper. */
 /** The shared preparation as it ran: each step with the rows it kept, and the definitions every analysis shares. */
 export function preparedText(prepare: DataAnalysis['prepare']): string {
   const report = prepare?.ok ? prepare.report : undefined
   return report ? `${report.steps.map((st) => `- ${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`).join('\n')}\nShared definitions: ${report.definitions.join(' ')}` : ''
 }
 
+/** A p-value to four significant figures, as a statistic is given: at two, 0.0499 and 0.0501 both read 0.050. */
+export const pValue = (p: number) => String(Number(p.toPrecision(4)))
+
+const bound = (x: number | string) => typeof x === 'number' ? formatNumber(x) : x
+/** What places a table's rows: each of its dimensions with its levels, or the range of a number. */
+export const dimsText = (dims: AnalysisTable['dims']) => dims.map((d) => `${d.name} (${d.values
+  ? `${formatNumber(d.levels)} levels${d.values.length ? `: ${d.values.join(', ')}` : ''}`
+  : `${formatNumber(d.levels)} values${d.min !== undefined && d.max !== undefined ? ` from ${bound(d.min)} to ${bound(d.max)}` : ''}`})`).join('; ')
+
+/** What galley measured in the authors' datasets, for every seat that writes or judges the paper. */
 export function measurementsBlock(paper: Paper): string {
   const ms = Object.values(paper.state.measurements ?? {})
   const a = paper.state.analysis
-  const checks = a?.runs ? Object.entries(a.runs).flatMap(([id, r]) => r.ok ? r.checks.map((c) => `${id}: ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.p !== undefined ? `, p = ${c.p.toPrecision(2)}` : ''}). ${c.note}`) : []) : []
+  const checks = a?.runs ? Object.entries(a.runs).flatMap(([id, r]) => r.ok ? r.checks.map((c) => `${id}: ${c.assumption}: ${c.holds ? 'holds' : 'does not hold'} (${c.method}${c.p !== undefined ? `, p = ${pValue(c.p)}` : ''}). ${c.note}`) : []) : []
   const reports = (p: PlannedAnalysis) => p.estimates?.length ? `; it reports ${p.estimates.map((e, i) => `(${i + 1}) ${estimateText(e)}`).join(' ')}` : ''
   // What else an analysis computed is kept whole in its tables: every seat sees what each table holds, never its rows.
-  const bound = (x: number | string) => typeof x === 'number' ? formatNumber(x) : x
-  const dimText = (d: AnalysisTable['dims'][number]) => `${d.name} (${d.values
-    ? `${formatNumber(d.levels)} levels${d.values.length ? `: ${d.values.join(', ')}` : ''}`
-    : `${formatNumber(d.levels)} values${d.min !== undefined && d.max !== undefined ? ` from ${bound(d.min)} to ${bound(d.max)}` : ''}`})`
-  const tables = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].tables ?? []).map((t) => `- ${p.id}, ${t.file}: ${t.about || t.name} (${formatNumber(t.rows)} rows${t.dims.length ? `, by ${t.dims.map(dimText).join('; ')}` : ''}; columns: ${t.columns.join(', ')})`) : []) : []
+  const tables = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].tables ?? []).map((t) => `- ${p.id}, ${t.file}: ${t.about || t.name} (${formatNumber(t.rows)} rows${t.dims.length ? `, by ${dimsText(t.dims)}` : ''}; columns: ${t.columns.join(', ')})`) : []) : []
   const missing = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok ? (a.runs[p.id].missing ?? []).map((m) => `${p.id} (${m.estimate}) ${p.estimates?.[m.estimate - 1]?.what ?? ''}${m.group ? `, ${m.group}` : ''}: ${m.why}`) : []) : []
   const wrong = a?.runs ? a.plan.flatMap((p) => a.runs?.[p.id]?.ok && a.runs[p.id].defects?.length ? [`${p.id}: ${a.runs[p.id].defects!.join(' ')}`] : []) : []
-  if (!ms.length && !tables.length && !missing.length) return ''
+  // A run with nothing to cite still says what its checks found and what a statistician found wrong in it.
+  if (!ms.length && !tables.length && !missing.length && !checks.length && !wrong.length) return ''
   const how = a?.mode === 'code'
     ? `\nHow they were computed: each analysis below ran as code on the authors' machine, as planned${a.reviewed ? ' and reviewed by a statistician' : ''}, for a paper in ${a.field || 'its field'}. The field's conventions: ${a.conventions.join(' ')}\n${preparedText(a.prepare) ? `The shared preparation every analysis started from, as it ran (the paper reports each exclusion with its count):\n${preparedText(a.prepare)}` : `Preparation applied first: ${a.preparation.join(' ') || 'none'}`}\nThe analyses: ${a.plan.filter((p) => a.runs?.[p.id]?.ok).map((p) => `${p.id} ${p.question} (method: ${p.method}; uncertainty: ${p.uncertainty}${reports(p)})`).join('; ')}`
     : ''
@@ -605,8 +611,8 @@ export const tTestP = (t: number, df: number) => incompleteBeta(df / (df + t * t
 
 const pText = (p: number) => p < 0.001 ? 'p < 0.001' : `p = ${p.toFixed(3)}`
 
-/** Compute one analysis on this machine. Nothing here calls a model. */
-export function analyze(rows: Row[], spec: AnalysisSpec): Measurement {
+/** Compute one analysis on this machine; of a private dataset, it never names a group of one row. Nothing here calls a model. */
+export function analyze(rows: Row[], spec: AnalysisSpec, isPrivate = false): Measurement {
   const data = keep(rows, spec.where)
   const scope = spec.where ? ` where ${spec.where.column} ${spec.where.op} ${spec.where.value}` : ''
   const fail = (error: string): Measurement => ({ id: spec.id, spec, value: '[not computable]', summary: error, n: data.length, error })
@@ -625,9 +631,13 @@ export function analyze(rows: Row[], spec: AnalysisSpec): Measurement {
       }
       case 'quantile': {
         const xs = numbersOf(data, col).sort((a, b) => a - b)
-        const raw = Number(String(spec.value ?? '').replace('%', ''))
-        const p = raw > 1 ? raw / 100 : raw
+        // A probability (0.95), or a percentage written with its sign (1% is 0.01) or above 1 (95); a missing one is
+        // not taken for 0, the minimum.
+        const text = String(spec.value ?? '').trim()
+        const raw = text ? Number(text.replace(/%$/, '')) : NaN
+        const p = text.endsWith('%') || raw > 1 ? raw / 100 : raw
         if (!xs.length) return fail(`no numeric values in ${col}${scope}`)
+        if (!text) return fail('a quantile needs its probability in value, such as 0.95')
         if (!(p >= 0 && p <= 1)) return fail(`the probability ${spec.value} is not between 0 and 1`)
         // Linear interpolation between order statistics (the usual sample quantile).
         const h = (xs.length - 1) * p
@@ -658,11 +668,15 @@ export function analyze(rows: Row[], spec: AnalysisSpec): Measurement {
         const groups = new Map<string, Row[]>()
         for (const r of data) if (!isMissing(r[by])) groups.set(r[by], [...(groups.get(r[by]) ?? []), r])
         if (!groups.size) return fail(`no values in ${by}${scope}`)
-        const parts = [...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([g, rs]) => {
+        // In a private dataset a group of one row is that row, which its profile never shows either: it is counted, never named.
+        const listed = [...groups.entries()].filter(([, rs]) => !isPrivate || rs.length > 1)
+        const single = groups.size - listed.length
+        const parts = listed.sort((a, b) => b[1].length - a[1].length).map(([g, rs]) => {
           if (spec.op === 'group_count') return `${g}: ${rs.length}`
           const xs = numbersOf(rs, col)
           return `${g}: ${xs.length ? `${fmt(mean(xs))} (sd ${fmt(sd(xs))}, n = ${xs.length})` : 'no values'}`
         })
+        if (single) parts.push(`${single} group${single > 1 ? 's' : ''} of one row, not shown`)
         const what = spec.op === 'group_count' ? `rows by ${by}` : `mean ${col} by ${by}`
         return { id: spec.id, spec, value: parts.join('; '), summary: `${what}${scope}: ${parts.join('; ')}`, n: data.length }
       }
@@ -672,7 +686,10 @@ export function analyze(rows: Row[], spec: AnalysisSpec): Measurement {
         const xs = pairs.map((p) => p[0]), ys = pairs.map((p) => p[1])
         const mx = mean(xs), my = mean(ys)
         const sxy = pairs.reduce((a, [x, y]) => a + (x - mx) * (y - my), 0)
-        const r = sxy / Math.sqrt(xs.reduce((a, x) => a + (x - mx) ** 2, 0) * ys.reduce((a, y) => a + (y - my) ** 2, 0))
+        const sxx = xs.reduce((a, x) => a + (x - mx) ** 2, 0), syy = ys.reduce((a, y) => a + (y - my) ** 2, 0)
+        // A column that does not vary has no correlation with anything: that is a reason, not r = NaN.
+        if (!(sxx > 0) || !(syy > 0)) return fail(`${sxx > 0 ? spec.column2 : col} is the same in every row${scope}, so it has no correlation`)
+        const r = sxy / Math.sqrt(sxx * syy)
         const t = r * Math.sqrt((pairs.length - 2) / Math.max(1e-12, 1 - r * r))
         const p = tTestP(t, pairs.length - 2)
         return { id: spec.id, spec, value: `r = ${r.toFixed(2)}`, summary: `Pearson correlation of ${col} and ${spec.column2}${scope}: r = ${r.toFixed(3)}, n = ${pairs.length}, ${pText(p)}`, n: pairs.length }

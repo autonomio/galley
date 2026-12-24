@@ -41,6 +41,16 @@ describe('workbooks', () => {
     expect(table.rows).toHaveLength(40)
   })
 
+  it('keeps each row of a sheet whole: paired values stay paired, with the cohort that labels them', () => {
+    // Y was not measured for the first three rows: its values must not move up beside another row's X.
+    const rows = [['Cohort', 'X', 'Y'], ...Array.from({ length: 87 }, (_, i) => [i % 2 ? 'b' : 'a', String(i + 1), i < 3 ? '' : String(2 * (i + 1))])]
+    const table = sheetTable({ name: 'Paired', rows })!
+    expect(table.columns).toEqual(['Cohort', 'X', 'Y'])
+    expect(table.rows).toHaveLength(87)
+    expect(table.rows[0]).toEqual({ Cohort: 'a', X: '1', Y: '' })
+    expect(table.rows.filter((r) => r.Y).every((r) => Number(r.Y) === 2 * Number(r.X))).toBe(true)
+  })
+
   it('takes a workbook in as one private dataset per data sheet', async () => {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
     const [m] = await addMaterials(join(dir, 'p'), [{ source: workbook(dir) }])
@@ -54,6 +64,21 @@ describe('latency analyses', () => {
   it('gives a percentile and the share of values under a threshold', () => {
     expect(analyze(rows, { id: 'A1', dataset: 'M1', op: 'quantile', column: 'delay', column2: null, by: null, value: '0.95', where: null }).value).toBe('955')
     expect(analyze(rows, { id: 'A2', dataset: 'M1', op: 'share', column: 'delay', column2: null, by: null, value: '<700', where: null }).value).toBe('60%')
+  })
+
+  it('reads 1% as the first percentile, needs a probability, and gives no correlation for a column that does not vary', () => {
+    const quantile = (value: string | null) => analyze(rows, { id: 'A1', dataset: 'M1', op: 'quantile', column: 'delay', column2: null, by: null, value, where: null })
+    expect(quantile('1%').value).toBe('109')
+    expect(quantile(null).error).toContain('needs its probability')
+    const flat = rows.map((r) => ({ ...r, setting: '5' }))
+    expect(analyze(flat, { id: 'A2', dataset: 'M1', op: 'correlation', column: 'delay', column2: 'setting', by: null, value: null, where: null }).error).toContain('setting is the same in every row')
+  })
+
+  it('names no group of one row of a private dataset, which would be that row', () => {
+    const people: Row[] = [{ site: 'pit', delay: '3' }, { site: 'pit', delay: '5' }, { site: 'park', delay: '9' }]
+    const spec = { id: 'A1', dataset: 'M1', op: 'group_mean' as const, column: 'delay', column2: null, by: 'site', value: null, where: null }
+    expect(analyze(people, spec, true).summary).toBe('mean delay by site: pit: 4 (sd 1.414, n = 2); 1 group of one row, not shown')
+    expect(analyze(people, spec).value).toContain('park: 9')
   })
 })
 

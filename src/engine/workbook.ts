@@ -77,13 +77,17 @@ export const MIN_SERIES = 30
 /**
  * A sheet's data columns as one table: each column's longest run of numbers that
  * is at least MIN_SERIES long, named by the nearest label above it (or its column
- * letter). Summary blocks, histogram bins shorter than that, and charts' scraps
- * are left out. Returns null for a sheet with no such column.
+ * letter), and each column that labels at least that many of the same rows (a
+ * cohort, a group). Every row of the table is one row of the sheet, so values
+ * measured together stay together. Summary blocks, histogram bins shorter than
+ * MIN_SERIES, and charts' scraps are left out. Returns null for a sheet with no
+ * such column.
  */
 export function sheetTable(sheet: Sheet): { columns: string[]; rows: Record<string, string>[] } | null {
   // A loop, not a spread: a sheet can hold hundreds of thousands of rows.
   const width = sheet.rows.reduce((w, r) => Math.max(w, r.length), 0)
-  const found: { name: string; values: string[] }[] = []
+  const cellOf = (r: number, c: number) => (sheet.rows[r]?.[c] ?? '').trim()
+  const runs = new Map<number, { start: number; end: number }>()
   for (let c = 0; c < width; c++) {
     let best: { start: number; end: number } | null = null
     let start = -1
@@ -93,23 +97,38 @@ export function sheetTable(sheet: Sheet): { columns: string[]; rows: Record<stri
       if (start >= 0 && (!best || r - start > best.end - best.start)) best = { start, end: r }
       start = -1
     }
-    if (!best || best.end - best.start < MIN_SERIES) continue
+    if (best && best.end - best.start >= MIN_SERIES) runs.set(c, best)
+  }
+  if (!runs.size) return null
+  // The rows the measurements span: a column whose run starts lower has blanks above it, never values moved up.
+  const top = Math.min(...[...runs.values()].map((x) => x.start))
+  const bottom = Math.max(...[...runs.values()].map((x) => x.end))
+  const found: { name: string; c: number; start: number; end: number }[] = []
+  for (let c = 0; c < width; c++) {
+    let span = runs.get(c)
+    if (!span) {
+      let filled = 0
+      for (let r = top; r < bottom; r++) if (cellOf(r, c)) filled++
+      if (filled < MIN_SERIES) continue
+      span = { start: top, end: bottom }
+    }
     let label = ''
-    for (let r = best.start - 1; r >= 0 && !label; r--) {
-      const cell = (sheet.rows[r]?.[c] ?? '').trim()
+    for (let r = span.start - 1; r >= 0 && !label; r--) {
+      const cell = cellOf(r, c)
       if (cell && !isNumber(cell)) label = cell
     }
-    found.push({ name: label || columnLetters(c), values: sheet.rows.slice(best.start, best.end).map((r) => (r[c] ?? '').trim()) })
+    found.push({ name: label || columnLetters(c), c, ...span })
   }
-  if (!found.length) return null
   const seen = new Map<string, number>()
   const columns = found.map((f, i) => {
     const count = (seen.get(f.name) ?? 0) + 1
     seen.set(f.name, count)
     return found.filter((g) => g.name === f.name).length > 1 ? `${f.name} (${count})` : f.name || `column ${i + 1}`
   })
-  const length = Math.max(...found.map((f) => f.values.length))
-  const rows = Array.from({ length }, (_, r) => Object.fromEntries(columns.map((name, i) => [name, found[i].values[r] ?? ''])))
+  const rows = Array.from({ length: bottom - top }, (_, k) => Object.fromEntries(found.map((f, i) => {
+    const r = top + k
+    return [columns[i], r >= f.start && r < f.end ? cellOf(r, f.c) : '']
+  })))
   return { columns, rows }
 }
 

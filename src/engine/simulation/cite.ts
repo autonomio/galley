@@ -34,6 +34,11 @@ function written(x: number, decimals: number, trim: boolean): string {
     v = Math.round(x / step) * step
     d = 0
   }
+  // toFixed takes at most 100 decimals: a number too small for them is written with its exponent, to the same digits.
+  if (d > 100 && v !== 0) {
+    const e = v.toExponential(Math.max(0, d + Math.floor(Math.log10(Math.abs(v)))))
+    return trim ? e.replace(/\.?0+e/, 'e') : e
+  }
   let s = Math.abs(v) >= 10000 ? v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : v.toFixed(d)
   if (trim && s.includes('.')) s = s.replace(/\.?0+$/, '')
   return /^-0(\.0*)?$/.test(s) ? s.slice(1) : s
@@ -73,11 +78,13 @@ function bound(x: number, up: boolean): string {
 }
 
 /** A probability as a percentage at its precision; one that never or always held is stated as a bound. */
-function percent(p: number, mcse: number, hits: number, n: number): Shown {
+function percent(p: number, mcse: number, hits: number, n: number, trials = n): Shown {
   if (!(n > 0) || !Number.isFinite(p)) return { text: 'not a number', step: null }
-  // Three over n is the 95% upper bound when nothing was seen in n trials.
-  if (hits === 0) return { text: `< ${bound(300 / n, true)}%`, step: null }
-  if (hits === n) return { text: `> ${written(100 - Number(bound(300 / n, true)), 4, true)}%`, step: null }
+  // 1 − 0.05^(1/k) is the 95% upper bound when nothing was seen in k independent trials (about three over k), and it
+  // stays below 100% for few. The trials are the independent ones: particles a resampling copied count once.
+  const upper = 100 * (1 - 0.05 ** (1 / trials))
+  if (hits === 0) return { text: `< ${bound(upper, true)}%`, step: null }
+  if (hits === n) return { text: `> ${written(100 - Number(bound(upper, true)), 4, true)}%`, step: null }
   const shown = precise(100 * p, 100 * mcse)
   return { text: `${shown.text}%`, step: shown.step }
 }
@@ -108,7 +115,7 @@ export function citable(result: SimulationResult): Citable[] {
   }
   // The shares of one run read at one precision: those between 1% and 99% are all written to the coarsest step any of
   // them needs, so a breakdown never sets 7.3% beside 3.64%. Coarser than a number's own error is never wrong; finer is.
-  const events = Object.entries(result.events).map(([name, e]) => ({ name, e, shown: percent(e.p, e.mcse, e.hits, e.n) }))
+  const events = Object.entries(result.events).map(([name, e]) => ({ name, e, shown: percent(e.p, e.mcse, e.hits, e.n, e.trials ?? e.n) }))
   const middle = (e: { p: number }, shown: Shown) => shown.step !== null && e.p >= 0.01 && e.p <= 0.99
   const common = Math.max(0, ...events.filter(({ e, shown }) => middle(e, shown)).map(({ shown }) => shown.step!))
   for (const { name, e, shown } of events) {
