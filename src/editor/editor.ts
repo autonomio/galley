@@ -1105,7 +1105,7 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       if (destroyed) return
       suspend()
       destroyed = true
-      motion.finish()
+      motion.destroy()
       notes?.close()
       for (const cleanup of cleanups.splice(0)) cleanup()
       picker?.destroy()
