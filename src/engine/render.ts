@@ -14,8 +14,9 @@ import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
 import { CATEGORIES } from './findings.js'
 import { FAMILY_WORDS, type Paper } from './paper.js'
-import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst, reviewKind, reviewName, reviewRecordNotes, shown, systematicReview, TARGETED } from './literature.js'
+import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst, reviewKind, reviewName, reviewRecordNotes, shown, systematicReview, targetedMeaning } from './literature.js'
 import { abstractAnswers, checklistSignoff, completeChecklist, PRISMA_PLACEHOLDERS, prismaInline, prismaPart, refreshChecklist, sectionAnswers, titleAnswers } from './prisma.js'
+import { declarationsSheet, printedDeclarations } from './review-declarations.js'
 import { worldModelOf } from './worldmodel.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
 import { methodWords, runsOf, sizeOf } from './simulations.js'
@@ -743,11 +744,17 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   const heading = (title: string) => inTitleCase(sections.map((sec) => sec.title)) ? titleCased(title) : title
   appendices.forEach(([title, text], i) => body.push(`# ${heading(`Appendix ${String.fromCharCode(65 + i)}: ${title}`)} {.unnumbered}\n\n${text}`))
   body.push(`# ${heading('Use of AI and production record')} {.unnumbered}\n\n${prismaPart(paper, ['8:4', '9:3'], disclosure(paper, record, tablesIn(body.join('\n\n')) + 1))}`)
+  // A paper that is the review prints its own declarations beside the others (review-declarations.ts), each with the
+  // PRISMA 2020 entry Canary answers from it once it is recorded there (24 to 27).
+  const declared = printedDeclarations(paper)
+  if (declared.registration) body.push(`# ${heading('Registration and protocol')} {.unnumbered}\n\n${declared.registration}`)
   // What accompanies the paper, unless the authors declared it themselves.
-  body.push(`# ${heading('Data and code availability')} {.unnumbered}\n\n${prismaPart(paper, ['27:1', '27:2'], decl.availability || blockText(paper, availabilityBlock(paper)))}`)
+  body.push(`# ${heading('Data and code availability')} {.unnumbered}\n\n${prismaPart(paper, ['27:1', '27:2', '27:3'], [decl.availability || blockText(paper, availabilityBlock(paper)), declared.materials].filter(Boolean).join('\n\n'))}`)
   // A declaration only the author can make is printed once they have made it; until then the sign-off asks for it.
-  if (decl.competing_interests?.trim()) body.push(`# ${heading('Competing interests')} {.unnumbered}\n\n${prismaPart(paper, ['26:1'], decl.competing_interests.trim())}`)
-  if (decl.funding?.trim()) body.push(`# Funding {.unnumbered}\n\n${prismaPart(paper, ['25:1'], decl.funding.trim())}`)
+  const interests = [prismaPart(paper, ['26:1'], decl.competing_interests?.trim() ?? ''), declared.interests].filter(Boolean).join('\n\n')
+  if (interests) body.push(`# ${heading('Competing interests')} {.unnumbered}\n\n${interests}`)
+  const funding = [prismaPart(paper, ['25:1'], decl.funding?.trim() ?? ''), declared.funding].filter(Boolean).join('\n\n')
+  if (funding) body.push(`# Funding {.unnumbered}\n\n${funding}`)
   if (decl.acknowledgements?.trim()) body.push(`# Acknowledgements {.unnumbered}\n\n${decl.acknowledgements.trim()}`)
   body.push('# References {.unnumbered}\n\n::: {#refs}\n:::')
   if (unknown.length) paper.note('typeset', `Unknown placeholders left as "[not recorded]": ${[...new Set(unknown)].join(', ')}`)
@@ -1398,7 +1405,7 @@ Outcome: **${s.outcome ?? 'in progress'}**. ${s.outcome === 'ready_for_submissio
 ## Declarations only you can make
 ${list(declare, 'All declared.')}
 
-${s.unreferenced?.length ? `## Works the text names that no source was found for (${s.unreferenced.length}). Add the reference, or drop the name
+${declarationsSheet(paper)}${s.unreferenced?.length ? `## Works the text names that no source was found for (${s.unreferenced.length}). Add the reference, or drop the name
 ${list(s.unreferenced.map((u) => `${u.sectionId}: "${u.quote}"`), 'None.')}
 
 ` : ''}## Claims the system added (${active.filter((c) => c.origin === 'system').length}). Stand behind each, or cut it
@@ -1437,7 +1444,7 @@ ${list(s.notes.filter((n) => / was skipped /.test(n.text)).map((n) => `${n.behav
 
 ${lit ? `${systematicReview(lit) ? `## The systematic review
 Systematic means that ${reviewKind(lit).replace(/^a systematic review: /, '')}.` : `## The literature review (targeted)
-Targeted means that ${TARGETED}`}
+Targeted means that ${targetedMeaning(lit.selection)}`}
 Question: ${lit.question}
 Canary run ${lit.key}, searched ${lit.searchedOn}: ${lit.counts?.discovered} records identified, ${lit.counts?.screened} screened, ${lit.counts?.retrieved} read in full and ${lit.counts?.reviewed} included; ${lit.counts?.findings} findings, cited from ${lit.counts?.cited} publications. The full research bundle is ${lit.bundle}. Check that the question is the one you want answered; the findings appear in the claim ledger as "from the literature review".
 What it cannot claim about how it was done, as its run recorded it. ${paper.config.literatureReview === 'load-bearing' ? 'Check that the paper\'s Limitations section, or the Limitations subsection of its discussion, states each of these, with the limits of the evidence after them:' : 'galley left these beside the review\'s section as comments; the paper does not state them:'}
