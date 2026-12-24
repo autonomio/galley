@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { limitationsPlace } from '../../src/engine/behaviors/close.js'
 import { applyOutline } from '../../src/engine/behaviors/front.js'
+import { storyCaveats } from '../../src/engine/behaviors/story.js'
 import { importReview } from '../../src/engine/literature.js'
 import { Paper } from '../../src/engine/paper.js'
 
@@ -61,6 +62,37 @@ describe('the limits of a paper that is the literature review', () => {
     expect(limits).toContain('a second model audited each finding')
     expect(limits).toContain('It included 31 papers read in full, fewer than its target of 50.')
     expect(limits).not.toContain('searches stopped before')
+  })
+
+  it('keeps them when the story gathers the caveats: stated already, and limits of the work', async () => {
+    const paper = reviewPaper()
+    const s = paper.state
+    const limit = 'One model screened the records and extracted the findings, rather than people working independently, and the same model audited each finding in a separate session.'
+    s.outline = { sections: [{ id: 'S1', title: 'Results', purpose: '', claimIds: [], words: 300, figureIds: [] }, { id: 'S2', title: 'Conclusion', purpose: '', claimIds: [], words: 100, figureIds: [] }, { id: 'S3', title: 'Limitations', purpose: '', claimIds: [], words: 250, figureIds: [], role: 'limitations' }], style: '', glossary: [] }
+    s.passages = {
+      S1: { sectionId: 'S1', text: 'Larger soil volumes are associated with higher survival.', revisions: [], checked: 'faithful' },
+      S2: { sectionId: 'S2', text: 'Soil volume matters.', revisions: [], checked: 'faithful' },
+      S3: { sectionId: 'S3', text: limit, revisions: [], checked: 'unchecked' },
+    }
+    s.frame = { title: 'Soil Volume and Street-Tree Survival', abstract: 'A', keywords: [], limitations: '', opens: '' }
+    s.round = paper.config.rounds
+    paper.settle('named:works', 'done')
+    s.authorNotes = [
+      { id: 'N1', sectionId: null, quote: '', text: limit, kind: 'limitation', seat: 'galley', family: null, behavior: 'literature-review', at: '' },
+      { id: 'N2', sectionId: 'S1', quote: '', text: 'Only three cities were studied.', kind: 'limitation', seat: 'author', family: 'gpt', behavior: 'draft', at: '' },
+    ]
+    let prompt = ''
+    paper.ask = (async (options: { seat: string; prompt: string }) => {
+      if (options.seat === 'checker') return { parts: [{ id: 'S3', verdict: 'kept', what: '' }] }
+      prompt = options.prompt
+      return { edits: [], limitations: `${limit} Only three cities were studied.` }
+    }) as Paper['ask']
+    await storyCaveats.ready(paper)[0].run()
+    expect(prompt).toContain(`ALREADY STATED WHERE THE PAPER STATES ITS LIMITS (keep each):\n- ${limit}`)
+    expect(prompt).toContain('(not yet in the paper):\n- Only three cities were studied.')
+    expect(prompt).toContain('not remarks on how the paper was made')
+    expect(prompt).not.toContain('return limitations empty')
+    expect(s.passages.S3.text).toContain(limit)
   })
 
   it('points the abstract to the section that states them, and to none before one does', () => {
