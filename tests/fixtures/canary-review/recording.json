@@ -1,0 +1,31 @@
+{
+  "key": "galley-prisma-fixture-96-202612241342",
+  "question": "In randomized controlled trials of primary total knee arthroplasty, how much does intravenous tranexamic acid reduce total blood loss compared with placebo?",
+  "target_papers": 8,
+  "submitted_at": "2026-12-24T13:42:36.675Z",
+  "canary": {
+    "version": "0.16.0",
+    "commit": "4f5e6bf07645c5c261b26a9a70e32c557c153448",
+    "engine_sources_matching": "34 of 34"
+  },
+  "recorded_at": "2026-12-24T15:14:51.141Z",
+  "decisions": [
+    "disclosure:registration",
+    "disclosure:support",
+    "disclosure:materials:extracted_data",
+    "prisma:23a:1"
+  ],
+  "routes": {
+    "/api/runs": "runs.json",
+    "/api/runs/{key}": "run.json",
+    "/api/runs/{key}/bundle": "bundle.json",
+    "/api/runs/{key}/prisma/checklist": "prisma/checklist.json",
+    "/api/runs/{key}/prisma/methods": "prisma/methods.json",
+    "/api/runs/{key}/prisma/protocol": "prisma/protocol.json",
+    "/api/runs/{key}/prisma/report": "prisma/report.html",
+    "/api/runs/{key}/studies": "studies.json",
+    "/api/runs/{key}/syntheses": "syntheses.json",
+    "/api/runs/{key}/analyses": "analyses.json",
+    "/api/runs/{key}/review-decisions": "review-decisions.json"
+  }
+}

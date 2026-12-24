@@ -25,7 +25,7 @@ const OUT = option('--out') ? resolve(option('--out')) : HERE
 const RECORDING = join(OUT, 'recording.json')
 const log = (...parts) => console.log(new Date().toISOString(), ...parts)
 
-// A narrow clinical question whose trials report one outcome on one scale, so that Canary has results it can pool (#103).
+// A narrow clinical question whose trials report one outcome in one unit, so that Canary has figures to group (#103).
 const QUESTION = 'In randomized controlled trials of primary total knee arthroplasty, how much does intravenous tranexamic acid reduce total blood loss compared with placebo?'
 // Few papers, so that the review ends within a few hours and the fixture stays small.
 const TARGET = 8
