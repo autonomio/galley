@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { awaitReview, declaration, importReview, literatureBlock, SCREEN_ALL, selectionFor } from '../../src/engine/literature.js'
+import { awaitReview, declaration, importReview, literatureBlock, reviewAppendix, reviewNaming, SCREEN_ALL, selectionFor } from '../../src/engine/literature.js'
 import { Paper } from '../../src/engine/paper.js'
 import { writeSignoff } from '../../src/engine/render.js'
 
@@ -99,6 +99,11 @@ describe('a review that screens every record', () => {
     expect(block).not.toContain('by how much of the question each would cover')
     expect(lit.limits).toContain('It was set to screen every record its searches retrieved, but 40 of them were left unscreened when it ended, so it does not claim complete recall of what its searches found.')
     expect(lit.limits!.join(' ')).not.toContain('covered most of its question')
+    // The reading that makes the paper one voice, and the appendix, name the review by how it chose its records.
+    const appendix = reviewAppendix(paper, (id) => id, null)
+    expect(reviewNaming(paper)).toContain('screened every record its searches retrieved')
+    expect(appendix).toContain('it screened every record its searches retrieved')
+    expect(`${reviewNaming(paper)} ${appendix}`).not.toContain('covered most of its question')
     mkdirSync(paper.path('out'), { recursive: true })
     writeSignoff(paper)
     expect(readFileSync(paper.path('out', 'signoff.md'), 'utf8')).toContain(`Targeted means that ${SCREEN_ALL}`)

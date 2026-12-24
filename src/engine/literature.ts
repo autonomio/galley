@@ -47,13 +47,17 @@ export const reviewName = (lit?: LiteratureReview | null): string => systematicR
 export const reviewKind = (lit?: LiteratureReview | null): string => systematicReview(lit)
   ? 'a systematic review: Canary\'s record shows every planned search finished, every retrieved record decided and every included report assessed, with no stop at a paper target, time limit or usage limit'
   : 'a targeted review, not a systematic review in the formal sense'
+/** How the review chose the records it screened, as the paper says it: every record its searches retrieved, or those covering most of its question. */
+export const howScreened = (lit?: LiteratureReview | null): string => lit?.selection === 'screen_all'
+  ? 'screened every record its searches retrieved, though not the records they matched beyond the pages it retrieved'
+  : 'screened the records that covered most of its question rather than every record its searches found'
 
 /** How the paper names its review, for the reading that makes it one voice. */
 export function reviewNaming(paper: Paper): string {
   const lit = paper.state.literature
   return systematicReview(lit)
     ? `is ${reviewKind(lit)}. Wherever the paper names it, name it a systematic review.`
-    : `screened the records that covered most of its question, not every record its searches found: it is ${reviewKind(lit)}. Wherever the paper names it, name it so, and where the paper reports it, say plainly that it is not a systematic review in the formal sense${paper.config.literatureReview === 'load-bearing' ? ', though the paper rests on it' : ''}.`
+    : `${howScreened(lit)}: it is ${reviewKind(lit)}. Wherever the paper names it, name it so, and where the paper reports it, say plainly that it is not a systematic review in the formal sense${paper.config.literatureReview === 'load-bearing' ? ', though the paper rests on it' : ''}.`
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -856,12 +860,11 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   // Each publication with its role. The screening's reasons are its working notes, written for the review, and stay out.
   const rows = [...included].sort((a, b) => order(a.role) - order(b.role)).map((i) => `| ${cite(i.workId)} | ${i.role} |`)
   const publications = rows.length ? `**The ${rows.length} included publications.** Table ${numbers.table + 1} lists them. Core studies answer the question directly; supporting studies inform it.\n\n| Publication | Role |\n|:-----------------------|:---------|\n${rows.join('\n')}\n\n: The publications the review included.` : ''
-  // What the review is, plainly: a systematic review only as Canary's draft title is one; otherwise it screened the
-  // records that cover most of its question, so it is not a systematic review in the formal sense, however much the
-  // paper rests on it, and Canary's record says what is unfinished.
+  // What the review is, plainly: a systematic review only as Canary's draft title is one; otherwise not one in the formal
+  // sense, however much the paper rests on it, with how it chose its records and what Canary's record shows unfinished.
   const kind = systematicReview(lit)
     ? `It is ${reviewKind(lit)}${lit.title?.text ? `; Canary's draft title of it is "${md(lit.title.text)}"` : ''}.`
-    : `It is a targeted review, not a systematic review in the formal sense: it screened the records that covered most of its question rather than every record its searches found${lit.stopping || endedBy(lit) ? ', and stopped by the rule given below' : ''}.`
+    : `It is a targeted review, not a systematic review in the formal sense: it ${howScreened(lit)}${lit.stopping || endedBy(lit) ? ', and stopped by the rule given below' : ''}.`
   const unfinished = !systematicReview(lit) && lit.title?.unfinished.length ? `Canary's record of the review shows this work unfinished:\n\n${lit.title.unfinished.map((line) => `- ${md(line)}`).join('\n')}` : ''
   if (!lit.methods) {
     return [
