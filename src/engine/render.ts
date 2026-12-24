@@ -144,16 +144,18 @@ function answerOf(paper: Paper, c: Call | undefined): any {
 }
 
 /**
- * How the referee findings were confirmed before the author answered them, from the call records: the models that
- * confirmed them, how many went on confirmed, how many went on unconfirmed because no such model was on, and how many
- * the referees reported were dropped unconfirmed (what each confirmed reading reported less what went on from it; null
- * where a reading's record is gone). A finding an earlier engine raised carries no category, and was never confirmed.
+ * How the findings the referees raised were confirmed before the author answered them, from the call records: the
+ * models that confirmed them, how many went on confirmed, how many went on unconfirmed because no such model was on,
+ * and how many the referees reported were dropped unconfirmed (what each confirmed reading reported less what went on
+ * from it; null where a reading's record is gone). A finding an earlier engine raised carries no category and was never
+ * confirmed: those are given apart, by the round of each.
  */
-function refereeConfirmation(paper: Paper, calls: Call[]): { by: string[]; kept: number; unconfirmed: number; dropped: number | null } {
+function refereeConfirmation(paper: Paper, calls: Call[]): { by: string[]; kept: number; unconfirmed: number; dropped: number | null; earlier: number[] } {
   const confirms = calls.filter((c) => c.behavior === 'referee' && confirming(c))
   const readings = new Set(confirms.map((c) => c.target.slice(0, -':confirm'.length)))
   const reading = (f: Finding) => `r${f.round}:${f.seat}`
-  const raised = paper.state.findings.filter((f) => f.origin === 'agent' && f.category)
+  const agents = paper.state.findings.filter((f) => f.origin === 'agent')
+  const raised = agents.filter((f) => f.category)
   const kept = raised.filter((f) => readings.has(reading(f)))
   let dropped: number | null = 0
   for (const target of readings) {
@@ -161,7 +163,7 @@ function refereeConfirmation(paper: Paper, calls: Call[]): { by: string[]; kept:
     // Of what a reading reports, only the first FINDINGS_PER_READING go on to be confirmed.
     dropped = dropped === null || !Array.isArray(reported) ? null : dropped + Math.max(0, Math.min(reported.length, FINDINGS_PER_READING) - kept.filter((f) => reading(f) === target).length)
   }
-  return { by: namesOf(confirms), kept: kept.length, unconfirmed: raised.length - kept.length, dropped }
+  return { by: namesOf(confirms), kept: kept.length, unconfirmed: raised.length - kept.length, dropped, earlier: agents.filter((f) => !f.category).map((f) => f.round) }
 }
 
 /**
@@ -261,11 +263,14 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
   const verdicts = of('verify-disposition')
   const byRaiser = verdicts.length > 0 && verdicts.every((c) => c.target.split(',').every((id) => paper.state.findings.find((f) => f.id === id)?.family === c.family))
   const refereeing = reports.length ? ` Referee reports came from ${listed(namesOf(reports))}${reports.some((c) => authorFamilies.has(c.family)) ? '' : ', never from the family that drafted the text'}${byRaiser ? ', and each answer to a material finding was verified by the referee family that raised it' : ''}.` : ''
-  // A referee finding goes on to the author only once a model other than the one that raised it confirms it.
+  // A finding the referees raise goes on to the author only once a model other than the one that raised it confirms it.
+  // In a review split by an engine upgrade, the rounds before it confirmed nothing, so their findings are told apart.
   const check = refereeConfirmation(paper, calls)
-  const unconfirmed = check.unconfirmed ? ` ${check.unconfirmed} referee finding${check.unconfirmed === 1 ? '' : 's'} went to the author unconfirmed: no model other than the referee's and the author's was on to confirm ${check.unconfirmed === 1 ? 'it' : 'them'}.` : ''
-  const dropped = check.dropped ? `; ${check.dropped} ${check.kept ? 'more ' : ''}that the referees reported ${check.dropped === 1 ? 'was' : 'were'} dropped unconfirmed` : ''
-  const confirmed = check.by.length ? ` Before it was answered, each ${check.unconfirmed ? 'other ' : ''}referee finding was confirmed by a model other than the one that raised it (${listed(check.by)})${dropped}.` : ''
+  const rounds = [...new Set(check.earlier)].sort((a, b) => a - b).map(String)
+  const before = check.earlier.length && (check.by.length || check.unconfirmed) ? ` ${check.earlier.length} finding${check.earlier.length === 1 ? '' : 's'} the referees raised in round${rounds.length === 1 ? '' : 's'} ${listed(rounds)}, before the review confirmed findings, went to the author unconfirmed.` : ''
+  const unconfirmed = check.unconfirmed ? ` ${check.unconfirmed} finding${check.unconfirmed === 1 ? '' : 's'} the referees raised went to the author unconfirmed: no model other than the referee's and the author's was on to confirm ${check.unconfirmed === 1 ? 'it' : 'them'}.` : ''
+  const dropped = check.dropped ? `; ${check.dropped} ${check.kept ? 'more ' : ''}that they reported ${check.dropped === 1 ? 'was' : 'were'} dropped unconfirmed` : ''
+  const confirmed = check.by.length ? ` Before it was answered, each ${before || unconfirmed ? 'other ' : ''}finding the referees raised was confirmed by a model other than the one that raised it (${listed(check.by)})${dropped}.` : ''
   // Lighter settings are stated only for the calls that ran on them, and the rest only if the calls show full settings.
   const light = lighterCalls(paper, calls)
   const answers = light.filter((c) => c.behavior === 'respond').length
@@ -297,7 +302,7 @@ export function disclosure(paper: Paper, record: Record_, table = 1): string {
   const reviewApart = !lit || (!!lit.models && !sameAudit)
   const safeguard = own.length ? ` Some checks were made by the family whose work they judged: ${own.join('; ')}.`
     : reviewApart ? ' No model reviewed its own work.' : ' Outside the literature review, no model reviewed its own work.'
-  return `This manuscript was produced with ${software()} from a seed text written by ${theAuthors(paper)}.${work}${refereeing}${unconfirmed}${confirmed}${settled}${sources}${fromWeb}${review}${simulated}${safeguard} The production journal that accompanies this manuscript records every step, model call, verdict and decision with its time, and the evidence package holds each claim with the verbatim passage and verdict behind every citation. Table ${table} gives the run in numbers.
+  return `This manuscript was produced with ${software()} from a seed text written by ${theAuthors(paper)}.${work}${refereeing}${before}${unconfirmed}${confirmed}${settled}${sources}${fromWeb}${review}${simulated}${safeguard} The production journal that accompanies this manuscript records every step, model call, verdict and decision with its time, and the evidence package holds each claim with the verbatim passage and verdict behind every citation. Table ${table} gives the run in numbers.
 
 | Production record | |
 |:---|:---|
