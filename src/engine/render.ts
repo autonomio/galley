@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
 import { claim, finishedPaper, keyFor, ledgerAppendix, serious } from './behaviors/common.js'
+import { FINDINGS_PER_READING } from './behaviors/review.js'
 import { blockText, type PrintedBlock } from './blocks.js'
 import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
@@ -157,8 +158,8 @@ function refereeConfirmation(paper: Paper, calls: Call[]): { by: string[]; kept:
   let dropped: number | null = 0
   for (const target of readings) {
     const reported = answerOf(paper, calls.findLast((c) => c.behavior === 'referee' && c.target === target))?.findings
-    // Of what a reading reports, the first twelve go on to be confirmed (review.ts).
-    dropped = dropped === null || !Array.isArray(reported) ? null : dropped + Math.max(0, Math.min(reported.length, 12) - kept.filter((f) => reading(f) === target).length)
+    // Of what a reading reports, only the first FINDINGS_PER_READING go on to be confirmed.
+    dropped = dropped === null || !Array.isArray(reported) ? null : dropped + Math.max(0, Math.min(reported.length, FINDINGS_PER_READING) - kept.filter((f) => reading(f) === target).length)
   }
   return { by: namesOf(confirms), kept: kept.length, unconfirmed: raised.length - kept.length, dropped }
 }

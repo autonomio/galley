@@ -45,6 +45,9 @@ function inText(paper: Paper, quote: string): boolean {
 
 const knownKeys = citableKeys
 
+/** The most findings one referee reading reports: the most consequential first, and only these go on to be confirmed. */
+export const FINDINGS_PER_READING = 12
+
 /** Apply an exact edit wherever in the manuscript its old text is unique. */
 function applyAnywhere(paper: Paper, edit: { old: string; new: string }, preferred: string | null, by: { family: Family; seat: string; behavior: string; light?: boolean; referee?: string; assignedModel?: CatalogModel }, reason: string): boolean {
   const sections = paper.state.outline?.sections ?? []
@@ -87,7 +90,7 @@ ${ref.brief}
 
 Review this manuscript for ${paper.config.venue}. Whatever your seat reads for, ask of each thing you would raise one question: is it breaking?
 ${breakingRubric()}
-${REPORT_BREAKING} Give at most 12, the most consequential first.
+${REPORT_BREAKING} Give at most ${FINDINGS_PER_READING}, the most consequential first.
 - category: 1, 2, 3 or 4, as above.
 - section_id: the [S…] section the finding is in, or null if it concerns the whole paper.
 - quote: the exact sentence or element of the manuscript the finding is about, copied character for character (at most 40 words).
@@ -112,7 +115,7 @@ ${citationEvidenceBlock(paper) || '(no citations)'}`,
         })
         const sections = new Set(s.outline?.sections.map((sec) => sec.id))
         let n = s.findings.filter((f) => f.round === round && f.seat === ref.seat).length
-        const reported = ((reply.findings ?? []) as any[]).slice(0, 12).map((raw) => ({ raw, category: Number(raw.category) as Category, quote: String(raw.quote ?? ''), evidence: String(raw.evidence ?? ''), problem: String(raw.question ?? '') }))
+        const reported = ((reply.findings ?? []) as any[]).slice(0, FINDINGS_PER_READING).map((raw) => ({ raw, category: Number(raw.category) as Category, quote: String(raw.quote ?? ''), evidence: String(raw.evidence ?? ''), problem: String(raw.question ?? '') }))
         // Only a finding a model other than the referee's and the author's confirms goes on to the author.
         for (const { raw, category } of await confirmBreaking(paper, { behavior: 'referee', target: `r${round}:${ref.seat}:confirm`, finder: { seat: `referee:${ref.seat}`, family: ref.family, assignedModel } }, reported)) {
           s.findings.push({
