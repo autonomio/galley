@@ -50,6 +50,27 @@ describe('referee findings', () => {
     expect(respond.ready(paper).map((t) => t.key)).toEqual(['respond:F2.2'])
   })
 
+  it('answers again a minor finding whose "fixed" answer changed nothing, since no referee checks it', async () => {
+    const paper = paperWith([{ ...finding('F1', 'resolves 10 ms', []), severity: 'minor' }])
+    paper.ask = (async () => ({ answers: [{ finding_id: 'F1', kind: 'fixed', reply: 'Fixed.', edits: [], evidence_claim: null }] })) as Paper['ask']
+    await respond.ready(paper)[0].run()
+    const f = paper.state.findings[0]
+    expect([f.status, resolved(f), f.dispositions[0].verification?.outcome]).toEqual(['open', false, 'disagrees'])
+    expect(respond.ready(paper).map((t) => t.key)).toEqual(['respond:F1.1'])
+  })
+
+  it('uses no answer or decision for a finding a person resolved while it was being written', async () => {
+    const paper = paperWith([finding('F1', 'always switches in 200 ms', []), finding('F2', 'resolves 10 ms', [rejected(), rejected(), rejected()])])
+    const [f1, f2] = paper.state.findings
+    const resolve = (f: Finding) => { f.status = 'noted'; f.assignee = 'humans' }
+    paper.ask = (async () => { resolve(f1); return { answers: [{ finding_id: 'F1', kind: 'fixed', reply: 'Narrowed.', edits: [{ old: 'always switches', new: 'switches' }], evidence_claim: null }] } }) as Paper['ask']
+    await respond.ready(paper)[0].run()
+    paper.ask = (async () => { resolve(f2); return { decisions: [{ id: 'F2', decision: 'narrow', reason: 'Coarser.', edits: [{ old: 'resolves 10 ms', new: 'resolves 20 ms' }], handled_by: null }] } }) as Paper['ask']
+    await adjudicate.ready(paper)[0].run()
+    expect(paper.state.passages.S1.text).toBe('The bench always switches in 200 ms. The meter resolves 10 ms.')
+    expect([f1.status, f1.dispositions.length, f2.status, f2.adjudication]).toEqual(['noted', 0, 'noted', undefined])
+  })
+
   it('asks a verdict that cannot tell again at full effort, and sends the answer back when it still cannot tell', async () => {
     const paper = paperWith([finding('F1', 'always switches in 200 ms', [{ at: '', kind: 'fixed', text: 'Narrowed.', edits: [], family: 'claude' }], 'fixed')])
     const asked: { light?: boolean }[] = []
