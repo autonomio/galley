@@ -895,8 +895,11 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     return out.join('\n')
   }
 
-  // What the writer sees of [from, to) in a line: its source without the
-  // hidden markers, as a selection's toString() gives it on one line.
+  // What the writer sees of [from, to) in a line, as a selection's
+  // toString() gives it on the caret's line, where Bold on one line takes
+  // it: the source without the hidden markers of bold, italic and code, but
+  // a link whole, since the caret's line shows links as their source.
+  // Dropped, a link's markers took its address with them.
   function visibleText(line: HTMLElement, from: number, to: number): string {
     let out = ''
     let acc = 0
@@ -905,7 +908,8 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
       const text = node.textContent || ''
       const s = Math.max(from, acc)
       const e = Math.min(to, acc + text.length)
-      if (e > s && !isMarker(node.parentNode)) out += text.slice(s - acc, e - acc)
+      const hidden = isMarker(node.parentNode) && (node.parentNode!.parentNode as Element | null)?.tagName !== 'A'
+      if (e > s && !hidden) out += text.slice(s - acc, e - acc)
       acc += text.length
     }
     return out
