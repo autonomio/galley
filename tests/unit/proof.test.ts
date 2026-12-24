@@ -148,11 +148,11 @@ describe('the typeset review', () => {
     paper.settle(`typeset:${contentHash(paper)}`, 'done')
     paper.ask = (async (options: { seat: string; target: string }) => options.target.endsWith(':ledger')
       ? { items: [] }
-      : options.seat === 'checker'
+      : options.target.endsWith(':confirm') ? confirmed : options.seat === 'checker'
         ? { defects: [
-          { page: 1, where: 'section text', quote: 'takes 422 ms', problem: 'At odds with Table 1.', fix: 'Say 420 ms.', severity: 'P1', fix_in: 'prose' },
-          { page: 1, where: 'section text', quote: 'reads 10 ms', problem: 'The unit is wrong.', fix: 'Say 10 s.', severity: 'P1', fix_in: 'prose' },
-          { page: 9, where: 'appendix', quote: 'always takes 200 ms', problem: 'The text reports 422 ms.', fix: 'Restate it.', severity: 'P1', fix_in: 'ledger' },
+          { page: 1, where: 'section text', quote: 'takes 422 ms', evidence: 'Table 1: 420 ms', problem: 'At odds with Table 1.', fix: 'Say 420 ms.', category: '1', fix_in: 'prose' },
+          { page: 1, where: 'section text', quote: 'reads 10 ms', evidence: 'Table 1: 10 s', problem: 'The unit is wrong.', fix: 'Say 10 s.', category: '1', fix_in: 'prose' },
+          { page: 9, where: 'appendix', quote: 'always takes 200 ms', evidence: 'The switch takes 422 ms.', problem: 'The text reports 422 ms.', fix: 'Restate it.', category: '1', fix_in: 'ledger' },
         ] }
         : { edits: [{ defects: [1], old: 'takes 422 ms', new: 'takes 420 ms' }, { defects: [2], old: 'reads 10 minutes', new: 'reads 10 s' }] }) as Paper['ask']
     await proof.ready(paper)[0].run()
