@@ -13,6 +13,9 @@ export interface RefereeSeat {
   brief: string
 }
 
+/** The materials of a review whose availability PRISMA asks for, by Canary's names for them. */
+export type ReviewMaterial = 'forms' | 'extracted_data' | 'analysis_data' | 'code' | 'other'
+
 export interface Author {
   name: string
   affiliation?: string
@@ -58,7 +61,24 @@ export interface PaperConfig {
   /** The editor document the paper is written into, by its exact name: the document the project started from. Defaults to the folder's name. */
   editorDoc?: string
   /** Statements only the authors can make; each one left empty is a sign-off item. */
-  declarations?: { availability?: string; competing_interests?: string; funding?: string; acknowledgements?: string }
+  declarations?: {
+    availability?: string; competing_interests?: string; funding?: string; acknowledgements?: string
+    /**
+     * A paper that is the review also declares what PRISMA asks of a review (review-declarations.ts): its registration
+     * (registry and number, or "not registered"), its protocol (a link, or "not prepared"), the amendments to it, the
+     * role of the funders and sponsors, how competing interests were managed, and for each material whether it is
+     * public (an HTTPS link), available on request (a contact email or request form) or not available, and its
+     * one-line description. Until the authors give one, galley's draft of it is recorded only as galley's proposal.
+     */
+    registration?: string; protocol?: string; amendments?: string; sponsor_roles?: string; interest_management?: string
+    materials?: Partial<Record<ReviewMaterial, string>>
+    description?: string
+  }
+  /**
+   * A paper that is the review can have Canary screen every record its searches retrieve, rather than the records that
+   * cover most of the question: it takes many times longer, and galley resumes it after a budget stop.
+   */
+  screenAll?: boolean
   /** The datasets, documents and links the paper draws on, copied into the paper's materials folder when it starts. */
   materials?: Material[]
   /** Datasets as units: each one's files (as materials) under one name, with where the data comes from. */

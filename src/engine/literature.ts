@@ -22,6 +22,18 @@ const TARGET_PAPERS = 50
 export const REVIEW_SETTINGS = { research: REVIEW_MODEL.model, audit: REVIEW_MODEL.model, papers: TARGET_PAPERS }
 /** What "targeted" means, said once where galley names the review to the authors: it is not a systematic review. */
 export const TARGETED = `Canary screens the records that cover most of the question, reads at least ${TARGET_PAPERS} full papers, and stops by a recorded rule. It does not screen every record its searches find.`
+/**
+ * What a review that screens every record does instead, said wherever TARGETED is said of one. Canary's searches fetch
+ * 5 pages of 200 records per query in a search round unless its research model asks for more (discover --pages), so a
+ * large search still is not screened to its end.
+ */
+export const SCREEN_ALL = 'Canary screens every record its searches retrieve, by default 5 pages of 200 records per query in each search round, reads every record it includes in full, and stops by a recorded rule. Records a search matched beyond the pages it retrieved are not screened.'
+/** How Canary chooses the records it screens: by how much of the question they cover, or every record retrieved. */
+export type Selection = 'coverage' | 'screen_all'
+/** What the review's name means, for how it chose its records. */
+export const targetedMeaning = (selection?: Selection) => selection === 'screen_all' ? SCREEN_ALL : TARGETED
+/** How a paper's review chooses its records: only a paper that is the review screens every record, and only when asked. */
+export const selectionFor = (paper: Paper): Selection => paper.config.literatureReview === 'load-bearing' && paper.config.screenAll === true ? 'screen_all' : 'coverage'
 
 /**
  * Whether the paper may call its review systematic: only when Canary's draft title does, which Canary gives once its
@@ -35,24 +47,29 @@ export const reviewName = (lit?: LiteratureReview | null): string => systematicR
 export const reviewKind = (lit?: LiteratureReview | null): string => systematicReview(lit)
   ? 'a systematic review: Canary\'s record shows every planned search finished, every retrieved record decided and every included report assessed, with no stop at a paper target, time limit or usage limit'
   : 'a targeted review, not a systematic review in the formal sense'
+/** How the review chose the records it screened, as the paper says it: every record its searches retrieved, or those covering most of its question. */
+export const howScreened = (lit?: LiteratureReview | null): string => lit?.selection === 'screen_all'
+  ? 'screened every record its searches retrieved, though not the records they matched beyond the pages it retrieved'
+  : 'screened the records that covered most of its question rather than every record its searches found'
 
 /** How the paper names its review, for the reading that makes it one voice. */
 export function reviewNaming(paper: Paper): string {
   const lit = paper.state.literature
   return systematicReview(lit)
     ? `is ${reviewKind(lit)}. Wherever the paper names it, name it a systematic review.`
-    : `screened the records that covered most of its question, not every record its searches found: it is ${reviewKind(lit)}. Wherever the paper names it, name it so, and where the paper reports it, say plainly that it is not a systematic review in the formal sense${paper.config.literatureReview === 'load-bearing' ? ', though the paper rests on it' : ''}.`
+    : `${howScreened(lit)}: it is ${reviewKind(lit)}. Wherever the paper names it, name it so, and where the paper reports it, say plainly that it is not a systematic review in the formal sense${paper.config.literatureReview === 'load-bearing' ? ', though the paper rests on it' : ''}.`
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The declaration Canary compiles: the question and the review's fixed settings. */
-export function declaration(question: string, targetPapers = TARGET_PAPERS): string {
+export function declaration(question: string, targetPapers = TARGET_PAPERS, selection: Selection = 'coverage'): string {
   return [
     'version: 1',
     `question: ${JSON.stringify(question)}`,
     `research: {model: ${REVIEW_MODEL.model}, effort: ${REVIEW_MODEL.effort}}`,
     `audit: {model: ${REVIEW_MODEL.model}, effort: ${REVIEW_MODEL.effort}}`,
-    `retrieval: {selection: coverage, target_papers: ${targetPapers}, corpus: fresh, access: open_full_text}`,
+    // Under screen-all the paper target no longer ends screening: Canary screens every record retrieved and reads every one it includes.
+    `retrieval: {selection: ${selection}, target_papers: ${targetPapers}, corpus: fresh, access: open_full_text}`,
     'subagents: false',
   ].join('\n') + '\n'
 }
@@ -153,11 +170,11 @@ async function startCanary(commit: string): Promise<void> {
  * A review submitted to Canary's service as ensureCanary leaves it, while no other galley process changes Canary: its
  * run key, and what the person should know about the service, or ''.
  */
-export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS): Promise<{ key: string; note: string }> {
+export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS, selection: Selection = 'coverage'): Promise<{ key: string; note: string }> {
   const latest = await latestCanary()
   return withCanaryLock(async () => {
     const note = await serve(latest)
-    const started = await call('/api/runs', { method: 'POST', body: JSON.stringify({ yaml: declaration(question, targetPapers), name, brief: question }) })
+    const started = await call('/api/runs', { method: 'POST', body: JSON.stringify({ yaml: declaration(question, targetPapers, selection), name, brief: question }) })
     if (!started?.key) throw new Error('Canary did not return a run key')
     return { key: String(started.key), note }
   })
@@ -168,9 +185,13 @@ export async function submitReview(question: string, name: string, targetPapers 
  * end time. Whether it answered is Canary's own verdict, whatever its status says of the coverage target (a review that
  * answered from fewer papers than its target is "partial").
  */
-export async function reviewRun(key: string): Promise<{ status: string; ended: boolean; answered: boolean; covered: number | null }> {
+export async function reviewRun(key: string): Promise<{ status: string; ended: boolean; answered: boolean; covered: number | null; canResume: boolean; canResumeFinalization: boolean }> {
   const run = await call(`/api/runs/${encodeURIComponent(key)}`)
-  return { status: String(run.status ?? ''), ended: run.live === false, answered: run.answered === true, covered: run.papers_covered ?? null }
+  return {
+    status: String(run.status ?? ''), ended: run.live === false, answered: run.answered === true, covered: run.papers_covered ?? null, canResume: run.can_resume === true,
+    // A finalization that was interrupted or ran out of time; one a person cancelled stays cancelled.
+    canResumeFinalization: run.can_resume_finalization === true && run.status !== 'cancelled',
+  }
 }
 
 export async function reviewBundle(key: string): Promise<any> {
@@ -208,15 +229,36 @@ export async function reviewRecords(key: string): Promise<ReviewRecords> {
   return { methods, title, unavailable }
 }
 
-/** Wait for a Canary run to end, riding out a service that stops answering for a while: how it ended, and whether it answered. */
-export async function awaitReview(key: string, onPoll: (covered: number | null) => void = () => {}): Promise<{ status: string; answered: boolean }> {
+/** A finalization that fails again from its checkpoint is not resumed for ever: after this many, the run has ended as it stands. */
+const FINALIZATION_RESUMES = 3
+
+/**
+ * Wait for a Canary run to end, riding out a service that stops answering for a while: how it ended, and whether it
+ * answered. A run Canary paused when model use ran out (a budget stop) has not ended: Canary keeps its saved position,
+ * and it is resumed from there, as often as it pauses. Nor has a run whose finalization was interrupted or ran out of
+ * time: Canary keeps its checkpoint, and the finalization is resumed from there.
+ */
+export async function awaitReview(key: string, onPoll: (covered: number | null) => void = () => {}, onResume: (stopped: 'budget' | 'finalization') => void = () => {}): Promise<{ status: string; answered: boolean }> {
   let errors = 0
+  let finalizations = 0
   for (;;) {
     try {
       const run = await reviewRun(key)
       errors = 0
       onPoll(run.covered)
-      if (run.ended) return { status: run.status, answered: run.answered }
+      const route = run.canResume ? 'resume' : run.canResumeFinalization && finalizations < FINALIZATION_RESUMES ? 'resume-finalization' : null
+      if (route) {
+        // Canary resumes what it saved and takes an empty request for it. A run it refuses to resume has ended as it
+        // stands, and the review starts again as before; a service that does not answer is waited out.
+        try {
+          await call(`/api/runs/${encodeURIComponent(key)}/${route}`, { method: 'POST', body: '{}' })
+        } catch (error) {
+          if (String((error as Error)?.message).startsWith('Canary /api/')) return { status: run.status, answered: run.answered }
+          throw error
+        }
+        if (route === 'resume-finalization') finalizations++
+        onResume(route === 'resume' ? 'budget' : 'finalization')
+      } else if (run.ended) return { status: run.status, answered: run.answered }
     } catch (error) {
       if (++errors > 30) throw error
       // The service comes back only on the copy galley's record says it ran, while that is still the copy installed: a
@@ -372,6 +414,7 @@ export function importReview(paper: Paper, data: any, bundlePath: string, record
     lit.included.push({ workId: work.id, role, reason: tidy(String(ref.review?.reason ?? '')) })
   }
   lit.stopping = tidy(String(coverage.stopping_reason ?? ''))
+  lit.selection = screenedAll(data) ? 'screen_all' : 'coverage'
   const eligibility = net.eligibility ?? {}
   lit.status = 'done'
   lit.finishedAt = new Date().toISOString()
@@ -555,6 +598,14 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 /** A source as a reader knows it, by the name its record gives it. */
 const SOURCES: Record<string, string> = { openalex: 'OpenAlex' }
 
+/** How the run chose its records, as it recorded the method (screen-all, coverage-guided), else as it was declared. */
+function selectionOf(data: any): string {
+  const research = data?.research ?? {}
+  const coverage = research.coverage ?? research.answer?.coverage ?? {}
+  return String(coverage.selection_method ?? research.run?.selection_method ?? data?.bundle?.specification?.resolved?.retrieval?.selection ?? '')
+}
+const screenedAll = (data: any) => /screen[-_ ]?all/i.test(selectionOf(data))
+
 /**
  * What the review cannot claim about how it was done, each taken from what its run recorded: the sources it searched,
  * the full texts it could read, who screened, how it chose its records, why it stopped and which searches were cut
@@ -581,8 +632,11 @@ function processLimits(data: any, lit: LiteratureReview): string[] {
   if (openOnly) limits.push(`It read only publications with an open-access full text, so work without an open copy is not included${unread ? `; of the publications it sought in full, ${shown(unread)} could not be read` : ''}.`)
   else if (unread) limits.push(`Of the publications it sought in full, ${shown(unread)} could not be read.`)
   if (lit.models?.research) limits.push(`One model screened the records and extracted the findings, rather than people working independently, and ${lit.models.audit === lit.models.research ? 'the same model audited each finding in a separate session' : 'a second model audited each finding'}.`)
-  const selection = String(coverage.selection_method ?? run.selection_method ?? declared.selection ?? '')
-  if (selection && !/screen[-_ ]?all/i.test(selection)) limits.push('It screened the records that covered most of its question rather than every record its searches found, so it does not claim complete recall.')
+  if (selectionOf(data) && !screenedAll(data)) limits.push('It screened the records that covered most of its question rather than every record its searches found, so it does not claim complete recall.')
+  // A review set to screen every record still screens only what its searches retrieved (searches cut off before their
+  // last page are said below), and says how many of those it left unscreened when it ended.
+  const unscreened = Number(run.screen_all_incomplete?.unscreened) || 0
+  if (screenedAll(data) && unscreened) limits.push(`It was set to screen every record its searches retrieved, but ${thousands(unscreened)} of them were left unscreened when it ended, so it does not claim complete recall of what its searches found.`)
   if (lit.stopping) limits.push(`It stopped screening by the rule it recorded: ${sentence(lit.stopping)}`)
   const target = Number(coverage.target_papers ?? run.minimum_papers ?? run.target_papers ?? declared.target_papers)
   const scarcity = tidy(String(coverage.scarcity_statement ?? ''))
@@ -633,8 +687,10 @@ Search queries: ${lit.protocol.queries.map((q) => `"${q}"`).join('; ')}
 Eligible as core studies: ${lit.protocol.eligibility.core}
 Eligible as supporting studies: ${lit.protocol.eligibility.supporting}
 Excluded: ${lit.protocol.eligibility.exclusion}
-How it was done: the search was planned from the question; records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on; ${auditor(lit)} audited every finding against those passages.
-Why the search stopped: ${endedBy(lit) || lit.stopping || 'a coverage rule, not exhaustion'}
+How it was done: the search was planned from the question; ${lit.selection === 'screen_all'
+    ? 'every record the searches retrieved (by default 5 pages of 200 records per query in each search round) was screened by title and abstract, and every record included was read in full, by one model'
+    : 'records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model'}, which extracted each finding with the verbatim passages it rests on; ${auditor(lit)} audited every finding against those passages.
+Why the search stopped: ${endedBy(lit) || lit.stopping || (lit.selection === 'screen_all' ? 'no reason recorded; it was set to screen every record its searches retrieved' : 'a coverage rule, not exhaustion')}
 ${limits}
 Appendix: the paper's appendix gives ${lit.methods ? 'the review\'s methods as Canary recorded them (its protocol, each search as run, the flow of records with a figure, who carried out each step and the software of each automated step)' : 'the full protocol, how the records were narrowed (with a figure), every query'} and every included publication, each in the references.
 Where the studies disagree: ${lit.contradictions?.join(' | ') || 'none recorded'}
@@ -804,12 +860,11 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   // Each publication with its role. The screening's reasons are its working notes, written for the review, and stay out.
   const rows = [...included].sort((a, b) => order(a.role) - order(b.role)).map((i) => `| ${cite(i.workId)} | ${i.role} |`)
   const publications = rows.length ? `**The ${rows.length} included publications.** Table ${numbers.table + 1} lists them. Core studies answer the question directly; supporting studies inform it.\n\n| Publication | Role |\n|:-----------------------|:---------|\n${rows.join('\n')}\n\n: The publications the review included.` : ''
-  // What the review is, plainly: a systematic review only as Canary's draft title is one; otherwise it screened the
-  // records that cover most of its question, so it is not a systematic review in the formal sense, however much the
-  // paper rests on it, and Canary's record says what is unfinished.
+  // What the review is, plainly: a systematic review only as Canary's draft title is one; otherwise not one in the formal
+  // sense, however much the paper rests on it, with how it chose its records and what Canary's record shows unfinished.
   const kind = systematicReview(lit)
     ? `It is ${reviewKind(lit)}${lit.title?.text ? `; Canary's draft title of it is "${md(lit.title.text)}"` : ''}.`
-    : `It is a targeted review, not a systematic review in the formal sense: it screened the records that covered most of its question rather than every record its searches found${lit.stopping || endedBy(lit) ? ', and stopped by the rule given below' : ''}.`
+    : `It is a targeted review, not a systematic review in the formal sense: it ${howScreened(lit)}${lit.stopping || endedBy(lit) ? ', and stopped by the rule given below' : ''}.`
   const unfinished = !systematicReview(lit) && lit.title?.unfinished.length ? `Canary's record of the review shows this work unfinished:\n\n${lit.title.unfinished.map((line) => `- ${md(line)}`).join('\n')}` : ''
   if (!lit.methods) {
     return [

@@ -394,6 +394,21 @@ export interface LiteratureReview {
   caveats?: string[]
   /** The ledger claims the review contributed. */
   claimIds?: string[]
+  /** A paper that is the review: its one-line description, as the author's model drafted it with the question, and that model. */
+  description?: string
+  descriptionBy?: string
+  /** How the review chose the records it screened, as its run recorded it: by coverage, or every record its searches retrieved. */
+  selection?: 'coverage' | 'screen_all'
+  /**
+   * The review's declarations as galley last recorded them in Canary: what Canary took (each with its entry), refused,
+   * or could not be sent; whether the review had finished, when Canary gives its methods appendix; and the flags that
+   * appendix raised on each one it holds.
+   */
+  declared?: {
+    key: string; fingerprint: string; at: string; recorded: string[]; entries?: Record<string, string>
+    refused: { field: string; status: number; error: string }[]; unrecorded?: string
+    finished?: boolean; flags?: Record<string, string>
+  }
   /** For a paper that is the review: what it prints of Canary's study table, syntheses and their judgements (studies.ts). */
   records?: ReviewRecords
 }

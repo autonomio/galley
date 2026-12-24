@@ -73,6 +73,23 @@ const STANCES: [string, string, string, string][] = [
 ]
 const DATASET = /\.(csv|tsv|json|xlsx)$/i
 
+/** What a paper that is the review declares for its PRISMA checklist, each with the hint its field gives. */
+type ReviewDeclaration = 'reviewDescription' | 'registration' | 'protocol' | 'amendments' | 'funderRole' | 'interestManagement' | 'forms' | 'extractedData' | 'analysisData' | 'analyticCode' | 'otherMaterials'
+const REVIEW_DECLARATIONS: [ReviewDeclaration, string][] = [
+  ['reviewDescription', 'Review description: its subject in one line, as in a title'],
+  ['registration', 'Registration: registry and number, or not registered'],
+  ['protocol', 'Protocol: link, or not prepared'],
+  ['amendments', 'Amendments to the registration or protocol and why, or none'],
+  ['funderRole', 'Role of the funders and sponsors, or none'],
+  ['interestManagement', 'How competing interests were managed, or none'],
+  ['forms', 'Data collection forms: HTTPS link, on request from a contact, or not available'],
+  ['extractedData', 'Data extracted from the studies: HTTPS link, on request from a contact, or not available'],
+  ['analysisData', 'Data used for the analyses: HTTPS link, on request from a contact, or not available'],
+  ['analyticCode', 'Analytic code: HTTPS link, on request from a contact, or not available'],
+  ['otherMaterials', 'Other materials: HTTPS link, on request from a contact, or not available'],
+]
+const REVIEW_OPTIONS = { screenAll: false, ...Object.fromEntries(REVIEW_DECLARATIONS.map(([key]) => [key, ''])) as Record<ReviewDeclaration, string> }
+
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: (Node | string | null | false | undefined)[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
   for (const [key, value] of Object.entries(props)) {
@@ -143,7 +160,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
   let settingsShown = false
   let step = 0
   let context: Context | null = null
-  const settings = { mode: '' as '' | 'paper' | 'thesis', stance: '' as '' | 'extend' | 'contest' | 'reframe', author: '', affiliation: '', funding: '', competingInterests: '', acknowledgements: '', venue: 'preprint (arXiv)', words: 7000, rounds: 2, dial: 'autonomous', citations: 'auto', literatureReview: false, reviewRole: 'supporting', simulation: false, simulationRole: 'supporting', webSources: true, families: [...FAMILY_ORDER] }
+  const settings = { mode: '' as '' | 'paper' | 'thesis', stance: '' as '' | 'extend' | 'contest' | 'reframe', author: '', affiliation: '', funding: '', competingInterests: '', acknowledgements: '', venue: 'preprint (arXiv)', words: 7000, rounds: 2, dial: 'autonomous', citations: 'auto', literatureReview: false, reviewRole: 'supporting', simulation: false, simulationRole: 'supporting', webSources: true, families: [...FAMILY_ORDER], ...REVIEW_OPTIONS }
 
   const dialog = h('dialog', { class: 'gw', 'aria-labelledby': 'gw-title' })
   const trail = h('ol', { class: 'gw-trail' })
@@ -546,6 +563,18 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       el.addEventListener('input', () => { settings[key] = el.value })
       return el
     }
+    const reviewLine = (key: ReviewDeclaration, placeholder: string) => {
+      const el = h('input', { class: 'gw-input', value: settings[key], placeholder, 'aria-label': placeholder })
+      el.addEventListener('input', () => { settings[key] = el.value })
+      return el
+    }
+    // A paper that is the review: how far Canary screens, and what its PRISMA checklist asks the authors to declare.
+    const reviewPaper = settings.literatureReview && settings.reviewRole === 'load-bearing' && softwareRole !== 'introduction' && !onlyModel
+    const screenAll = (() => {
+      const box = h('input', { type: 'checkbox', checked: settings.screenAll })
+      box.addEventListener('change', () => { settings.screenAll = box.checked; render() })
+      return h('label', { class: 'gw-choice' }, box, h('span', {}, h('span', { class: 'gw-choice-label', text: 'Screen every record' }), h('span', { class: 'gw-help', text: 'Canary screens every record its searches retrieve, by default 5 pages of 200 records per query in each search round, and reads every one it includes in full, so the paper target no longer ends the review. A targeted review takes about an hour; this takes several hours and several times the model use. If model use runs out, galley resumes the review where it stopped.' })))
+    })()
     const seats = context?.choices ? modelPlan()!.seats : dealSeats(context, settings.families)
     const seatRow = (seat: string, s?: Seat) => h('tr', {}, h('th', { text: seat }), h('td', { text: s?.name ?? '—' }), h('td', { class: 'gw-mono', text: s?.model ?? '' }))
     const familyBox = (f: Seat) => {
@@ -571,6 +600,10 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       field('Venue', h('span', {}, input('venue', 'Venue', 'gw-venues'), h('datalist', { id: 'gw-venues' }, ...['preprint (arXiv)', 'preprint (bioRxiv)', 'preprint (medRxiv)', 'preprint (SSRN)', 'preprint (EdArXiv)', 'journal article'].map((v) => h('option', { value: v })))), 'Shapes the outline and how the referees read the paper.'),
       field('Length', segmented([3000, 5000, 7000, 9000].map((w) => [`${n(w)} words`, w] as [string, number]), settings.words, (v) => { settings.words = v; render() }, 'Length')),
       field('Also include', h('div', { class: 'gw-choices' }, onlyModel ? h('p', { class: 'gw-help', text: 'No literature review: the paper\'s sources are only its world model\'s.' }) : toggle('literatureReview', 'Literature review (targeted)', `Canary screens the records that cover most of the question, reads at least ${context?.review?.papers ?? 50} full papers, and stops by a recorded rule. It does not screen every record its searches find. It searches OpenAlex, and every finding is audited in a separate session against the passages it rests on.`, 'A review section after the introduction, beside the paper\'s own contribution; it runs alongside the other steps.', 'The paper is the literature review: its thesis and contribution are what the review establishes, it states the review\'s limits, and the plan waits for the review to finish.'), toggle('simulation', 'Monte Carlo simulation', 'The author designs the simulation the argument needs (plain, correlated or sequential Monte Carlo) and galley runs it on this machine; every simulated number in the paper is filled in from the run.', 'Its results support the paper\'s own contribution where they help.', 'The paper\'s thesis rests on what the simulation shows: its contribution claims are claims about the results, and the paper is built around the model.'))),
+      ...(reviewPaper ? [
+        field('Screening', h('div', { class: 'gw-choices' }, screenAll)),
+        field('Review declarations', h('div', { class: 'gw-stack' }, ...REVIEW_DECLARATIONS.map(([key, placeholder]) => reviewLine(key, placeholder))), 'What the PRISMA checklist asks of a review. Each is recorded in Canary as the first author\'s statement and printed in the paper as you write it; Canary drafts the review\'s title from the description. Left empty, it stays on the sign-off sheet, and galley\'s draft of the description is only its proposal.'),
+      ] : []),
       field('Review', segmented([['1 round', 1], ['2 rounds', 2]], settings.rounds, (v) => { settings.rounds = v; render() }, 'Referee rounds'), `Four referee seats a round: ${context?.referees.join(', ') ?? 'methods, field, citations, editor'}, from the families that did not write the text. About 50 min a round.`),
       field('Your part', choice('dial', [
         ['autonomous', 'Autonomous', 'Nothing waits for you. You review the finished paper.'],
@@ -636,6 +669,8 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
     const reviewRole = softwareRole === 'introduction' ? 'supporting' : settings.reviewRole
     const searches = context?.openalexKey ? 'two' : 'one'
     const onlyModel = !!worldModel?.only
+    // Screening every record is for a paper that is the review; its time is several hours, not a fixed number.
+    const everyRecord = settings.literatureReview && !onlyModel && reviewRole === 'load-bearing' && settings.screenAll
     // A step that runs alongside the others shows its own time but adds little to the whole.
     const plan: [string, string, string, number | null, boolean?][] = [
       ['Read your seed', 'claims, concern, contribution and host field', m('author'), 1],
@@ -643,7 +678,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       ...(subject ? [[softwareRole === 'instrument' ? 'Use as an instrument' : 'Introduce our software', `${subject.name} · ${subject.commit.slice(0, 12)} · ${softwareRole === 'instrument' ? 'capture study results' : 'run validation, benchmarks and profiling'}`, `${m('author')} · this machine`, null] as [string, string, string, null]] : []),
       ['Place the idea', onlyModel ? '7 searches of the world model: closest work, bottleneck, consensus' : `7 literature searches${worldModel ? ' of the world model, then' : ''} through Canary: closest work, bottleneck, consensus`, m('checker'), 3],
       ['Challenge the idea', 'seven impact factors; three directions; one chosen', `${m('challenger')} · ${m('checker')}`, 10],
-      ...(settings.literatureReview && !onlyModel ? [['Literature review (targeted)', `Canary: search plan, screening, at least ${context?.review?.papers ?? 50} full papers read, every finding audited without a fixed time limit; ${reviewRole === 'load-bearing' ? 'the paper\'s main contribution, so the plan waits for it' : 'alongside the steps below'}`, `${context?.review?.research ?? 'gpt-6.1-sol'} research · ${context?.review?.audit ?? 'gpt-6.1-sol'} audit`, 40, reviewRole !== 'load-bearing'] as [string, string, string, number, boolean]] : []),
+      ...(settings.literatureReview && !onlyModel ? [['Literature review (targeted)', `Canary: search plan, ${everyRecord ? 'every retrieved record screened (by default 5 pages of 200 per query in each search round), every included record read in full' : `screening, at least ${context?.review?.papers ?? 50} full papers read`}, every finding audited without a fixed time limit; ${reviewRole === 'load-bearing' ? 'the paper\'s main contribution, so the plan waits for it' : 'alongside the steps below'}`, `${context?.review?.research ?? 'gpt-6.1-sol'} research · ${context?.review?.audit ?? 'gpt-6.1-sol'} audit`, everyRecord ? null : 40, reviewRole !== 'load-bearing'] as [string, string, string, number | null, boolean]] : []),
       ...(datasets.length ? [['Measure your data', 'the analyses the claims need, computed on this machine', `${m('author')} · this machine`, 3] as [string, string, string, number]] : []),
       ...(settings.simulation ? [['Simulate', `the author writes the Monte Carlo model and the basis of every input; galley runs it on this machine${simulationRole === 'load-bearing' ? '; the paper\'s main contribution rests on it' : ''}`, `${m('author')} · this machine`, 5] as [string, string, string, number]] : []),
       ['Plan and outline', 'thesis, claims, sections, figures', m('author'), 8],
@@ -668,7 +703,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       h('ol', { class: 'gw-plan' }, ...plan.map(([what, detail, who, mins]) => h('li', {},
         h('span', { class: 'gw-plan-what' }, h('strong', { text: what }), h('span', { class: 'gw-help', text: detail }), h('span', { class: 'gw-mono gw-plan-who', text: who })),
         mins === null ? null : h('span', { class: 'gw-mono gw-plan-time', text: minutes(mins) })))),
-      h('p', { class: 'gw-facts' }, 'About ', h('strong', { text: minutes(Math.max(60, total)) }), ` for ${n(settings.words)} words${subject ? ', plus software evaluation time' : ''}. Nothing needs you until the paper is ready${settings.dial === 'autonomous' && settings.citations === 'auto' ? '' : ', except the choices you asked for'}.`),
+      h('p', { class: 'gw-facts' }, 'About ', h('strong', { text: minutes(Math.max(60, total)) }), ` for ${n(settings.words)} words${subject ? ', plus software evaluation time' : ''}${everyRecord ? ', plus several hours to screen every record' : ''}. Nothing needs you until the paper is ready${settings.dial === 'autonomous' && settings.citations === 'auto' ? '' : ', except the choices you asked for'}.`),
       h('div', { class: 'gw-box' }, h('div', { class: 'gw-label', text: 'What leaves this machine' }), h('dl', { class: 'gw-leaves' }, ...leaves.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]))),
       h('p', { class: 'gw-note', text: 'Starting moves your seed into the paper\'s settings and turns this document into the paper. It grows here, every referee finding becomes a thread under its passage, and you can edit and comment while the team works.' }),
     ]
@@ -802,7 +837,9 @@ interface StatusData {
   mode?: 'paper' | 'thesis'
   stance?: string
   thesis?: { statement: string; passes: boolean | null; searched?: number | null; testOff?: boolean } | null
-  settings: { literatureReview: boolean | string; simulation: boolean | string; rounds: number; words: number; venue: string; authors: string[]; materials: string[]; families?: string[]; availableFamilies?: string[]; seats?: Record<string, string> }
+  settings: { literatureReview: boolean | string; simulation: boolean | string; rounds: number; words: number; venue: string; authors: string[]; materials: string[]; families?: string[]; availableFamilies?: string[]; seats?: Record<string, string>
+    /** A paper that is the review: whether Canary screens every record, and which of its PRISMA declarations are made. */
+    screenAll?: boolean; reviewDeclarations?: { made: string[]; missing: string[] } }
 }
 
 const clock = (iso: string | Date) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -818,6 +855,10 @@ function settingRows(d: StatusData): [string, string][] {
   }
   return [
     ['Literature review (targeted)', part(d.settings.literatureReview)],
+    ...(d.settings.reviewDeclarations ? [
+      ['Screening', d.settings.screenAll ? 'every record its searches retrieve' : 'targeted'],
+      ['Review declarations', d.settings.reviewDeclarations.missing.length ? `${d.settings.reviewDeclarations.made.length} made; still to declare: ${d.settings.reviewDeclarations.missing.join(', ')}` : 'all made'],
+    ] as [string, string][] : []),
     ['Simulation', part(d.settings.simulation)],
     ['Length', `${d.settings.words.toLocaleString('en-US')} words · ${d.settings.rounds} referee round${d.settings.rounds === 1 ? '' : 's'} · ${d.settings.venue}`],
     ['Authors', d.settings.authors.join('; ') || 'not set'],
