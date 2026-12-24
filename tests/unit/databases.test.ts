@@ -78,4 +78,22 @@ describe('extracting from a database', () => {
     expect(readFileSync(paper.path(paper.config.materials![0].file!), 'utf8')).toContain('3623949')
   })
 
+  it('never runs an extract against a database it does not name', async () => {
+    const unit = (id: string, name: string) => ({ id, name, materials: [], producedBy: 'others' as const, private: true, connection: name, database: name, schemaFile: `materials/${id}-schema.json` })
+    for (const name of ['origo', 'trades']) saveConnection({ name, kind: 'clickhouse', via: 'http', url: `http://${name}.example.org:8123`, database: name })
+    const paper = Paper.create(join(dir, 'p'), 'seed', { datasets: [unit('D1', 'origo'), unit('D2', 'trades')] })
+    mkdirSync(paper.path('materials'), { recursive: true })
+    for (const id of ['D1', 'D2']) writeFileSync(paper.path('materials', `${id}-schema.json`), JSON.stringify({ database: id, tables: [] }))
+    paper.state.analysis = { field: '', conventions: [], preparation: [], plan: [], mode: 'code', reviewed: { family: 'gpt', notes: [] } }
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => { urls.push(url); return new Response('"n"\n1\n') }))
+    const answers = [{ extracts: [{ id: 'E1', database: 'D9', purpose: 'p', sql: 'SELECT 1 AS n' }] }, { extracts: [{ id: 'E1', database: 'D2', purpose: 'p', sql: 'SELECT 1 AS n' }] }]
+    const prompts: string[] = []
+    paper.ask = (async (options: { prompt: string }) => { prompts.push(options.prompt); return answers.shift() }) as Paper['ask']
+    await extractData.ready(paper)[0].run()
+
+    expect(prompts[1]).toContain('E1: it names the database "D9", which this paper does not have; name one of D1, D2')
+    expect(paper.state.analysis!.extracts!.map((e) => [e.id, e.database, e.ok])).toEqual([['E1', 'D2', true]])
+    expect(urls.map((u) => new URL(u).host)).toEqual(['trades.example.org:8123'])
+  })
 })
