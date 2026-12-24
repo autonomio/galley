@@ -12,6 +12,7 @@ import { activeClaims, briefBlock, citableKeys, claimsBlock, keyFor, live, manus
 import { verifyCitationsSettled } from './truth.js'
 import { awaitsReview } from './front.js'
 import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES, reviewName } from '../literature.js'
+import { keepQuotes, refreshChecklist, reviewAbstract } from '../prisma.js'
 import { simulationSeries } from '../simulations.js'
 import { fillPlaceholders, productionRecord, promptRecord } from '../record.js'
 import { chartCatalog, panelLabels } from '../charts.js'
@@ -337,6 +338,9 @@ export const frame: Behavior = {
     return [{
       key: 'frame:paper', label: 'title, abstract and keywords',
       run: async () => {
+        // A paper that is the literature review writes its abstract to PRISMA 2020 for Abstracts, from Canary's checklist.
+        await refreshChecklist(paper)
+        const review = reviewAbstract(paper)
         const reply = await paper.ask<any>({
           behavior: 'frame', target: 'paper', seat: 'author', family: seatFamily(paper, 'author'),
           prompt: `${HOUSE}
@@ -344,19 +348,20 @@ export const frame: Behavior = {
 ${STYLE}
 
 Write the frame of this manuscript.
-- title: at most 15 words, specific, carrying the paper's noun if it has one; no colon-subtitle unless the field expects it.
-- abstract: 150 to 250 words, one paragraph, no citations: the problem, what the paper contributes, how the contribution is supported, and what it opens. State only what the manuscript states. ${FRAME_NUMBERS}
-- keywords: 5 to 7.
+- title: at most 15 words, specific, carrying the paper's noun if it has one; no colon-subtitle unless the field expects it.${review?.title ? ` ${review.title}` : ''}
+- abstract: ${review?.rule ?? `150 to 250 words, one paragraph, no citations: the problem, what the paper contributes, how the contribution is supported, and what it opens. State only what the manuscript states. ${FRAME_NUMBERS}`}
+- keywords: 5 to 7.${review ? `\n- items: ${review.items}` : ''}
 
-${placeholderGuide()}
+${placeholderGuide()}${review ? `\n\n${review.record}` : ''}
 
 ${briefBlock(paper)}
 
 MANUSCRIPT:
 ${manuscriptBlock(paper, false)}`,
-          schema: obj({ title: str(), abstract: str(), keywords: arr(str()) }),
+          schema: obj({ title: str(), abstract: str(), keywords: arr(str()), ...(review ? { items: review.schema } : {}) }),
         })
         s.frame = { title: reply.title, abstract: reply.abstract, keywords: reply.keywords ?? [], limitations: '', opens: '' }
+        if (review) keepQuotes(paper, reply.items)
         paper.save()
       },
     }]

@@ -11,6 +11,8 @@ import { blockText, type PrintedBlock } from './blocks.js'
 import { canaryPort, canaryPython, canaryService, installedCanary, latestCanary, openalexKey, withCanaryLock } from './evidence.js'
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
+import { prismaPart } from './prisma.js'
+import { PARTLY } from './prisma-marks.js'
 import { studiesBlock } from './studies.js'
 import type { Citation, Claim, FlowCount, LiteratureReview, MethodsSection, RecordFlow, Section, Work } from './types.js'
 
@@ -474,7 +476,10 @@ export function importReview(paper: Paper, data: any, bundlePath: string, record
  */
 export const CANARY_RECORD = {
   routes: { methods: 'prisma/methods', checklist: 'prisma/checklist' },
-  parts: { searches: 'Searches', outcomes: 'Full-text outcomes', roles: 'Reviewer roles', automation: 'Automation and checks', flow: 'Record flow' },
+  parts: {
+    searches: 'Searches', outcomes: 'Full-text outcomes', roles: 'Reviewer roles', automation: 'Automation and checks', flow: 'Record flow',
+    protocol: 'Original protocol', retained: 'Earliest retained protocol', amendment: 'Protocol amendment', registration: 'Protocol registration',
+  },
   /**
    * Parts the paper prints elsewhere or not at all: each screening decision, record by record (a working record, kept
    * whole in canary/methods-appendix.json); the eligibility rules, which the appendix gives from the same records; the
@@ -497,6 +502,8 @@ export const CANARY_RECORD = {
   search: {
     round: ' · Round ', noTerms: 'Search terms were not recorded.', proposed: 'Proposed in ', filters: 'Filters: ', submitted: 'Submitted as: ',
     first: 'First search: ', last: 'Last search: ',
+    /** An entry of the searches that is not a round: a limitation of how the records were selected, as the run recorded it. */
+    limitation: 'Recorded limitation',
   },
 } as const
 const FLOW_COUNTS = CANARY_RECORD.flowCounts
@@ -530,6 +537,34 @@ function recordFlow(flow: any): RecordFlow | undefined {
 
 /** Parts of Canary's methods appendix the paper prints elsewhere or not at all. */
 const ELSEWHERE = new Set<string>(CANARY_RECORD.elsewhere)
+
+/**
+ * The PRISMA 2020 elements each part of Canary's methods appendix states. Canary 0.36.5's checklist answers 6:1, 6:3,
+ * 8:1, 8:5, 9:1, 9:3, 16a:1, 16a:3 and 16b:1 from these same parts (prisma_records.py: its evidence for them is under
+ * /methods); the rest it answers from the run's records the part prints (prisma.py, disclosures.py): each search with
+ * its query as run, and any citation search (7:1, 6:8); the run's recorded limitations of how it selected the records,
+ * printed with the searches (23c:1); how the research session's software selected the studies (8:4, with the
+ * selection method of the record flow); the protocol's outcomes with their units, time points and effect measures
+ * (10a:1, 12:1); its registration (24a:1); and each amendment (24c:1). Some it prints only in part: each search names
+ * its database, not the fields Canary searched in it (6:2), and the protocol names its other variables, which the
+ * table of studies does not report study by study (10b:1). Where the protocol can be read (24b:1) is the authors'
+ * declaration, printed with the paper's declarations.
+ */
+const METHODS_ANSWERS: Record<string, string[]> = {
+  [CANARY_RECORD.parts.searches]: ['6:1', `6:2${PARTLY}`, '6:3', '6:8', '7:1'],
+  [CANARY_RECORD.parts.outcomes]: ['16a:3', '16b:1'],
+  [CANARY_RECORD.parts.roles]: ['8:1', '9:1'],
+  [CANARY_RECORD.parts.automation]: ['8:4', '8:5', '9:3'],
+  [CANARY_RECORD.parts.protocol]: ['10a:1', `10b:1${PARTLY}`, '12:1'],
+  [CANARY_RECORD.parts.retained]: ['10a:1', `10b:1${PARTLY}`, '12:1'],
+  [CANARY_RECORD.parts.registration]: ['24a:1'],
+}
+const methodsAnswers = (section: MethodsSection): string[] => [
+  ...METHODS_ANSWERS[section.title] ?? (section.title.startsWith(`${CANARY_RECORD.parts.amendment} `) ? ['24c:1'] : []),
+  ...(section.title === CANARY_RECORD.parts.searches && section.entries.some((e) => e.label === CANARY_RECORD.search.limitation) ? ['23c:1'] : []),
+]
+/** The record flow's figure and count table: its counts (16a:1), with an update's split (16a:2) and who excluded (16a:3). */
+const FLOW_ANSWERS = ['16a:1', '16a:2', '16a:3']
 /** Canary's part of its appendix that counts the records, which the paper draws as the figure and its table. */
 const FLOW_PART = CANARY_RECORD.parts.flow
 
@@ -868,18 +903,18 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   const unfinished = !systematicReview(lit) && lit.title?.unfinished.length ? `Canary's record of the review shows this work unfinished:\n\n${lit.title.unfinished.map((line) => `- ${md(line)}`).join('\n')}` : ''
   if (!lit.methods) {
     return [
-      `The literature review reported in this paper searched OpenAlex on ${lit.searchedOn}. ${kind} This appendix gives its protocol, how its records were narrowed, every query it ran and every publication it included, so that it can be checked and repeated.`,
+      prismaPart(paper, ['6:1'], `The literature review reported in this paper searched OpenAlex on ${lit.searchedOn}. ${kind} This appendix gives its protocol, how its records were narrowed, every query it ran and every publication it included, so that it can be checked and repeated.`),
       unfinished,
-      part('review-question'),
-      `**Source.** OpenAlex: titles, abstracts and indexed full text, limited to publications with an open-access full text.`,
-      part('review-eligibility'),
-      `**Screening, reading and audit.** Records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on. ${auditor(lit).replace(/^\w/, (c) => c.toUpperCase())} audited every finding against those passages.`,
+      prismaPart(paper, ['4:1'], part('review-question')),
+      prismaPart(paper, ['6:2', '7:2'], `**Source.** OpenAlex: titles, abstracts and indexed full text, limited to publications with an open-access full text.`),
+      prismaPart(paper, ['5:1'], part('review-eligibility')),
+      prismaPart(paper, ['8:1', '8:4', '9:1', '9:3'], `**Screening, reading and audit.** Records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on. ${auditor(lit).replace(/^\w/, (c) => c.toUpperCase())} audited every finding against those passages.`),
       part('review-stopping'),
-      narrowed(c, flowFigure, numbers),
-      `**The ${lit.protocol.queries.length} queries.**\n\n${lit.protocol.queries.map((q, i) => `${i + 1}. ${q}`).join('\n')}`,
+      narrowed(paper, c, flowFigure, numbers),
+      prismaPart(paper, ['7:1'], `**The ${lit.protocol.queries.length} queries.**\n\n${lit.protocol.queries.map((q, i) => `${i + 1}. ${q}`).join('\n')}`),
       // A review read without Canary's methods appendix says what that leaves out, rather than leaving it out silently.
       '**Not in the review\'s record.** Canary\'s methods appendix is not part of this review\'s record, so this appendix does not give each search as run, the record flow, who carried out each step of the review, or the software, model and prompt of each automated step and the evaluation that covers it.',
-      publications,
+      prismaPart(paper, ['17:1'], publications),
     ].filter(Boolean).join('\n\n')
   }
   // Canary's parts in its order, with the record flow after the searches whose records it counts.
@@ -890,30 +925,31 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   const missing = lit.methods.missing
   // Canary's whole record, each request as submitted included, goes with the paper in its evidence package.
   const kept = lit.methods.file && existsSync(paper.path(lit.methods.file)) ? lit.methods.file : undefined
-  const printed = (section: MethodsSection) => section.title === CANARY_RECORD.parts.searches ? searchesPart(section, kept) : methodsPart(section)
+  // Each part says which PRISMA 2020 entries it states, for the checklist a paper that is the review ships (prisma.ts).
+  const printed = (section: MethodsSection) => prismaPart(paper, methodsAnswers(section), section.title === CANARY_RECORD.parts.searches ? searchesPart(section, kept) : methodsPart(section))
   return [
     `The literature review reported in this paper was carried out with Canary${lit.searchedOn ? `, which began its searches on ${lit.searchedOn}` : ''}. ${kind} This appendix gives its question and eligibility, then its methods as Canary recorded them, in Canary's words, and every publication it included, so that it can be checked and repeated.`,
     unfinished,
-    part('review-question'),
-    part('review-eligibility'),
+    prismaPart(paper, ['4:1'], part('review-question')),
+    prismaPart(paper, ['5:1'], part('review-eligibility')),
     ...sections.slice(0, flowAt).map(printed),
     // A Canary that rebuilt no record flow: the records are counted from its totals, as before.
-    lit.flow ? flowAppendix(lit.flow, flowPart, flowFigure, numbers) : narrowed(c, flowFigure, numbers),
+    lit.flow ? flowAppendix(paper, lit.flow, flowPart, flowFigure, numbers) : narrowed(paper, c, flowFigure, numbers),
     part('review-stopping'),
     ...sections.slice(flowAt).map(printed),
     // A review saved before Canary recorded a part says so, rather than leaving it out silently.
     missing.length ? `**Not in the review's record.** Canary's record of this review does not include ${missing.length > 1 ? `${missing.slice(0, -1).join('; ')}; or ${missing.at(-1)}` : missing[0]}, so this appendix does not give ${missing.length > 1 ? 'them' : 'it'}.` : '',
-    publications,
+    prismaPart(paper, ['17:1'], publications),
   ].filter(Boolean).join('\n\n')
 }
 
 /** How the records were narrowed, from Canary's totals, for a review read without its record flow. */
-function narrowed(c: Counts, flowFigure: string | null, numbers: { figure: number; table: number }): string {
+function narrowed(paper: Paper, c: Counts, flowFigure: string | null, numbers: { figure: number; table: number }): string {
   return [
     // Each figure and table is referred to by the number it prints with.
     `**How the records were narrowed.** ${flowFigure ? `Figure ${numbers.figure} shows the flow of records, and Table ${numbers.table}` : `Table ${numbers.table}`} gives the count at each stage.`,
-    flowFigure ? `![How the review narrowed its records: ${shown(c.discovered)} found, ${shown(c.screened)} screened, ${shown(c.retrieved)} read in full, ${shown(c.reviewed)} included.](${flowFigure}){#fig-review-flow width=85%}` : '',
-    `| Stage | Records |\n|:---|---:|\n| Found by the searches | ${shown(c.discovered)} |\n| Chosen and screened by title and abstract | ${shown(c.screened)} |\n| Excluded on title and abstract | ${shown(excludedOnScreening(c))} |\n| Open-access full texts retrieved and read | ${shown(c.retrieved)} |\n| Excluded after reading the full text | ${shown(excludedOnReading(c))} |\n| Included | ${shown(c.reviewed)} (${c.core} core, ${c.supporting} supporting) |\n\n: Records at each stage of the review.`,
+    flowFigure ? prismaPart(paper, ['16a:1'], `![How the review narrowed its records: ${shown(c.discovered)} found, ${shown(c.screened)} screened, ${shown(c.retrieved)} read in full, ${shown(c.reviewed)} included.](${flowFigure}){#fig-review-flow width=85%}`) : '',
+    prismaPart(paper, ['16a:1'], `| Stage | Records |\n|:---|---:|\n| Found by the searches | ${shown(c.discovered)} |\n| Chosen and screened by title and abstract | ${shown(c.screened)} |\n| Excluded on title and abstract | ${shown(excludedOnScreening(c))} |\n| Open-access full texts retrieved and read | ${shown(c.retrieved)} |\n| Excluded after reading the full text | ${shown(excludedOnReading(c))} |\n| Included | ${shown(c.reviewed)} (${c.core} core, ${c.supporting} supporting) |\n\n: Records at each stage of the review.`),
   ].filter(Boolean).join('\n\n')
 }
 
@@ -922,7 +958,7 @@ function narrowed(c: Counts, flowFigure: string | null, numbers: { figure: numbe
  * computed here, then the rest of what Canary records of the flow (its template, what made it a draft, the selection
  * method and what ended the work).
  */
-function flowAppendix(flow: RecordFlow, section: MethodsSection, flowFigure: string | null, numbers: { figure: number; table: number }): string {
+function flowAppendix(paper: Paper, flow: RecordFlow, section: MethodsSection, flowFigure: string | null, numbers: { figure: number; table: number }): string {
   const draft = flow.final ? '' : ' Its stages disagree, so the flow is a draft.'
   const stages = new Set<string>()
   const rows = flow.table.map((r) => {
@@ -933,8 +969,9 @@ function flowAppendix(flow: RecordFlow, section: MethodsSection, flowFigure: str
   })
   return [
     `**${FLOW_PART}.** ${flowFigure ? `Figure ${numbers.figure} shows the flow of records, and Table ${numbers.table}` : `Table ${numbers.table}`} gives the count at each stage, as Canary rebuilt them from its saved searches and decisions${flow.template ? `, in the form of the ${md(flow.template)}` : ''}.${draft}`,
-    flowFigure ? `![The review's record flow, as Canary rebuilt it from its saved searches and decisions${flow.final ? '' : ' (a draft: its stages disagree)'}.](${flowFigure}){#fig-review-flow width=95%}` : '',
-    `| Stage | What is counted | Number |\n|:---|:---|---:|\n${rows.join('\n')}\n\n: Records at each stage of the review, as Canary's record flow gives them; the counts in italics are the side boxes of the figure${flow.final ? '' : ' (a draft: the stages disagree)'}.`,
-    section.entries.filter((e) => !(flow.template && e.label === CANARY_RECORD.flowEntries.template)).map(entryItem).join('\n'),
+    flowFigure ? prismaPart(paper, FLOW_ANSWERS, `![The review's record flow, as Canary rebuilt it from its saved searches and decisions${flow.final ? '' : ' (a draft: its stages disagree)'}.](${flowFigure}){#fig-review-flow width=95%}`) : '',
+    prismaPart(paper, FLOW_ANSWERS, `| Stage | What is counted | Number |\n|:---|:---|---:|\n${rows.join('\n')}\n\n: Records at each stage of the review, as Canary's record flow gives them; the counts in italics are the side boxes of the figure${flow.final ? '' : ' (a draft: the stages disagree)'}.`),
+    // Its entries give the selection method, which with the software that ran it says how automation selected the studies.
+    prismaPart(paper, ['8:4'], section.entries.filter((e) => !(flow.template && e.label === CANARY_RECORD.flowEntries.template)).map(entryItem).join('\n')),
   ].filter(Boolean).join('\n\n')
 }

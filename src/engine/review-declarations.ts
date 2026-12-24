@@ -10,6 +10,7 @@ import type { ReviewMaterial } from './config.js'
 import { canaryPort } from './evidence.js'
 import { modelName, reviewRun } from './literature.js'
 import type { Paper } from './paper.js'
+import { prismaPart } from './prisma.js'
 import type { LiteratureReview } from './types.js'
 
 const MATERIALS: ReviewMaterial[] = ['forms', 'extracted_data', 'analysis_data', 'code', 'other']
@@ -289,15 +290,19 @@ function printedStatement(d: Declaration): string {
   return /^(none|none declared|nothing to declare|no|nil|n\/?a|not applicable|not registered|unregistered|not prepared|no protocol|not available|unavailable|public|on request|available on request)$/i.test(plain(d.statement)) ? `${WORDS[d.judgement]}.` : d.statement
 }
 
+/** The PRISMA 2020 element Canary answers from each declaration printed on its own (disclosures.py ITEMS); the materials go with the availability statement, which answers 27. */
+const ANSWERS: Partial<Record<DeclarationField, string[]>> = { registration: ['24a:1'], protocol: ['24b:1'], amendments: ['24c:1'], sponsor_roles: ['25:2'], interest_management: ['26:2'] }
+
 /**
  * The review's declarations where the paper prints its declarations: registration, protocol and amendments under their
  * own heading, the funders' role with the funding, how competing interests were managed with them, and each material
- * declared on its own with the paper's availability statement. Empty for a paper that is not the review.
+ * declared on its own with the paper's availability statement, each with the PRISMA 2020 entry it answers. Empty for
+ * a paper that is not the review.
  */
 export function printedDeclarations(paper: Paper): { registration: string; funding: string; interests: string; materials: string } {
   const by = new Map(reviewDeclarations(paper).map((d) => [d.field, d]))
   const own = paper.config.declarations?.materials ?? {}
-  const part = (field: DeclarationField) => { const d = by.get(field); return d ? `**${FIELDS[d.field].subject}.** ${printedStatement(d)}` : '' }
+  const part = (field: DeclarationField) => { const d = by.get(field); return d ? prismaPart(paper, ANSWERS[field] ?? [], `**${FIELDS[d.field].subject}.** ${printedStatement(d)}`) : '' }
   const join = (...parts: string[]) => parts.filter(Boolean).join('\n\n')
   return {
     registration: join(part('registration'), part('protocol'), part('amendments')),

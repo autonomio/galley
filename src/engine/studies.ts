@@ -6,6 +6,8 @@
 import { writeFileSync } from 'node:fs'
 import { canaryPort } from './evidence.js'
 import type { Paper } from './paper.js'
+import { prismaPart } from './prisma.js'
+import { PARTLY } from './prisma-marks.js'
 
 /** Canary's read-only routes for a run's study records, read in this order. */
 const ROUTES = ['studies', 'syntheses', 'analyses', 'assessments', 'missing-results', 'certainty'] as const
@@ -462,6 +464,43 @@ const judgedItem = (head: string, j: Judged) => [
 ].join('\n')
 
 /**
+ * The PRISMA 2020 elements each part of the appendix states, checked against what Canary 0.36.5's checklist answers
+ * them from (prisma.py, prisma_records.py, assessments.py, missing_results.py, certainty.py): a part is marked with an
+ * element only where it prints the record Canary answers it from, and with PARTLY where it prints only some of it.
+ * Not marked, so read as missing wherever Canary answers them: 19:4 (no table gives each result's source), 13d:4 (the
+ * pooling method, which Canary infers from the model the paper names), 11:4 and 15:5 (changes to the tool), 15:9 and
+ * 15:10 (how certainty is reported, and its standard phrases), and 13e, 13f, 20c, 20d and 21:3 to 21:5, which Canary
+ * answers from its record of investigations (GET .../investigations), a route this appendix does not read: the
+ * investigations a synthesis lists in its own record are printed, but they are not the ones Canary answers from.
+ */
+const ANSWERS = {
+  // The table gives each study's characteristics, which Canary also counts for the variables sought (10b:1, with the
+  // protocol's other variables, printed in the methods appendix), but not the setup Canary records with each of its
+  // results, from which it answers 17:2.
+  studies: ['17:1', `17:2${PARTLY}`, `10b:1${PARTLY}`],
+  results: ['19:1', '19:2', '19:3', '19:5', '12:1', '20b:7'],
+  syntheses: ['20a:2', '13a:1', '13d:11', '12:1'],
+  bias: ['11:1', '11:2', '11:3', '11:6', '11:8', '18:1', '18:2'],
+  // The tool's items and its answers to them are not printed, only its judgement and the reasons for it.
+  missing: ['14:1', `14:2${PARTLY}`, '14:5', '14:7', '21:1', `21:2${PARTLY}`],
+  // The rule of the rating is printed, but not the definition of each level.
+  certainty: ['15:1', '15:2', `15:3${PARTLY}`, '15:6', '15:8', '22:1', '22:2', '22:3'],
+}
+/** The elements a synthesis's details state, by the field of Canary's record each prints (see recordsFrom). */
+const DETAILS: [RegExp, string[]][] = [
+  [/^Missing values: /, ['13b:1']],
+  [/^Direction: /, ['20b:6', '20b:4']],
+  [/^Size: /, ['20b:4']],
+  [/^(?:Differences between studies|Design and bias): /, ['20a:1']],
+  [/^SWiM: /, ['13d:2']],
+  [/^Statistical synthesis in /, ['13d:1']],
+  [/^Statistical synthesis\b/, ['13d:3', '13d:5', '13d:6', '20b:1', '20b:2', '20b:3']],
+  [/^Rationale: /, ['13d:3', '13d:11']],
+  [/^Display: /, ['13c:1', '13c:2']],
+]
+const detailAnswers = (details: string[]) => [...new Set(details.flatMap((d) => DETAILS.filter(([pattern]) => pattern.test(d)).flatMap(([, items]) => items)))]
+
+/**
  * The appendix of a paper that is the review that gives what Canary recorded of its studies and syntheses: the study
  * table, each study's results, each synthesis, and the review's judgements of bias, missing results and certainty.
  * Its tables are numbered from `table`, after every table printed before it.
@@ -489,16 +528,16 @@ export function studiesAppendix(paper: Paper, cite: (workId: string) => string, 
       return `| ${md(s.id)} ${citeOf(s)} | ${md(s.design ?? 'not recorded')} | ${md(where)} | ${md(s.size ?? 'not recorded')} | ${md(s.followUp ?? 'not recorded')} | ${md(s.funding ?? 'not recorded')} | ${reports || 'not recorded'} |`
     })
     parts.push(`**Study characteristics.** Table ${numbers.studies} cites each study the review included, with its characteristics, each of its reports and whether Canary holds the report's text.`,
-      `| Study | Design | Setting and population | Sample size | Follow-up | Funding | Reports |\n|:---|:---|:---|:---|:---|:---|:---|\n${rowsOf.join('\n')}\n\n: Characteristics of the included studies.`)
+      prismaPart(paper, ANSWERS.studies, `| Study | Design | Setting and population | Sample size | Follow-up | Funding | Reports |\n|:---|:---|:---|:---|:---|:---|:---|\n${rowsOf.join('\n')}\n\n: Characteristics of the included studies.`))
   }
   if (numbers.results) {
     parts.push(`**Results of the included studies.** Table ${numbers.results} gives each study's result for each outcome, with its time point, its effect measure and unit, each group's statistics (a mean, its SD and n, or events and n) and the effect estimate with its precision, where they were recorded. A value is as the study reported it unless it says how it was computed.`,
-      `| Study | Outcome | Result | Time point | Effect measure and unit | Availability |\n|:---|:---|:---|:---|:---|:---|\n${r.results.map((x) => `| ${md(x.study)} | ${md(x.outcome)} | ${md(x.result)} | ${md(x.timePoint)} | ${md(x.measure)} | ${md(x.availability)} |`).join('\n')}\n\n: Results of the included studies by outcome.`)
+      prismaPart(paper, ANSWERS.results, `| Study | Outcome | Result | Time point | Effect measure and unit | Availability |\n|:---|:---|:---|:---|:---|:---|\n${r.results.map((x) => `| ${md(x.study)} | ${md(x.outcome)} | ${md(x.result)} | ${md(x.timePoint)} | ${md(x.measure)} | ${md(x.availability)} |`).join('\n')}\n\n: Results of the included studies by outcome.`))
   }
   if (numbers.syntheses) {
     const flagged = r.syntheses.filter((x) => x.changed.length).length
     parts.push(`**Syntheses.** Canary's research model grouped the studies into syntheses and recorded why each group was combined or kept apart; that the research model decides the grouping is an interim default in Canary. Table ${numbers.syntheses} gives each synthesis with its studies, the reason for its grouping, its method and its effect measure${flagged ? ', and marks each one whose inputs changed after it was made' : ''}.`,
-      `| Synthesis | Outcome and comparison | Studies | Grouping | Method | Effect measure and time points |\n|:---|:---|:---|:---|:---|:---|\n${r.syntheses.map((x, i) => `| ${i + 1} (${md(x.id)})${x.changed.length ? ', inputs changed after it was made' : ''} | ${md([x.outcome ?? 'outside the planned outcomes', x.comparison].filter(Boolean).join('; '))} | ${md(x.studies.join(', ') || 'not recorded')} | ${md(x.grouping)} | ${md(x.method)} | ${md(`${sentence(x.measure)} Time points: ${x.timePoints}`)} |`).join('\n')}\n\n: The syntheses of the included studies.`)
+      prismaPart(paper, ANSWERS.syntheses, `| Synthesis | Outcome and comparison | Studies | Grouping | Method | Effect measure and time points |\n|:---|:---|:---|:---|:---|:---|\n${r.syntheses.map((x, i) => `| ${i + 1} (${md(x.id)})${x.changed.length ? ', inputs changed after it was made' : ''} | ${md([x.outcome ?? 'outside the planned outcomes', x.comparison].filter(Boolean).join('; '))} | ${md(x.studies.join(', ') || 'not recorded')} | ${md(x.grouping)} | ${md(x.method)} | ${md(`${sentence(x.measure)} Time points: ${x.timePoints}`)} |`).join('\n')}\n\n: The syntheses of the included studies.`))
     const common = shared(r)
     const notes = r.syntheses.map((x, i) => {
       const own = x.details.filter((d) => !common.includes(d))
@@ -506,15 +545,15 @@ export function studiesAppendix(paper: Paper, cite: (workId: string) => string, 
         ? `- **Synthesis ${i + 1}** (${md(x.id)}).${own.length ? ` ${own.map(md).join(' ')}` : ''}${x.changed.length ? ` **Inputs changed after it was made:** ${md(sentence(x.changed.join('; ')))} Canary flags it, and it has not been made again since.` : ''}`
         : ''
     }).filter(Boolean)
-    if (common.length) parts.push(`**Every synthesis.** ${common.map(md).join(' ')}`)
-    if (notes.length) parts.push(notes.join('\n'))
+    if (common.length) parts.push(prismaPart(paper, detailAnswers(common), `**Every synthesis.** ${common.map(md).join(' ')}`))
+    if (notes.length) parts.push(prismaPart(paper, detailAnswers(r.syntheses.flatMap((x) => x.details.filter((d) => !common.includes(d)))), notes.join('\n')))
   }
-  if (r.studies.some((s) => said(s.bias))) parts.push(`**Risk of bias in the included studies.**${r.separate.bias ? ` ${md(r.separate.bias)}` : ''}`, r.studies.map((s) => judgedItem(`${md(s.id)}:`, s.bias)).join('\n'))
+  if (r.studies.some((s) => said(s.bias))) parts.push(prismaPart(paper, ANSWERS.bias, `**Risk of bias in the included studies.**${r.separate.bias ? ` ${md(r.separate.bias)}` : ''}`), r.studies.map((s) => judgedItem(`${md(s.id)}:`, s.bias)).join('\n'))
   const named = (x: SynthesisRecord, i: number) => `Synthesis ${i + 1} (${md(x.id)}), ${md(x.outcome ?? 'outside the planned outcomes')}:`
-  if (r.syntheses.some((x) => said(x.missing))) parts.push('**Bias from missing results in each synthesis.**', r.syntheses.map((x, i) => judgedItem(named(x, i), x.missing)).join('\n'))
+  if (r.syntheses.some((x) => said(x.missing))) parts.push(prismaPart(paper, ANSWERS.missing, '**Bias from missing results in each synthesis.**'), r.syntheses.map((x, i) => judgedItem(named(x, i), x.missing)).join('\n'))
   // Each outcome's certainty prints through the placeholder its findings use in the text, so it reads the same in both.
   if (r.syntheses.some((x) => x.statement)) {
-    parts.push(`**Certainty of the evidence for each outcome.**${r.separate.certainty ? ` ${md(r.separate.certainty)}` : ''}`,
+    parts.push(prismaPart(paper, ANSWERS.certainty, `**Certainty of the evidence for each outcome.**${r.separate.certainty ? ` ${md(r.separate.certainty)}` : ''}`),
       r.syntheses.map((x, i) => x.statement ? judgedItem(`Synthesis ${i + 1} (${md(x.id)}): {{lit.certainty${i + 1}}}.`, { ...x.certainty, none: null }) : '').filter(Boolean).join('\n'))
   }
   return parts.join('\n\n')
