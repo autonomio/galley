@@ -34,6 +34,10 @@ describe('merge3', () => {
     expect(merge3('one\ntwo', 'one\ntwo and more', 'ONE\ntwo')).toEqual({ text: 'ONE\ntwo and more', conflicts: 0 })
   })
 
+  it('keeps a line inserted right before a line the other side changed', () => {
+    expect(merge3('A\nB\nC', 'A\nnew\nB\nC', 'A\nB, revised\nC')).toEqual({ text: 'A\nnew\nB, revised\nC', conflicts: 0 })
+  })
+
   it('agrees when both sides made the same change', () => {
     const same = base.replace('Third', 'Last')
     expect(merge3(base, same, same)).toEqual({ text: same, conflicts: 0 })
