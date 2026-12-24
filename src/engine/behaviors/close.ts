@@ -226,6 +226,8 @@ export function finalFrame(paper: Paper): Target[] {
     if (!paper.isSettled('reconcile:ledger') && !paper.config.off.includes('reconcile')) return []
     return [{
       key: 'frame:final', label: 'title, abstract and keywords from the reviewed text',
+      // The frame behavior is required for the first frame, not for this pass: giving it up keeps the first frame.
+      improver: true,
       run: async () => {
         const frame = s.frame!
         const reply = await paper.ask<any>({
