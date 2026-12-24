@@ -107,13 +107,25 @@ export function reviewDone(paper: Paper): boolean {
 /** A claim's standing, weakest first: of two claims that say the same, the ledger keeps the stronger. */
 const STANDING = ['open', 'unsupported', 'assumed', 'internal', 'narrowed', 'supported']
 const idNumber = (id: string) => Number(id.replace(/\D/g, '')) || 0
-/** The letters of a text, with LaTeX's backslashes gone: typesetting its mathematics may add command names, never change a word. */
-const letters = (text: string) => text.replace(/\\/g, '').replace(/[^a-z]/gi, '').toLowerCase()
+/**
+ * Whether typesetting a claim's mathematics left every word and number as it was. Its letters and digits, outside the
+ * dollar signs and inside them, are the claim's own, in order, with none added or left out; only a command name in the
+ * mathematics ($\log$, $\frac$, $\langle$) may stand for the claim's own word or be one typesetting adds.
+ */
 export function sameWords(text: string, typeset: string): boolean {
-  const before = letters(text), after = letters(typeset)
-  if (!typeset.includes('$') || after.length > before.length * 1.5 + 20) return false
+  if (!typeset.includes('$')) return false
+  const before = text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
   let i = 0
-  for (const ch of after) if (ch === before[i]) i++
+  for (const [k, part] of typeset.toLowerCase().split('$').entries()) {
+    for (const unit of part.match(k % 2 ? /\\[a-z]+|[\p{L}\p{N}]/gu : /[\p{L}\p{N}]/gu) ?? []) {
+      if (unit.startsWith('\\')) {
+        if (before.startsWith(unit.slice(1), i)) i += unit.length - 1
+        continue
+      }
+      if (!before.startsWith(unit, i)) return false
+      i += unit.length
+    }
+  }
   return i === before.length
 }
 

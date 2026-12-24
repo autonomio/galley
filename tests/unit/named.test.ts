@@ -34,6 +34,7 @@ describe('works the text names', () => {
 
   it('reads the sentence a name stands in', () => {
     expect(sentenceAround('First point. As Wilks (1941) showed, n = 59. Next point.', 'Wilks (1941)')).toBe('As Wilks (1941) showed, n = 59.')
+    expect(sentenceAround('As Wilks (1941) showed, n = 59. Next point.', 'Wilks (1941)')).toBe('As Wilks (1941) showed, n = 59.')
   })
 
   it('cites a name where it stands, keeping its words', () => {

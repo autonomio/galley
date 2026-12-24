@@ -195,7 +195,9 @@ export function plausible(named: Named, work: Work): boolean {
 export function sentenceAround(text: string, quote: string): string {
   const at = text.indexOf(quote)
   if (at < 0) return quote
-  const start = Math.max(text.lastIndexOf('. ', at) + 2, text.lastIndexOf('\n', at) + 1)
+  // With no sentence before it, the sentence starts the text.
+  const stop = text.lastIndexOf('. ', at)
+  const start = Math.max(stop < 0 ? 0 : stop + 2, text.lastIndexOf('\n', at) + 1)
   const ends = [text.indexOf('. ', at + quote.length), text.indexOf('\n', at + quote.length)].filter((i) => i >= 0)
   const end = ends.length ? Math.min(...ends) + 1 : text.length
   return text.slice(start, end).trim().slice(0, 600)
