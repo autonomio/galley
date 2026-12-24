@@ -40,6 +40,10 @@ function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(temp, path)
 }
 
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
 export interface AskOptions {
   behavior: string
   target: string
@@ -180,6 +184,36 @@ export class Paper {
     return paper
   }
 
+  /** The other live process that holds a paper for writing, if one does. */
+  static holder(dir: string): number | null {
+    let pid = 0
+    try { pid = Number(readFileSync(join(dir, 'run.lock'), 'utf8')) } catch { return null }
+    return Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid) ? pid : null
+  }
+
+  /**
+   * Hold a paper for writing, so one process saves its state at a time: a second process saving from its own copy would
+   * replace the first one's work. A run holds it from start to end; a person's answer or a typesetting, for its moment.
+   * Null while another live process holds it; a hold whose process is gone is taken over. Returns the release.
+   */
+  static hold(dir: string): (() => void) | null {
+    const path = join(dir, 'run.lock')
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        writeFileSync(path, String(process.pid), { flag: 'wx' })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        if (Paper.holder(dir)) return null
+        rmSync(path, { force: true })
+        continue
+      }
+      const release = () => { try { if (readFileSync(path, 'utf8') === String(process.pid)) rmSync(path, { force: true }) } catch { /* released already */ } }
+      process.once('exit', release)
+      return () => { process.removeListener('exit', release); release() }
+    }
+    return null
+  }
+
   static readConfig(dir: string): PaperConfig {
     const path = join(dir, 'paper.json')
     const overrides: Partial<PaperConfig> = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}
@@ -223,6 +257,9 @@ export class Paper {
   }
 
   save(): void {
+    // A process that does not hold the paper never saves over the one that does.
+    const holder = Paper.holder(this.dir)
+    if (holder) throw new Error(`${this.dir} is being written by another galley process (pid ${holder}); this change was not saved.`)
     writeJsonAtomic(this.path('state.json'), this.state)
   }
 

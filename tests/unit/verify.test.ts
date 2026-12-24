@@ -1,7 +1,7 @@
 // Every external claim's evidence: a citation a reply leaves without a verdict is asked about again, a passage that
 // supports only a narrower claim is that claim's alone, a search two claims share serves both, and a person's choice
-// names an option it offers.
-import { mkdtempSync, rmSync } from 'node:fs'
+// names an option it offers and is never lost to a run that holds the paper.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +16,7 @@ vi.mock('../../src/engine/evidence.js', async (original) => ({
   }]))),
 }))
 
-import { answerChoice, findEvidence, verify } from '../../src/engine/behaviors/truth.js'
+import { answerChoice, findEvidence, leaveAnswer, takeAnswers, verify } from '../../src/engine/behaviors/truth.js'
 import { Paper } from '../../src/engine/paper.js'
 import type { Candidate, Citation, Claim } from '../../src/engine/types.js'
 
@@ -103,5 +103,22 @@ describe('citation choices', () => {
     const paper = choosing()
     expect(answerChoice(paper, 'C1', 'z')).toMatch(/offers a, not z/)
     expect([paper.state.choices!.C1.answered, paper.state.citations]).toEqual([undefined, []])
+  })
+
+  it('keeps an answer given while another process runs the paper, for the run to take in', () => {
+    const paper = choosing()
+    // Another live process holds the paper: nothing else saves over it, and no second run starts.
+    writeFileSync(paper.path('run.lock'), String(process.ppid))
+    expect([Paper.hold(paper.dir), Paper.holder(paper.dir)]).toEqual([null, process.ppid])
+    expect(() => paper.save()).toThrow(/another galley process/)
+    expect(leaveAnswer(Paper.open(paper.dir), 'C1', 'a')).toMatch(/recorded/)
+    // That process is gone: its hold is taken over, and the run takes the answer in.
+    writeFileSync(paper.path('run.lock'), '999999999')
+    const release = Paper.hold(paper.dir)!
+    const run = Paper.open(paper.dir)
+    expect(takeAnswers(run)).toBe(1)
+    release()
+    expect(Paper.open(paper.dir).state.citations.map((c) => [c.workId, c.status, c.chosenBy])).toEqual([['W1', 'selected', 'human']])
+    expect(takeAnswers(run)).toBe(0)
   })
 })

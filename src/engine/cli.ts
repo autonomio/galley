@@ -18,7 +18,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { LADDER } from './behaviors/index.js'
-import { answerChoice } from './behaviors/truth.js'
+import { answerChoice, leaveAnswer, takeAnswers } from './behaviors/truth.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from '../core/software-subject.js'
 import { defaultConfig, FAMILIES, familiesOn, FAMILY_NAMES } from './config.js'
 import { budgetLine, canaryPython, canarySearch, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
@@ -247,29 +247,56 @@ function status(paper: Paper): void {
   if (existsSync(pdf)) console.log(`  pdf      ${pdf}`)
 }
 
+/** Hold a paper for this process's writes, or say which process holds it. */
+function held(dir: string, doing: string): () => void {
+  if (!existsSync(join(dir, 'state.json'))) throw new Error(`No paper in ${dir}.`)
+  const release = Paper.hold(dir)
+  if (!release) throw new Error(`${dir} is being run by another galley process (pid ${Paper.holder(dir)}), so it cannot ${doing} now. If none is running, remove ${join(dir, 'run.lock')}.`)
+  return release
+}
+
+/** What a person gave beside the paper while a run held it, then what they did in the editor. */
+function takeIn(paper: Paper): void {
+  takeAnswers(paper)
+  syncEditor(paper)
+}
+
 async function run(dir: string): Promise<void> {
-  const paper = Paper.open(dir)
-  // The paper lives in the editor from its first step: what a person did there is taken in, and the editor's copy is written now and kept in step.
-  const taken = syncEditor(paper)
-  if (taken.decisions) console.log(`${taken.decisions} proposal decision(s) from the editor recorded.`)
-  if (taken.edits.length) console.log(`Your edits in the editor are now the paper's text: ${taken.edits.join(', ')}.`)
-  if (taken.notes) console.log(`${taken.notes} note(s) and replies from the editor became threads for the agents.`)
-  if (!paper.config.off.includes('find-evidence') && !openalexKeyed()) {
-    // Said up front, so a short budget is never discovered as a skipped search hours later.
-    const budget = await openalexBudget()
-    if (budget) console.log(budgetLine(budget))
-  }
-  const started = Date.now()
+  // One process writes a paper at a time: a second run, saving from its own copy, would replace the first one's work.
+  const release = held(dir, 'run here as well')
   try {
-    const outcome = await runPaper(paper, LADDER, { until: flag('until'), sync: syncEditor })
-    console.log(`\n${outcome ? `Outcome: ${outcome}` : 'Stopped'} after ${Math.round((Date.now() - started) / 60000)} min.`)
-  } catch (error) {
-    if (error instanceof Stalled) {
-      console.error(`\nPaused: ${error.message}\nRun the same command again to resume.`)
-      process.exitCode = 2
-    } else throw error
+    const paper = Paper.open(dir)
+    const answers = takeAnswers(paper)
+    if (answers) console.log(`${answers} citation choice(s) given while the paper was running are now recorded.`)
+    // The paper lives in the editor from its first step: what a person did there is taken in, and the editor's copy is written now and kept in step.
+    // A sidecar that cannot be read is said, as during the run, and never stops it.
+    try {
+      const taken = syncEditor(paper)
+      if (taken.decisions) console.log(`${taken.decisions} proposal decision(s) from the editor recorded.`)
+      if (taken.edits.length) console.log(`Your edits in the editor are now the paper's text: ${taken.edits.join(', ')}.`)
+      if (taken.notes) console.log(`${taken.notes} note(s) and replies from the editor became threads for the agents.`)
+    } catch (error) {
+      console.log(`… the editor copy was not synced: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`)
+    }
+    if (!paper.config.off.includes('find-evidence') && !openalexKeyed()) {
+      // Said up front, so a short budget is never discovered as a skipped search hours later.
+      const budget = await openalexBudget()
+      if (budget) console.log(budgetLine(budget))
+    }
+    const started = Date.now()
+    try {
+      const outcome = await runPaper(paper, LADDER, { until: flag('until'), sync: takeIn })
+      console.log(`\n${outcome ? `Outcome: ${outcome}` : 'Stopped'} after ${Math.round((Date.now() - started) / 60000)} min.`)
+    } catch (error) {
+      if (error instanceof Stalled) {
+        console.error(`\nPaused: ${error.message}\nRun the same command again to resume.`)
+        process.exitCode = 2
+      } else throw error
+    }
+    status(Paper.open(dir))
+  } finally {
+    release()
   }
-  status(Paper.open(dir))
 }
 
 async function doctor(): Promise<void> {
@@ -424,7 +451,12 @@ async function main(): Promise<void> {
     case 'choose': {
       const [dir, claimId, answer] = positional()
       if (!answer) throw new Error('usage: galley choose <dir> <claim> <a,b | auto | none>')
-      console.log(answerChoice(Paper.open(resolve(dir)), claimId, answer))
+      const path = resolve(dir)
+      // While a run holds the paper, the answer waits beside it for the run to take in: written into the paper now, it
+      // would be lost at the run's next save.
+      const release = Paper.hold(path)
+      if (!release) { console.log(leaveAnswer(Paper.open(path), claimId, answer)); return }
+      try { console.log(answerChoice(Paper.open(path), claimId, answer)) } finally { release() }
       return
     }
     case 'papers': {
@@ -448,8 +480,12 @@ async function main(): Promise<void> {
     }
     case 'typeset': {
       const [dir] = positional()
-      const paper = Paper.open(resolve(dir))
-      console.log(`Made ${(await typeset(paper)).join(', ')} in ${paper.path('out')}`)
+      // Typesetting saves the paper too: while a run holds it, the run is the one that typesets it.
+      const release = held(resolve(dir), 'be typeset apart from its run')
+      try {
+        const paper = Paper.open(resolve(dir))
+        console.log(`Made ${(await typeset(paper)).join(', ')} in ${paper.path('out')}`)
+      } finally { release() }
       return
     }
     case 'open': {

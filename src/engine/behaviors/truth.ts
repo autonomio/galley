@@ -1,6 +1,8 @@
 // Every external claim gets evidence from Canary's search, a verbatim passage
 // from the work itself, and a verdict from a family that did not propose it.
 import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { canarySearch, openalexKeyed, SourceUnavailable, workFromHit, type QueryResult, type SearchHit } from '../evidence.js'
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
@@ -79,6 +81,40 @@ export function answerChoice(paper: Paper, claimId: string, answer: string): str
   }
   paper.save()
   return `${claimId}: ${letters.join(', ')} recorded; the next run verifies ${letters[0] === 'none' ? 'nothing' : 'the chosen passages'}.`
+}
+
+/** Where answers given while a run holds the paper wait for it: one file each. */
+const answersDir = (paper: Paper) => paper.path('answers')
+
+/**
+ * An answer given while a run holds the paper: written into the paper beside the run, it would be lost at the run's next
+ * save, so it waits in a file of its own until the run takes it in.
+ */
+export function leaveAnswer(paper: Paper, claimId: string, answer: string): string {
+  const problem = choiceProblem(paper, claimId, lettersOf(answer))
+  if (problem) return problem
+  mkdirSync(answersDir(paper), { recursive: true })
+  const path = join(answersDir(paper), `${Date.now()}-${process.pid}-${claimId}.json`)
+  writeFileSync(`${path}.tmp`, JSON.stringify({ claimId, answer }))
+  renameSync(`${path}.tmp`, path)
+  return `${claimId}: ${lettersOf(answer).join(', ')} recorded; the run in progress takes it in within seconds.`
+}
+
+/** The answers left while a run held the paper, recorded in the order they were given. Returns how many it took in. */
+export function takeAnswers(paper: Paper): number {
+  const dir = answersDir(paper)
+  if (!existsSync(dir)) return 0
+  let taken = 0
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.json')).sort()) {
+    const path = join(dir, file)
+    try {
+      const { claimId, answer } = JSON.parse(readFileSync(path, 'utf8'))
+      // A choice answered already keeps its first answer.
+      if (!paper.state.choices?.[claimId]?.answered && !choiceProblem(paper, claimId, lettersOf(String(answer)))) { answerChoice(paper, claimId, String(answer)); taken++ }
+    } catch { /* a file that is no answer is not taken in */ }
+    rmSync(path, { force: true })
+  }
+  return taken
 }
 
 function batches<T>(items: T[], size: number): T[][] {
