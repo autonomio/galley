@@ -9,7 +9,7 @@ import { ready } from '../../src/engine/behaviors/close.js'
 import { Paper } from '../../src/engine/paper.js'
 import { availabilityBlock, buildManuscript, contentHash, exportEvidence, fitTables, importEditorEdits, printedSections, productionRecord, syncEditor, typeset } from '../../src/engine/render.js'
 import { simulate } from '../../src/engine/simulation/index.js'
-import type { Citation, Claim, Work } from '../../src/engine/types.js'
+import type { Citation, Claim, Finding, Work } from '../../src/engine/types.js'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'galley-test-')) })
@@ -129,5 +129,33 @@ describe('what the paper prints', () => {
     if (!run.ok) throw new Error('the spec did not run')
     p.state.simulations = { S1: { id: 'S1', title: 'Profit', purpose: 'p', assumptions: [], result: run.result } }
     expect(availabilityBlock(p).text).toContain('which checks every number of each run against the value recorded when this manuscript was typeset.')
+  })
+})
+
+describe('the editor copy', () => {
+  it('takes a section a person removed as no change to the section after it', () => {
+    const p = paper()
+    p.state.editorBase = { title: 'Delays', abstract: 'A.', S1: 'First.', S2: 'Second.' }
+    expect(importEditorEdits(p, '# Delays\n\n## Abstract\n\nA.\n\n## Two\n\nSecond.\n')).toEqual([])
+    expect(p.state.passages.S1.text).toBe('First.')
+  })
+
+  it('goes on past a notes file cut short, and keeps it beside the run', () => {
+    const p = paper()
+    syncEditor(p)
+    const notes = join(dir, 'docs', 'p.annotations.json')
+    saved(notes, '{"annotations": [{"id": "n1", "comm')
+    expect(syncEditor(p).notes).toBe(0)
+    expect(readFileSync(p.path('unreadable.p.annotations.json'), 'utf8')).toBe('{"annotations": [{"id": "n1", "comm')
+    expect(JSON.parse(readFileSync(notes, 'utf8')).annotations).toEqual([])
+  })
+
+  it('shows a minor finding its referee could not fix in place as a thread, open until it is answered', () => {
+    const p = paper()
+    const finding = (id: string, status: Finding['status']): Finding => ({ id, at: '2026-11-20T10:00:00.000Z', round: 1, seat: 'field', family: 'gpt', model: 'gpt-6.2-sol', severity: 'minor', sectionId: 'S1', quote: 'First.', question: 'Say more?', alternatives: '', evidence: '', decision: '', edit: null, status, assignee: 'agents', origin: 'agent', dispositions: [] })
+    p.state.findings = [finding('F1', 'open'), finding('F2', 'applied')]
+    syncEditor(p)
+    const threads = JSON.parse(readFileSync(join(dir, 'docs', 'p.annotations.json'), 'utf8')).annotations
+    expect(threads.map((a: { id: string, labels: { text: string }[] }) => [a.id, a.labels.at(-1)!.text])).toEqual([['galley-F1', 'open']])
   })
 })

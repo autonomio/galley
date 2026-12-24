@@ -4,7 +4,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
 import { claim, finishedPaper, keyFor, ledgerAppendix } from './behaviors/common.js'
@@ -734,6 +734,24 @@ function editorCopy(paper: Paper): { text: string, base: Record<string, string> 
 }
 
 const fileText = (path: string): string | null => { try { return readFileSync(path, 'utf8') } catch { return null } }
+
+/**
+ * An editor file's entries (its notes, or its proposed changes). One that cannot be read, such as a file cut short,
+ * holds none, so the paper goes on; it is kept beside the run as it was, for a person to look at.
+ */
+function sidecarEntries<T>(paper: Paper, path: string, json: string, key: 'annotations' | 'proposals'): T[] {
+  try {
+    const entries = JSON.parse(json)?.[key]
+    return Array.isArray(entries) ? entries : []
+  } catch {
+    const kept = paper.path(`unreadable.${basename(path)}`)
+    if (fileText(kept) !== json) {
+      writeFileSync(kept, json)
+      paper.note('editor', `The editor's ${basename(path)} could not be read, so it was taken as empty; it is kept as it was beside the run, as ${basename(kept)}.`)
+    }
+    return []
+  }
+}
 const touchedWithin = (path: string, ms: number) => { try { return Date.now() - statSync(path).mtimeMs < ms } catch { return false } }
 const digest = (text: string | null) => (text === null ? '' : createHash('sha256').update(text).digest('hex'))
 
@@ -756,13 +774,15 @@ function writeEditorDocument(paper: Paper, seen?: { doc: string | null, notes: s
   const notesOnDisk = fileText(notesPath)
   let notes = notesOnDisk
   if (!seen || notesOnDisk === seen.notes) {
-    const existing: Annotation[] = notesOnDisk ? (JSON.parse(notesOnDisk).annotations ?? []) : []
+    const existing = notesOnDisk ? sidecarEntries<Annotation>(paper, notesPath, notesOnDisk, 'annotations') : []
     const placed = new Map(existing.map((a) => [a.id, a]))
     const lines = text.split('\n')
     const human = existing.filter((a) => !a.id.startsWith('galley-')).map((a) => withAnswers(paper, a))
     const heading = (sectionId: string | null | undefined) => s.outline?.sections.find((sec) => sec.id === sectionId)?.title ?? base.title
+    // Every finding is a thread but a minor one a referee's own edit fixed in place: one whose edit did not fit is
+    // answered like any other, and shows as its answers leave it.
     const ours = s.findings
-      .filter((f) => f.origin === 'agent' && !f.parent && (f.severity !== 'minor' || f.status === 'noted' || leftForAuthors(f)))
+      .filter((f) => f.origin === 'agent' && !f.parent && !(f.severity === 'minor' && f.status === 'applied'))
       .map((f) => findingThread(paper, f, lines, heading(f.sectionId), placed.get(`galley-${f.id}`)))
     // The caution the agents keep out of the paper, beside the words it concerns.
     const cautions = (s.authorNotes ?? []).map((n) => authorNoteThread(paper, n, lines, heading(n.sectionId), placed.get(`galley-note-${n.id}`)))
@@ -983,7 +1003,7 @@ export function importProposalDecisions(paper: Paper): number {
   const s = paper.state
   const path = join(editorDir(paper), `${editorSlug(paper)}.proposals.json`)
   if (!existsSync(path) || !s.proposals?.length) return 0
-  const decided = (JSON.parse(readFileSync(path, 'utf8')).proposals ?? []) as { id: string; state: string }[]
+  const decided = sidecarEntries<{ id: string; state: string }>(paper, path, readFileSync(path, 'utf8'), 'proposals')
   let n = 0
   for (const d of decided) {
     const p = s.proposals.find((x) => x.id === d.id)
@@ -1034,8 +1054,11 @@ export function importEditorEdits(paper: Paper, text?: string): string[] {
   const abstract = blocks.find((b) => b.heading === 'Abstract')
   if (abstract && s.frame && abstract.body !== s.editorBase.abstract.trim()) { s.frame.abstract = abstract.body; changed.push('abstract') }
   const rest = blocks.filter((b) => b !== abstract)
+  const titles = new Set(s.outline?.sections.map((section) => section.title))
   s.outline?.sections.forEach((section, i) => {
-    const block = rest.find((b) => b.heading === section.title) ?? rest[i]
+    // A section's block is the one under its heading, or else the one in its place whose heading a person reworded: never
+    // one under another section's heading, which is that section's (a section removed above it moves it into this place).
+    const block = rest.find((b) => b.heading === section.title) ?? (rest[i] && !titles.has(rest[i].heading) ? rest[i] : undefined)
     if (!block) return
     const body = promote(block.body)
     if (body === (s.editorBase![section.id] ?? '').trim()) return
@@ -1067,12 +1090,12 @@ function setPassageText(paper: Paper, sectionId: string, text: string, name: str
 /** Notes a person wrote in the editor become threads; the agents answer them on the next run. */
 export function importHumanNotes(paper: Paper, json?: string): number {
   const s = paper.state
+  const path = join(editorDir(paper), `${editorSlug(paper)}.annotations.json`)
   if (json === undefined) {
-    const path = join(editorDir(paper), `${editorSlug(paper)}.annotations.json`)
     if (!existsSync(path)) return 0
     json = readFileSync(path, 'utf8')
   }
-  const annotations: Annotation[] = JSON.parse(json).annotations ?? []
+  const annotations = sidecarEntries<Annotation>(paper, path, json, 'annotations')
   const seen = new Set(s.repliesSeen ?? [])
   const assigned = (text: string) => /@(humans?|me)\b/i.test(text) ? 'humans' as const : /@both\b/i.test(text) ? 'both' as const : 'agents' as const
   const untagged = (text: string) => text.replace(/@(humans?|me|both|agents)\b/gi, '').trim()
