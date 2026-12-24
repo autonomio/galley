@@ -1,12 +1,12 @@
 // A paper on disk: its seed, its state, its journal and every model call it
 // made. Writes are atomic, so a run that dies resumes from the last settled step.
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { applyFamilies, defaultConfig, familiesOn, lightSpecFor, specFor, type PaperConfig } from './config.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject, type SoftwareRole } from '../core/software-subject.js'
 import { adjudicatorModel, modelForPlace, modelSpec, readModelCatalog, resolveRouting, restrictRouting, specIdentity, SLOTS, type CatalogModel, type Place } from './model-catalog.js'
-import { callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
+import { asSent, callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
 import type { Schema } from './schema.js'
 import type { Family, Note, PaperState, Seat } from './types.js'
 
@@ -298,7 +298,7 @@ export class Paper {
         }
         const message = error instanceof Error ? error.message : String(error)
         mkdirSync(this.path('calls'), { recursive: true })
-        writeJsonAtomic(this.path('calls', file), { behavior: options.behavior, target: options.target, seat: options.seat, spec, prompt: options.prompt, error: message })
+        writeJsonAtomic(this.path('calls', file), { behavior: options.behavior, target: options.target, seat: options.seat, spec, prompt: asSent(options.prompt), error: message })
         this.journal({ event: 'call_failed', behavior: options.behavior, target: options.target, seat: options.seat, family, model: spec.model, effort: spec.effort, error: message, call: file })
         throw error instanceof ModelFailure || error instanceof RateLimited ? error : new ModelFailure(message)
       }
@@ -307,7 +307,7 @@ export class Paper {
       mkdirSync(this.path('calls'), { recursive: true })
       writeJsonAtomic(this.path('calls', file), {
         behavior: options.behavior, target: options.target, seat: options.seat, spec,
-        prompt: options.prompt, output: result.data, usage: result.usage, ms: result.ms, cached: result.cached,
+        prompt: asSent(options.prompt), output: result.data, usage: result.usage, ms: result.ms, cached: result.cached,
         ...(result.delivery ? { delivery: result.delivery } : {}),
       })
       this.journal({
