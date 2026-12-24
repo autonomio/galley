@@ -86,12 +86,15 @@ function when(iso: string): string {
 export function faceHtml(author: AnnotationAuthor | null, me: string): string {
   const name = author ? author.name : me
   const initial = (name.match(/[A-Za-z0-9]/)?.[0] ?? '?').toUpperCase()
-  const tone = author?.tone ? ` data-tone="${author.tone}"` : author?.kind === 'agent' ? '' : ' data-tone="me"'
+  // A tone arrives with a shared note, from whoever wrote it, so it is
+  // escaped like the rest of the note: unescaped, a quote in it ended the
+  // attribute and whatever followed it became markup.
+  const tone = author?.tone ? ` data-tone="${escapeHtml(author.tone)}"` : author?.kind === 'agent' ? '' : ' data-tone="me"'
   return `<span class="galley-thread-face"${tone} aria-hidden="true">${escapeHtml(initial)}</span>`
 }
 
 export function labelsHtml(labels: AnnotationLabel[]): string {
-  return labels.map((l) => `<span class="galley-note-label"${l.tone ? ` data-tone="${l.tone}"` : ''}>${escapeHtml(l.text)}</span>`).join('')
+  return labels.map((l) => `<span class="galley-note-label"${l.tone ? ` data-tone="${escapeHtml(l.tone)}"` : ''}>${escapeHtml(l.text)}</span>`).join('')
 }
 
 function item(author: AnnotationAuthor | null, text: string, at: string, me: string): string {
