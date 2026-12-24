@@ -82,7 +82,9 @@ export function describeClaim(paper: Paper, c: Claim): string {
     : c.status === 'internal' ? 'evidence: the authors\' own work; state it plainly as a property of what this paper presents; do not cite'
       : c.status === 'assumed' ? 'evidence: none needed (common knowledge or a stated premise)'
         : 'evidence: none verified; state it plainly as the paper states its own claims, and add a note for the authors that it has no verified source; or leave it out if the section works without it'
-  const review = c.origin === 'review' ? `, finding of the ${systematicReview(paper.state.literature) ? 'systematic' : 'targeted'} review, uncertainty ${c.uncertainty ?? 'moderate'}` : ''
+  // The audit's grade of this one claim, never the certainty of the evidence for an outcome, which only the review's
+  // assessors rate (studies.ts): its label keeps the two apart wherever a seat repeats it.
+  const review = c.origin === 'review' ? `, finding of the ${systematicReview(paper.state.literature) ? 'systematic' : 'targeted'} review, the audit's uncertainty grade for this claim alone: ${c.uncertainty ?? 'moderate'}` : ''
   return `- ${c.id} [${c.kind}${c.loadBearing ? ', load-bearing' : ''}${review}] ${c.text}\n  ${support}${c.softwareEvidence?.length ? `\n  Software evaluation evidence: ${c.softwareEvidence.join(', ')}.` : ''}`
 }
 
@@ -185,7 +187,7 @@ export function ledgerAppendix(paper: Paper): string {
   const lines = activeClaims(paper).map((c) => {
     const keys = verifiedCitations(paper, c.id).map((cite) => `@${keyFor(paper, paper.state.works[cite.workId])}`)
     const evidence = keys.length ? ` [${keys.join('; ')}]` : ''
-    return `- **${c.id}** (${c.kind.replace(/_/g, ' ')}${c.loadBearing ? ', load-bearing' : ''}; ${STATUS_WORDS[c.status] ?? c.status}${c.origin === 'review' ? `; from the literature review, uncertainty ${c.uncertainty ?? 'moderate'}` : c.origin === 'system' ? '; added by the system' : '; from the seed'})${evidence}. ${c.text}`
+    return `- **${c.id}** (${c.kind.replace(/_/g, ' ')}${c.loadBearing ? ', load-bearing' : ''}; ${STATUS_WORDS[c.status] ?? c.status}${c.origin === 'review' ? `; from the literature review, the audit's uncertainty grade for this claim: ${c.uncertainty ?? 'moderate'}` : c.origin === 'system' ? '; added by the system' : '; from the seed'})${evidence}. ${c.text}`
   })
   return `Every claim of the final argument, as the claim ledger holds it: its kind, its standing, where it came from, and the verified sources it rests on.\n\n${lines.join('\n')}`
 }

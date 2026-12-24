@@ -7,6 +7,7 @@ import { awaitReview, importReview, REVIEW_SECTION, reviewBundle, reviewRecords,
 import { HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { obj, str } from '../schema.js'
+import { readStudies } from '../studies.js'
 import { briefBlock, live, now, seatFamily } from './common.js'
 import { aimSettled, placeReview } from './front.js'
 import { STANCE_REVIEW } from './thesis.js'
@@ -74,6 +75,7 @@ Return question.`,
         }
         for (const missing of records.unavailable ?? []) paper.journal({ event: 'literature_record_unavailable', key: lit.key, missing })
         importReview(paper, data, 'canary/review-bundle.json', records)
+        await readStudies(paper)
         placeReview(paper)
         paper.journal({ event: 'literature_done', key: lit.key, findings: lit.claimIds?.length ?? 0, reviewed: lit.counts?.reviewed ?? 0, cited: lit.counts?.cited ?? 0 })
         paper.save()
