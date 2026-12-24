@@ -61,6 +61,12 @@ export interface ResultRecord {
   availability: string
   /** Whether it has a value the text may cite by its placeholder. */
   numbered: boolean
+  /** The reports it was taken from, each with its kind, as Canary's PRISMA record gives them (item 19:4). */
+  sources?: { work: string; kind: string }[]
+  /** Whether it was taken from another publication than the study's own reports. */
+  taken?: boolean
+  /** What Canary recorded of the publication a result was taken from, when it names no report. */
+  note?: string | null
 }
 
 export interface SynthesisRecord {
@@ -142,6 +148,8 @@ const COUNTED = ['risk', 'rate', 'rates', 'proportion', 'proportions', 'percenta
 const counts = (text: string | null) => measureKind(text) === 'ratio' || COUNTED.some((w) => spaced(text).includes(` ${w} `))
 const means = (text: string | null) => ['md', 'hedges_g', 'cohens_d', 'smd'].includes(measureKind(text) ?? '') || (measureKind(text) === null && [' mean ', ' means '].some((w) => spaced(text).includes(w)))
 const label = (code: unknown) => tidy(code).replace(/_/g, ' ')
+/** A report's kind in Canary's words (prisma_records.REPORT_KINDS); any other is a report. */
+const REPORT_KINDS: Record<string, string> = { registration: 'registration', protocol: 'protocol', interim: 'interim report', primary: 'primary report', follow_up: 'follow-up report', secondary_analysis: 'secondary analysis', other: 'other report' }
 const rows = (list: unknown): any[] => Array.isArray(list) ? list.filter((x) => x !== null && x !== undefined) : []
 const sentence = (text: string) => !text ? '' : /[.!?]$/.test(text) ? text : `${text}.`
 /** Recorded text as one clause among others: its closing full stop goes, so the clauses join cleanly. */
@@ -325,6 +333,7 @@ function recordsFrom(answers: Partial<Record<Route, Answer>>): ReviewRecords {
   })
 
   const units = new Map<string, string>(rows(studies?.protocol_outcomes).map((o) => [tidy(o.id), tidy(o.unit)]))
+  const kinds = new Map<string, string>(rows(studies?.studies).flatMap((st) => rows(st.reports).map((rep) => [`${tidy(st.id)}:${tidy(rep.reference_id)}`, tidy(rep.kind).toLowerCase()] as const)))
   const resultRecords = rows(studies?.results).map((r, i): ResultRecord => {
     const n = i + 1
     const o = r.outcome_result && typeof r.outcome_result === 'object' ? r.outcome_result : null
@@ -366,7 +375,15 @@ function recordsFrom(answers: Partial<Record<Route, Answer>>): ReviewRecords {
     const basis = /^(not_measured|measured_not_reported)$/.test(status) && value(o.availability.basis) ? `: ${value(o.availability.basis)}` : ''
     const outside = value(f.outcome)
     const result = [words && clause(words), ...groups, estimate ? `estimate ${estimate}` : null, precision].filter(Boolean).join('; ') || 'none recorded'
+    // Where the result was taken from, as Canary's PRISMA record says it (prisma_records, item 19:4): each report it
+    // names, or the one it came from, with its kind; for a result taken from another publication naming no report,
+    // what Canary recorded of that publication.
+    const references: string[] = Array.isArray(r.reference_ids) ? r.reference_ids.map(tidy).filter(Boolean) : []
+    const from: string[] = references.length ? references : tidy(r.source_id) ? [tidy(r.source_id)] : []
+    const taken = r.result_type === 'secondary_report'
     return {
+      sources: from.map((work) => ({ work, kind: REPORT_KINDS[kinds.get(`${tidy(r.study_id)}:${work}`) ?? ''] ?? 'report' })),
+      taken, note: taken && !from.length ? value(r.version_or_cohort_note) : null,
       id: tidy(r.id), study: tidy(r.study_id),
       outcome: tidy(r.outcome?.name) || `${outside ? `${clause(outside)} ` : ''}(outside the planned outcomes)`,
       result, timePoint: clause(stated(o?.time_point) ?? timing ?? 'not recorded'),
@@ -467,7 +484,7 @@ const judgedItem = (head: string, j: Judged) => [
  * The PRISMA 2020 elements each part of the appendix states, checked against what Canary 0.36.5's checklist answers
  * them from (prisma.py, prisma_records.py, assessments.py, missing_results.py, certainty.py): a part is marked with an
  * element only where it prints the record Canary answers it from, and with PARTLY where it prints only some of it.
- * Not marked, so read as missing wherever Canary answers them: 19:4 (no table gives each result's source), 13d:4 (the
+ * Not marked, so read as missing wherever Canary answers them: 13d:4 (the
  * pooling method, which Canary infers from the model the paper names), 11:4 and 15:5 (changes to the tool), 15:9 and
  * 15:10 (how certainty is reported, and its standard phrases), and 13e, 13f, 20c, 20d and 21:3 to 21:5, which Canary
  * answers from its record of investigations (GET .../investigations), a route this appendix does not read: the
@@ -478,7 +495,7 @@ const ANSWERS = {
   // protocol's other variables, printed in the methods appendix), but not the setup Canary records with each of its
   // results, from which it answers 17:2.
   studies: ['17:1', `17:2${PARTLY}`, `10b:1${PARTLY}`],
-  results: ['19:1', '19:2', '19:3', '19:5', '12:1', '20b:7'],
+  results: ['19:1', '19:2', '19:3', '19:4', '19:5', '12:1', '20b:7'],
   syntheses: ['20a:2', '13a:1', '13d:11', '12:1'],
   bias: ['11:1', '11:2', '11:3', '11:6', '11:8', '18:1', '18:2'],
   // The tool's items and its answers to them are not printed, only its judgement and the reasons for it.
@@ -531,8 +548,12 @@ export function studiesAppendix(paper: Paper, cite: (workId: string) => string, 
       prismaPart(paper, ANSWERS.studies, `| Study | Design | Setting and population | Sample size | Follow-up | Funding | Reports |\n|:---|:---|:---|:---|:---|:---|:---|\n${rowsOf.join('\n')}\n\n: Characteristics of the included studies.`))
   }
   if (numbers.results) {
-    parts.push(`**Results of the included studies.** Table ${numbers.results} gives each study's result for each outcome, with its time point, its effect measure and unit, each group's statistics (a mean, its SD and n, or events and n) and the effect estimate with its precision, where they were recorded. A value is as the study reported it unless it says how it was computed.`,
-      prismaPart(paper, ANSWERS.results, `| Study | Outcome | Result | Time point | Effect measure and unit | Availability |\n|:---|:---|:---|:---|:---|:---|\n${r.results.map((x) => `| ${md(x.study)} | ${md(x.outcome)} | ${md(x.result)} | ${md(x.timePoint)} | ${md(x.measure)} | ${md(x.availability)} |`).join('\n')}\n\n: Results of the included studies by outcome.`))
+    // Where a result was taken from: its reports with their kinds, as Canary records them.
+    const sourceOf = (x: ResultRecord) => x.sources?.length
+      ? `${x.taken ? 'taken from another publication: ' : 'from '}${x.sources.map((s) => `${cite(s.work) || md(s.work)} (${s.kind})`).join(', ')}`
+      : x.note ? `taken from another publication: ${md(x.note)}` : 'no source recorded'
+    parts.push(`**Results of the included studies.** Table ${numbers.results} gives each study's result for each outcome, with the report it was taken from, its time point, its effect measure and unit, each group's statistics (a mean, its SD and n, or events and n) and the effect estimate with its precision, where they were recorded. A value is as the study reported it unless it says how it was computed.`,
+      prismaPart(paper, ANSWERS.results, `| Study | Outcome | Result | Source | Time point | Effect measure and unit | Availability |\n|:---|:---|:---|:---|:---|:---|:---|\n${r.results.map((x) => `| ${md(x.study)} | ${md(x.outcome)} | ${md(x.result)} | ${sourceOf(x)} | ${md(x.timePoint)} | ${md(x.measure)} | ${md(x.availability)} |`).join('\n')}\n\n: Results of the included studies by outcome.`))
   }
   if (numbers.syntheses) {
     const flagged = r.syntheses.filter((x) => x.changed.length).length

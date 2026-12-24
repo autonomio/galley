@@ -117,7 +117,7 @@ describe('the studies and syntheses of a paper that is the literature review', (
     const paper = await reviewed(ALL)
     const appendix = studiesAppendix(paper, cite, 3)
     expect(appendix).toContain('| S-1 [@alvarez2019] | Randomized controlled trial | Two hospitals in Spain; Adults having a primary total knee arthroplasty | {{lit.study1.n}}; groups: Tranexamic acid: {{lit.study1.group1.n}}; Placebo: {{lit.study1.group2.n}} | 6 weeks | not recorded |')
-    expect(appendix).toContain('| S-1 | Total blood loss | Tranexamic acid: mean {{lit.result1.group1.value}}, SD {{lit.result1.group1.sd}}, n {{lit.result1.group1.denominator}}; Placebo: mean {{lit.result1.group2.value}}, SD {{lit.result1.group2.sd}}, n {{lit.result1.group2.denominator}}; estimate {{lit.result1.estimate}} (computed as mean of G1 minus mean of G2); precision {{lit.result1.precision}} | 48 hours after surgery | mean difference; unit: mL | reported |')
+    expect(appendix).toContain('| S-1 | Total blood loss | Tranexamic acid: mean {{lit.result1.group1.value}}, SD {{lit.result1.group1.sd}}, n {{lit.result1.group1.denominator}}; Placebo: mean {{lit.result1.group2.value}}, SD {{lit.result1.group2.sd}}, n {{lit.result1.group2.denominator}}; estimate {{lit.result1.estimate}} (computed as mean of G1 minus mean of G2); precision {{lit.result1.precision}} | from [@alvarez2019] (primary report) | 48 hours after surgery | mean difference; unit: mL | reported |')
     expect(appendix).toContain('the status of its reports (Table 3)')
     const printed = fillPlaceholders(appendix, productionRecord(paper))
     expect(printed.unknown).toEqual([])
