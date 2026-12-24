@@ -380,6 +380,8 @@ export interface LiteratureReview {
   /** What galley could not read from Canary for the paper (an older Canary, a field it lacks), for the sign-off sheet. */
   unavailable?: string[]
   gaps?: string[]
+  /** The questions Canary's record says the review leaves open, in its words. */
+  nextQuestions?: string[]
   contradictions?: string[]
   /** Every publication the review read in full and included, cited or not, with its role and why it was included. */
   included?: { workId: string; role: 'core' | 'supporting'; reason: string }[]
