@@ -230,6 +230,13 @@ export interface Disposition {
   verification?: { outcome: 'verified' | 'disagrees' | 'uncertain'; reason: string; family: Family; rechecked?: boolean }
 }
 
+/**
+ * How a defect breaks a paper, by the one rubric every reading of galley's own work uses (findings.ts): 1, it states
+ * something false; 2, it states as a finding what its evidence does not support; 3, it contradicts itself on a
+ * substantive point; 4, it leaves a reader unable to use a core part.
+ */
+export type Category = 1 | 2 | 3 | 4
+
 export interface Finding {
   id: string
   /** When it was raised. */
@@ -383,16 +390,19 @@ export interface DataAnalysis {
   environment?: Record<string, string>
 }
 
-/** A printing defect found in the typeset paper: by the reader (a model reading the pages) or by the mechanical check. */
-/** A problem a reading of the plan found before drafting, and how the author answered it. */
+/** What would break the paper a plan will produce, as a reading of the plan found it before drafting, and how the author answered it. */
 export interface PlanFinding {
   id: string
   reading: number
   family: Family
-  severity: 'P0' | 'P1'
+  category: Category
   about: 'argument' | 'definition' | 'analysis' | 'simulation' | 'evidence'
   /** The ids it concerns: claims, sections, analyses or simulations. */
   where: string
+  /** The words of the plan it concerns. */
+  quote: string
+  /** The words of the plan or its records that show it breaks. */
+  evidence: string
   problem: string
   fix: string
   answer?: { action: 'fixed' | 'rebutted'; how: string }
@@ -401,6 +411,7 @@ export interface PlanFinding {
 /** How much a defect matters to a reader: P0 and P1 are errors a reader would see, P2 and P3 are for a copy editor. */
 export type Severity = 'P0' | 'P1' | 'P2' | 'P3'
 
+/** A printing defect found in the typeset paper: by the reader (a model reading the pages) or by the mechanical check. */
 export interface ProofDefect {
   page: number | null
   where: 'section text' | 'figure' | 'table' | 'equation' | 'references' | 'front matter' | 'appendix' | 'other'

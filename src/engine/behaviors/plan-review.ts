@@ -2,17 +2,19 @@
 // planned and outlined, families other than the author's read the whole plan:
 // its question and direction, what it defines, every claim and what it rests
 // on, the analysis of the data as it ran and the simulations as they ran. They
-// report what would make the paper wrong or get it rejected, while that can
-// still be changed. The author revises the argument and the outline, and
-// designs the simulations again where a finding is about them, until a reading
-// finds nothing more, at most three readings. What still stands then goes to
-// the authors as notes, and drafting goes ahead: the review improves a plan,
-// it never stops one.
+// report only what would break the paper the plan will produce, while that can
+// still be changed, and a family other than the finder's and the author's
+// confirms each finding before anything is changed for it. The author revises
+// the argument and the outline, and designs the simulations again where a
+// finding is about them, until a reading finds nothing that is confirmed, at
+// most three readings. What still stands then goes to the authors as notes,
+// and drafting goes ahead: the review improves a plan, it never stops one.
+import { breakingRubric, CATEGORIES, confirmBreaking, REPORT_BREAKING } from '../findings.js'
 import type { Paper } from '../paper.js'
 import { BLUEPRINT, HOUSE } from '../prompts.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
-import type { Family, PlanFinding } from '../types.js'
+import type { Category, Family, PlanFinding } from '../types.js'
 import { activeClaims, briefBlock, directionField, directionRule, live, noteForAuthors, restateDirection, seatFamily } from './common.js'
 import { planText } from './data.js'
 import { applyClaims, applyOutline, claimRules, KINDS, outlineRules, positioningBlock } from './front.js'
@@ -21,6 +23,8 @@ import { designSimulations } from './simulate.js'
 /** Readings of the plan: the first, and one after each of at most two revisions. */
 export const PLAN_READINGS = 3
 const ABOUT = ['argument', 'definition', 'analysis', 'simulation', 'evidence'] as const
+/** What a reading of the plan asks would break. */
+const PLANNED = 'the paper this plan will produce'
 
 /** The whole plan, as the readers and the author see it. */
 function dossier(paper: Paper): string {
@@ -35,31 +39,30 @@ function dossier(paper: Paper): string {
   ].filter(Boolean).join('\n\n')
 }
 
-const listed = (findings: PlanFinding[]) => findings.map((f) => `${f.id} [${f.severity}, ${f.about}${f.where ? `, ${f.where}` : ''}] ${f.problem} Fix: ${f.fix}${f.answer ? `\n  The author ${f.answer.action === 'fixed' ? 'fixed it' : 'rebutted it'}: ${f.answer.how}` : ''}`).join('\n')
+const listed = (findings: PlanFinding[]) => findings.map((f) => `${f.id} [${f.category} ${CATEGORIES[f.category] ?? 'breaking'}, ${f.about}${f.where ? `, ${f.where}` : ''}] ${f.problem}${f.quote ? ` Quote: "${f.quote}"` : ''}${f.evidence ? ` Evidence: "${f.evidence}"` : ''} Fix: ${f.fix}${f.answer ? `\n  The author ${f.answer.action === 'fixed' ? 'fixed it' : 'rebutted it'}: ${f.answer.how}` : ''}`).join('\n')
 
-/** One family's reading of the plan: what would make the paper wrong (P0) or get it rejected (P1). */
+/** One family's reading of the plan: what would break the paper it will produce. */
 async function readPlan(paper: Paper, seat: 'checker' | 'challenger', family: Family, reading: number, earlier: PlanFinding[]): Promise<PlanFinding[]> {
   const reply = await paper.ask<any>({
     behavior: 'plan-review', target: `reading-${reading}:${family}`, seat, family,
     prompt: `${HOUSE}
 
-You are a referee reading the plan of a paper before any of it is written, so that what is wrong with it can still be changed: its question and direction, what it defines, every claim and what it rests on, the analysis of the data as it ran, and the simulations as they ran. Report only what would make the finished paper wrong (P0), or would make a careful referee in its field reject it (P1):
-- a definition that contradicts another one, or the field's own;
-- a claim that does not follow from the claims it rests on, or that rests on one it does not list;
-- a headline or contribution that follows from the model's own definitions by algebra, so its simulation or analysis adds no evidence for it;
-- an analysis or simulation that computes something other than what the claim it serves says: the wrong window, event, baseline, population or unit;
-- a conclusion that turns on an input set by judgment, with no run that sets it otherwise;
-- a claim the data, the simulations or the literature as positioned cannot support;
-- sections whose purposes contradict each other, or a load-bearing claim no section establishes.
-Do not report wording or style, or what a later step does: sources for the claims are found and verified after this reading, and the text is reviewed again once it is written. Finding nothing is a valid answer.
-For each finding give severity (P0 or P1), about (argument, definition, analysis, simulation or evidence), where (the ids it concerns: claims, sections, analyses or simulations), problem, and fix (what the plan should do instead).
+You are a referee reading the plan of a paper before any of it is written, so that what would break the paper can still be changed: its question and direction, what it defines, every claim and what it rests on, the analysis of the data as it ran, and the simulations as they ran.
+${breakingRubric(PLANNED)}
+In a plan, that is:
+- 1: an analysis or simulation that computes something other than what the claim it serves says (the wrong window, event, baseline, population or unit), or a claim its results contradict;
+- 2: a claim the data, the simulations or the literature as positioned cannot support, a claim that does not follow from the claims it rests on, or a headline that follows from the model's own definitions by algebra, put as what its simulation or analysis shows;
+- 3: a definition that contradicts another one, or sections whose purposes contradict each other;
+- 4: a claim or a section that rests on an analysis that was not computed, or a planned figure with nothing to show.
+${REPORT_BREAKING} Do not report what a later step does: sources for the claims are found and verified after this reading, and the text is reviewed again once it is written.
+For each finding give category (1 to 4), about (argument, definition, analysis, simulation or evidence), where (the ids it concerns: claims, sections, analyses or simulations), quote (the words of the plan it concerns, copied exactly), evidence (the words of the plan or its records that show it breaks, copied exactly), problem, and fix (what the plan should do instead).
 ${earlier.length ? `\nAn earlier reading found these, and the author revised the plan:\n${listed(earlier)}\nReport again any that still stand in the plan below, and anything new.\n` : ''}
 ${dossier(paper)}`,
-    schema: obj({ findings: arr(obj({ severity: enm(['P0', 'P1']), about: enm([...ABOUT]), where: str(), problem: str(), fix: str() })) }),
+    schema: obj({ findings: arr(obj({ category: enm(['1', '2', '3', '4']), about: enm([...ABOUT]), where: str(), quote: str(), evidence: str(), problem: str(), fix: str() })) }),
   })
   return (reply.findings ?? []).map((f: any) => ({
-    id: '', reading, family, severity: f.severity === 'P0' ? 'P0' : 'P1', about: ABOUT.includes(f.about) ? f.about : 'argument',
-    where: String(f.where ?? ''), problem: String(f.problem ?? ''), fix: String(f.fix ?? ''),
+    id: '', reading, family, category: Number(f.category) as Category, about: ABOUT.includes(f.about) ? f.about : 'argument',
+    where: String(f.where ?? ''), quote: String(f.quote ?? ''), evidence: String(f.evidence ?? ''), problem: String(f.problem ?? ''), fix: String(f.fix ?? ''),
   }))
 }
 
@@ -139,11 +142,15 @@ export const reviewPlan: Behavior = {
         while (readers.length && readings < PLAN_READINGS) {
           readings++
           const earlier = findings.filter((f) => f.reading === readings - 1)
-          const found = (await Promise.all(readers.map((r) => readPlan(paper, r.seat, r.family, readings, earlier)))).flat()
+          // Only what another family confirms is revised for, and the plan holds once a reading leaves nothing confirmed.
+          const found = (await Promise.all(readers.map(async (r) => {
+            const read = await readPlan(paper, r.seat, r.family, readings, earlier)
+            return confirmBreaking(paper, { behavior: 'plan-review', target: `confirm-${readings}:${r.family}`, finder: r.family, paper: PLANNED }, read)
+          }))).flat()
           found.forEach((f, i) => { f.id = `R${readings}.${i + 1}` })
           findings.push(...found)
           open = found
-          paper.journal({ event: 'plan-review', reading: readings, findings: found.length, p0: found.filter((f) => f.severity === 'P0').length })
+          paper.journal({ event: 'plan-review', reading: readings, findings: found.length })
           if (!found.length || readings === PLAN_READINGS) break
           await revisePlan(paper, found, readings)
         }
@@ -152,7 +159,7 @@ export const reviewPlan: Behavior = {
         s.planReview = { readings, holds: readings > 0 && !open.length, findings }
         // What still stands goes to the authors, as does any analysis the argument was narrowed around; one the author
         // rebutted was not narrowed around, and its rebuttal stays in the record of the reading.
-        for (const f of open) noteForAuthors(paper, { sectionId: null, quote: '', text: `The reading of the plan before drafting left this open (${f.severity}, ${f.about}${f.where ? `, ${f.where}` : ''}): ${f.problem} What would settle it: ${f.fix}`, kind: 'caution', seat: 'checker', family: f.family, behavior: 'plan-review' })
+        for (const f of open) noteForAuthors(paper, { sectionId: null, quote: '', text: `The reading of the plan before drafting left this open (${CATEGORIES[f.category] ?? 'breaking'}, ${f.about}${f.where ? `, ${f.where}` : ''}): ${f.problem} What would settle it: ${f.fix}`, kind: 'caution', seat: 'checker', family: f.family, behavior: 'plan-review' })
         for (const f of findings.filter((x) => x.about === 'analysis' && x.answer?.action === 'fixed' && !open.includes(x))) noteForAuthors(paper, { sectionId: null, quote: '', text: `A reading of the plan found this in the analysis of the data (${f.where || 'the analysis'}): ${f.problem} The argument was revised around it, as the analysis could not run again: ${f.answer!.how}`, kind: 'caution', seat: 'author', family: author, behavior: 'plan-review' })
         if (!readers.length) paper.note('plan-review', 'No family other than the author\'s was available to read the plan, so drafting starts from the plan as it was made.', true)
         paper.save()
