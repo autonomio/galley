@@ -12,7 +12,7 @@ import { blockText, type PrintedBlock } from './blocks.js'
 import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
 import { CATEGORIES } from './findings.js'
-import type { Paper } from './paper.js'
+import { FAMILY_WORDS, type Paper } from './paper.js'
 import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst } from './literature.js'
 import { worldModelOf } from './worldmodel.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
@@ -112,9 +112,6 @@ const listed = (items: string[]) => items.length > 1 ? `${items.slice(0, -1).joi
 
 /** The models some calls ran on, named as a reader knows them, in the order they first answered. */
 const namesOf = (calls: Call[]) => [...new Set(calls.map((c) => modelName(c.model)))]
-
-/** Each family as the production record's table names it. */
-export const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
 
 /** The model behind something an agent did: the last call of its family that could have made it, no later than it was made. */
 function madeBy(calls: Call[], family: Family, made: (c: Call) => boolean, before?: string): string | undefined {

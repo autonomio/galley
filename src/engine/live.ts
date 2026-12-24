@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { modelForPlace, modelSpec, specIdentity, type Place } from './model-catalog.js'
-import { Paper, usageLimitWait } from './paper.js'
+import { FAMILY_WORDS, Paper, usageLimitWait } from './paper.js'
 import { specFor } from './config.js'
 import { modelName } from './literature.js'
 import type { Family, PaperState } from './types.js'
@@ -82,9 +82,6 @@ export interface LiveView {
 const SEATS: Record<string, string> = { author: 'Author', checker: 'Checker', challenger: 'Challenger', verifier: 'Verifier', adjudicator: 'Adjudicator', referee: 'Referee', human: 'You', galley: 'Galley' }
 const seatName = (seat: string) => SEATS[seat] ?? `${seat.charAt(0).toUpperCase()}${seat.slice(1)} referee`
 const familyOf = (model: string): Family | null => model.startsWith('claude') ? 'claude' : model.startsWith('gpt') ? 'gpt' : model.startsWith('gemini') ? 'gemini' : null
-// Each family by its word alone, as the AI statement names one (render.ts): the live view, which the dev server loads,
-// keeps its own copy rather than load the renderer.
-const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
 /** A model as a person reads it, or its family where neither a call nor the paper's routing names the model. */
 const nameOr = (model: string | undefined, family: Family) => model ? modelName(model) : FAMILY_WORDS[family]
 
