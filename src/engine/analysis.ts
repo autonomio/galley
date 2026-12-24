@@ -381,16 +381,23 @@ export function formatNumber(x: number): string {
   return Number(x.toFixed(digits)).toLocaleString('en-US', { maximumFractionDigits: digits })
 }
 
+// A unit prints as a unit: a qualifier the code gave it ("ms (label)": milliseconds, as the column is labelled) goes
+// with the method, not after every number.
+const printedUnit = (r: AnalysisResult) => r.unit && r.unit !== 'share' ? r.unit.replace(/\s*\(label\)\s*$/, '').trim() : ''
+
+/** What a finding's summary ends with: the method that computed it, with its unit's qualifier where the code gave one. */
+export function resultMethod(r: AnalysisResult): string {
+  const unit = printedUnit(r)
+  return `${r.method}${unit && unit !== r.unit ? `; unit: ${r.unit}` : ''}`
+}
+
 /** A result as the paper states it: a share with its count and n, a number with its unit, each with its interval when it has one. */
 export function formatResult(r: AnalysisResult): { value: string; ci: string; summary: string } {
   const share = r.unit === 'share'
-  // A unit prints as a unit: a qualifier the code gave it ("ms (label)": milliseconds, as the column is labelled) goes
-  // with the method, not after every number.
-  const unit = r.unit && !share ? r.unit.replace(/\s*\(label\)\s*$/, '').trim() : ''
-  const qualified = unit && unit !== r.unit ? `; unit: ${r.unit}` : ''
+  const unit = printedUnit(r)
   const show = (x: number) => share ? `${formatNumber(x * 100)}%` : `${formatNumber(x)}${unit ? ` ${unit}` : ''}`
   const value = share && r.count !== undefined && r.n !== undefined ? `${show(r.value)} (${formatNumber(r.count)} of ${formatNumber(r.n)})` : show(r.value)
   const ci = r.ci_low !== undefined && r.ci_high !== undefined ? `${Math.round((r.ci_level ?? 0.95) * 100)}% CI ${show(r.ci_low)} to ${show(r.ci_high)}` : ''
-  const summary = `${r.name}: ${value}${ci ? ` (${ci})` : ''}${r.n !== undefined && !share ? `, n = ${formatNumber(r.n)}` : ''}; ${r.method}${qualified}`
+  const summary = `${r.name}: ${value}${ci ? ` (${ci})` : ''}${r.n !== undefined && !share ? `, n = ${formatNumber(r.n)}` : ''}; ${resultMethod(r)}`
   return { value, ci, summary }
 }

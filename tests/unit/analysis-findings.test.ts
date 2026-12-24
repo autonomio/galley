@@ -42,7 +42,34 @@ describe('findings and tables', () => {
     expect(block).toContain('A1: median a: 124.5 ms')
     expect(block).toContain('it reports (1) the median delay, for each series (2) the 99.9th percentile of the delays, for each series')
     expect(block).toContain("analysis/P1/tables/within_threshold.csv: The share of each series' delays at or under each threshold. (6,000 rows, by series (3 levels: a, b, c); threshold_ms (2,000 values from 1 to infinity); trial (6,000 levels); columns: series, threshold_ms, share_within, trial)")
-    expect(block).toContain('ESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: P1 (2) the 99.9th percentile of the delays, series c: too few delays.')
+    expect(block).toContain('ESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results:\n- P1 (2) the 99.9th percentile of the delays, series c: too few delays')
+  })
+
+  it('prints a method that many findings share once, and each finding still names the method it came from', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const shared = 'The 99.9th percentile of the delays, by the order statistic of the sorted sample.'
+    const results = [{ ...finding('median a', 1), method: 'The sample median.' }, ...['a', 'b', 'c'].map((s) => ({ ...finding(`p99.9 ${s}`, 2), method: shared }))]
+    paper.state.analysis = { field: '', conventions: [], preparation: [], mode: 'code', plan: [P1], runs: { P1: { ok: true, code: '', results, checks: [], tables: [], missing: [], attempts: 1, ms: 1 } } }
+    paper.state.measurements = Object.fromEntries(results.map((r, i) => [`A${i + 1}`, { id: `A${i + 1}`, analysis: 'P1', name: r.name, ...formatResult(r), summary: `P1 ${formatResult(r).summary}`, n: 200 }]))
+    const block = measurementsBlock(paper)
+    expect(block.split(shared)).toHaveLength(2)
+    expect(block).toContain(`P1 method 1: ${shared}\nA1: P1 median a: 124.5 ms, n = 200; The sample median.\nA2: P1 p99.9 a: 124.5 ms, n = 200; P1 method 1\n`)
+    // Putting the method back in place of its name gives every finding's line as it stood.
+    const expanded = block.replace(/; P1 method 1\n/g, () => `; ${shared}\n`)
+    for (const [i, r] of results.entries()) expect(expanded).toContain(`A${i + 1}: P1 ${formatResult(r).summary}\n`)
+  })
+
+  it('prints checks that share their method and what follows under them once, and an estimate missing several groups once', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const check = (assumption: string, holds: boolean, p?: number) => ({ assumption, method: 'Ljung–Box on the delays in order', holds, ...(p !== undefined ? { p } : {}), note: 'The intervals assume independent delays.' })
+    const checks = [check('series a is independent', true, 0.41), check('series b is independent', false, 0.003), { ...check('series c is independent', true), note: 'Too few delays to tell.' }]
+    const missing = ['b', 'c', 'd'].map((s) => ({ estimate: 2, group: `series ${s}`, why: s === 'd' ? 'no delays' : 'too few delays' }))
+    paper.state.analysis = { field: '', conventions: [], preparation: [], mode: 'code', plan: [P1], runs: { P1: { ok: true, code: '', results: [], checks, tables: [], missing, attempts: 1, ms: 1 } } }
+    const block = measurementsBlock(paper)
+    expect(block).toContain('P1, each by (Ljung–Box on the delays in order), with what follows: The intervals assume independent delays.\n- series a is independent: holds (p = 0.41)\n- series b is independent: does not hold (p = 0.003)\nP1: series c is independent: holds (Ljung–Box on the delays in order). Too few delays to tell.')
+    expect(block).toContain('- P1 (2) the 99.9th percentile of the delays, for each group below:\n  - series b; series c: too few delays\n  - series d: no delays')
   })
 
   it('holds findings to the plan: one number takes one finding, and every finding reports a planned estimate', () => {
