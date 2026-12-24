@@ -203,7 +203,7 @@ function statusData(paper: Paper): Record<string, unknown> {
       // Each family by the models the paper's settings give it, as the wizard names the families before a paper starts.
       models: Object.fromEntries(FAMILIES.map((family) => [family, paper.config.routing ? familyModels(paper.config.routing, family) : modelName(specFor(paper.config, family).model)])),
       // Without routing, a seat runs on the paper's model for its family, not on a fixed label for the family.
-      seats: Object.fromEntries(Object.entries(paper.config.seats).map(([seat, family]) => [seat, paper.config.routing ? modelForPlace(paper.config.routing, seat as Place).identity : modelName(specFor(paper.config, family).model)])),
+      seats: Object.fromEntries(Object.entries(paper.config.seats).map(([seat, family]) => [seat, modelName(paper.config.routing ? modelForPlace(paper.config.routing, seat as Place).selector : specFor(paper.config, family).model)])),
     },
   }
 }
