@@ -63,7 +63,9 @@ async function references(paper: Paper): Promise<{ refs: Record<string, unknown>
       if (csl) work.csl = csl
     }
     const title = titleWords(work.title)
-    const ids = [work.doi ? `doi:${work.doi.toLowerCase()}` : '', title.length >= 4 ? `title:${title.join(' ')}` : ''].filter(Boolean)
+    // A title is one work's only with its first author (or, without one, its year): two works can share a title.
+    const by = work.authors[0] ? titleWords(work.authors[0]).at(-1) : work.year
+    const ids = [work.doi ? `doi:${work.doi.toLowerCase()}` : '', title.length >= 4 ? `title:${title.join(' ')}|${by ?? ''}` : ''].filter(Boolean)
     const first = ids.map((id) => firstBy.get(id)).find(Boolean)
     if (first) {
       aliases.set(key, first)
@@ -312,9 +314,10 @@ export function fitTables(markdown: string, layout: Record<string, number> = {})
     const shares = columnShares(widths)
     const dashes = shares.map((share) => Math.max(3, Math.round(share * 60)))
     const rule = `|${aligns.map((a, c) => `${a.startsWith(':') ? ':' : ''}${'-'.repeat(dashes[c])}${a.endsWith(':') ? ':' : ''}`).join('|')}|`
-    // Its height: each row as many lines as its fullest cell wraps to, at about 95 characters of 9pt text a line.
+    // Its height: each row as many lines as its fullest cell wraps to, at about 95 characters of 9pt text a line. A
+    // row's cells past the header's columns are not printed (pandoc drops them), so they take no room.
     const sum = shares.reduce((a, b) => a + b, 0)
-    const height = rows.reduce((h, r) => h + 0.42 * (1 + Math.max(1, ...r.map((cell, c) => Math.ceil(printedLength(cell) / Math.max(4, 95 * shares[c] / sum))))), 0)
+    const height = rows.reduce((h, r) => h + 0.42 * (1 + Math.max(1, ...r.slice(0, shares.length).map((cell, c) => Math.ceil(printedLength(cell) / Math.max(4, 95 * shares[c] / sum))))), 0)
     const table = [lines[i], rule, ...lines.slice(i + 2, end)]
     // A table a reading found did not fit its page is set as its level says: in smaller type, then on a page turned
     // to landscape, then both.
@@ -472,7 +475,7 @@ export function availabilityBlock(paper: Paper): PrintedBlock {
   const runs = runsOf(paper)
   const evidence = 'The claims of this manuscript, the evidence each rests on and the verbatim passages of its sources accompany it as a supplementary evidence package.'
   const analysis = analyses.length ? ' The code of each analysis of the data accompanies it as it ran, with the versions of the software it ran on (analysis/: one folder for each analysis, run with `python analysis.py data.json`).' : ''
-  const reproduction = runs.length ? ' The simulations can be rerun, and every simulated number checked against this manuscript, with the reproduction package that accompanies it (simulation/: `node simulate.mjs --verify`, or index.html in a browser).' : ''
+  const reproduction = runs.length ? ' The simulations can be rerun with the reproduction package that accompanies it (simulation/: `node simulate.mjs --verify`, or index.html in a browser), which checks every number of each run against the value recorded when this manuscript was typeset.' : ''
   return {
     id: 'availability',
     label: 'the data and code availability statement',
@@ -488,10 +491,19 @@ export function availabilityBlock(paper: Paper): PrintedBlock {
   }
 }
 
+/**
+ * Whether a text prints anything in the PDF and the Word file: both drop raw LaTeX (a ```{=latex} block, a `…`{=latex}
+ * span, an environment or a command outside math and code), so a text of only that prints nothing.
+ */
+export function printsText(text: string): boolean {
+  const left = text.replace(/```\s*\{=(?:latex|tex)\}[\s\S]*?```|`[^`\n]*`\{=(?:latex|tex)\}|(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)|\\begin\{([A-Za-z*]+)\}[\s\S]*?\\end\{\2\}|\\[A-Za-z]+(?:\[[^\]\n]*\])?(?:\{[^{}\n]*\})*/g, (_m, kept?: string) => kept ?? ' ')
+  return /[\p{L}\p{N}]/u.test(left)
+}
+
 /** The sections the paper prints, in order: a section with no text and no figure prints no heading, a hole in the paper. */
 export function printedSections(paper: Paper): Section[] {
   const s = paper.state
-  return (s.outline?.sections ?? []).filter((section) => (s.passages[section.id]?.text ?? '').trim() || s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file))
+  return (s.outline?.sections ?? []).filter((section) => printsText(s.passages[section.id]?.text ?? '') || s.figures.some((f) => f.sectionId === section.id && f.status === 'rendered' && f.file))
 }
 
 export async function buildManuscript(paper: Paper): Promise<{ markdown: string; refs: Record<string, unknown>[]; record: Record_ }> {
@@ -1258,8 +1270,23 @@ export function exportEvidence(paper: Paper, record: Record_, out = paper.path('
       const work = s.works[cite.workId]
       const sid = `S-${uuidish(`${s.slug}:${cite.workId}:${cite.passage}`)}`
       const eid = `E-${uuidish(`${s.slug}:${cite.id}`)}`
-      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'publication', title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator: 'abstract', excerpt: cite.passage, access: 'inspected' }))
-      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: ['Verified against the abstract; the full text was not inspected.'], premise_claim_ids: [], claim_ids: [cid] }))
+      // A finding of the systematic review was quoted from the full text and audited there, and its locator names the
+      // paragraphs (one imported before locators were kept says only that it was the full text); every other passage was
+      // verified against the abstract.
+      const locator = cite.locator ?? (c.origin === 'review' ? 'full text' : 'abstract')
+      const fullText = /^full text\b/i.test(locator)
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'publication', title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator, excerpt: cite.passage, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: [fullText ? 'Quoted from the full text and audited by the systematic review; galley\'s verifier did not check it again.' : 'Verified against the abstract; the full text was not inspected.'], premise_claim_ids: [], claim_ids: [cid] }))
+      evidenceIds.push(eid)
+    }
+    // A claim that states numbers galley measured in the authors' data rests on those measurements, kept in this package.
+    for (const id of new Set([...c.text.matchAll(/\{\{\s*data\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))) {
+      const m = s.measurements?.[id]
+      if (!m) continue
+      const sid = `S-${uuidish(`${s.slug}:measurement:${id}`)}`
+      const eid = `E-${uuidish(`${s.slug}:measurement:${c.id}:${id}`)}`
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'reasoning', title: `Measurement ${id} of the authors' data`, uri: null, date: s.createdAt.slice(0, 10), locator: `measurements.json#/${Object.keys(s.measurements!).indexOf(id)}`, excerpt: m.summary || m.value, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'derivation', summary: `Computed from the authors' data: ${m.summary || m.value}`, source_ids: [sid], independent: false, limitations: [], premise_claim_ids: [], claim_ids: [cid] }))
       evidenceIds.push(eid)
     }
     const study = s.softwareEvaluation
@@ -1355,6 +1382,8 @@ export function contentHash(paper: Paper): string {
     ...(corrected.length ? { corrected } : {}),
     // A part written again from its records, and a table or figure set to fit its page, print a new revision too.
     ...(s.blocks ? { blocks: s.blocks } : {}), ...(s.layout ? { layout: s.layout } : {}),
+    // So does the claim ledger, printed as an appendix only when it is asked for.
+    ...(paper.config.ledgerAppendix === true ? { ledgerAppendix: true } : {}),
     passages: Object.values(s.passages).map((p) => p.text), frame: s.frame, outcome: s.outcome,
     // The claim ledger is printed as an appendix, so a restated claim is a new revision too.
     claims: s.claims.map((c) => [c.id, c.status, c.text]),

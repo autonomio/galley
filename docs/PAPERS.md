@@ -60,7 +60,7 @@ In `papers/<slug>/out/`:
 | `production-journal.jsonl` | every step, model call, verdict and decision, with its time: the record that the paper was produced as described |
 | `submission.zip` | all of the above |
 
-The manuscript ends with its claim ledger as an appendix (every claim, its kind, its standing, whether the seed or the system made it, and the sources it rests on; `"ledgerAppendix": false` leaves it out), then a statement of how it was produced and its production record: model calls per family, tokens, claims added and narrowed, citations verified and rejected, referee findings and how they were resolved. Numbers about the run that the text itself states are written as placeholders and filled in from that record wherever the paper is shown.
+The manuscript ends with a statement of how it was produced and its production record: model calls per family, tokens, claims added and narrowed, citations verified and rejected, referee findings and how they were resolved. Numbers about the run that the text itself states are written as placeholders and filled in from that record wherever the paper is shown. The claim ledger (every claim, its kind, its standing, whether the seed or the system made it, and the sources it rests on) is the authors' to see, in the editor's working notes and the evidence package; the manuscript prints it as an appendix only with `"ledgerAppendix": true`.
 
 Behind it, in the paper's folder: `seed.md`, `state.json` (everything decided so far), `journal.jsonl` (every step, call and outcome) and `calls/` (every prompt and answer). Every sentence traces back to the call that wrote it and the evidence it rests on.
 
@@ -246,6 +246,7 @@ You can work in it at any time, while the paper is being written:
 | `fixAttempts` | 3 | answers per finding before adjudication |
 | `routing` | resolved from Settings → Models | recorded slots and role assignments for the paper |
 | `off` | none | behaviors to switch off, by id |
+| `ledgerAppendix` | `false` | `true` prints the claim ledger as an appendix |
 | `declarations` | none | `availability`, `competing_interests`, `funding` |
 
 Earlier papers retain their family-based settings in `seats`, `models`, and `lightModels`.
