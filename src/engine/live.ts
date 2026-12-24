@@ -5,7 +5,7 @@
 // the text and the threads themselves.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { modelForPlace, modelSpec, specIdentity, type Place } from './model-catalog.js'
+import { modelForPlace, modelSpec, SLOTS, specIdentity, type ModelRouting, type Place } from './model-catalog.js'
 import { FAMILY_WORDS, Paper, usageLimitWait } from './paper.js'
 import { specFor } from './config.js'
 import { modelName } from './literature.js'
@@ -84,6 +84,11 @@ const seatName = (seat: string) => SEATS[seat] ?? `${seat.charAt(0).toUpperCase(
 const familyOf = (model: string): Family | null => model.startsWith('claude') ? 'claude' : model.startsWith('gpt') ? 'gpt' : model.startsWith('gemini') ? 'gemini' : null
 /** A model as a person reads it, or its family where neither a call nor the paper's routing names the model. */
 const nameOr = (model: string | undefined, family: Family) => model ? modelName(model) : FAMILY_WORDS[family]
+
+/** A family named by the models a routing gives it, which can be more than one: Gemini 4 Carbon and Gemini 4 Hydrogen. */
+export function familyModels(routing: ModelRouting, family: Family): string {
+  return [...new Set(SLOTS.map((slot) => routing.slots[slot]).filter((model) => modelSpec(model).family === family).map((model) => modelName(model.selector)))].join(' and ')
+}
 
 // Which seat does a behavior's work, for the activity line.
 const WORKS: Record<string, string> = {

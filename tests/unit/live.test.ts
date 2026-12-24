@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { livePapers, liveView } from '../../src/engine/live.js'
+import { familyModels, livePapers, liveView } from '../../src/engine/live.js'
 import { catalogModel, type ModelRouting } from '../../src/engine/model-catalog.js'
 import { Paper } from '../../src/engine/paper.js'
 import type { PaperState } from '../../src/engine/types.js'
@@ -85,6 +85,17 @@ describe('liveView', () => {
     expect(analysis()).toBe('1 analysis planned, reviewed by Gemini 4 Hydrogen · shared preparation done · 0 of 1 computed')
     paper.journal({ event: 'call', behavior: 'analysis-review', target: 'data', seat: 'checker', family: 'gemini', model: 'gemini-4-carbon-high', effort: 'high' })
     expect(analysis()).toBe('1 analysis planned, reviewed by Gemini 4 Carbon · shared preparation done · 0 of 1 computed')
+  })
+
+  it('names a family by every model the routing gives it, and by none where it gives it none', () => {
+    const routing: ModelRouting = {
+      slots: { primary: catalogModel('codex', 'gpt-6.2-sol', 'xhigh'), secondary: catalogModel('antigravity', 'gemini-4-carbon-high', 'high'), tertiary: catalogModel('antigravity', 'gemini-4-hydrogen-medium', 'medium') },
+      places: { author: 'primary', checker: 'secondary', challenger: 'tertiary', verifier: 'tertiary', methods: 'secondary', field: 'tertiary', citations: 'secondary', editor: 'tertiary', adjudicator: 'independent' },
+    }
+    expect(familyModels(routing, 'gemini')).toBe('Gemini 4 Carbon and Gemini 4 Hydrogen')
+    expect(familyModels(routing, 'gpt')).toBe('GPT-6.2 Sol')
+    // The status window names such a family by its name alone.
+    expect(familyModels(routing, 'claude')).toBe('')
   })
 
   it('shows what a plan restated of the direction, though its title stays', () => {
