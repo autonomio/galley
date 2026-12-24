@@ -362,6 +362,13 @@ export interface LiteratureReview {
   caveats?: string[]
   /** The ledger claims the review contributed. */
   claimIds?: string[]
+  /** A paper that is the review: its one-line description, as the author's model drafted it with the question, and that model. */
+  description?: string
+  descriptionBy?: string
+  /** How the review chose the records it screened, as its run recorded it: by coverage, or every record its searches retrieved. */
+  selection?: 'coverage' | 'screen_all'
+  /** The review's declarations as galley last recorded them in Canary: what Canary took, refused, or could not be sent. */
+  declared?: { key: string; fingerprint: string; at: string; recorded: string[]; refused: { field: string; status: number; error: string }[]; unrecorded?: string }
 }
 
 /** One planned analysis of the authors' data: what it asks, how, with what uncertainty, and how its assumptions are checked. */

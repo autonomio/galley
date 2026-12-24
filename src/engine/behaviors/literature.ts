@@ -3,8 +3,10 @@
 // the ledger. For a paper it runs in the background, alongside the rest; only
 // drafting the review section waits for it. A thesis is formulated from it.
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { awaitReview, importReview, REVIEW_SECTION, reviewBundle, submitReview } from '../literature.js'
+import { awaitReview, importReview, REVIEW_SECTION, reviewBundle, selectionFor, submitReview } from '../literature.js'
 import { HOUSE } from '../prompts.js'
+import { writeSignoff } from '../render.js'
+import { declarationsFingerprint, recordDeclarations } from '../review-declarations.js'
 import type { Behavior } from '../scheduler.js'
 import { obj, str } from '../schema.js'
 import { briefBlock, live, now, seatFamily } from './common.js'
@@ -21,26 +23,30 @@ export const literatureReview: Behavior = {
       key: 'literature-review:paper', label: 'literature review (Canary)', background: true,
       run: async () => {
         if (!s.literature) {
+          // A paper that is the review also gives Canary the review's description, from which Canary drafts its title.
+          const described = paper.config.literatureReview === 'load-bearing' && paper.config.mode !== 'thesis'
+          const family = seatFamily(paper, 'author')
           const reply = await paper.ask<any>({
-            behavior: 'literature-review', target: 'question', seat: 'author', family: seatFamily(paper, 'author'),
+            behavior: 'literature-review', target: 'question', seat: 'author', family,
             prompt: `${HOUSE}
 
 Write the question for a review of the published literature that this ${paper.config.mode === 'thesis' ? 'thesis' : 'paper'} needs: what is already known about its subject. Canary will search the literature with it, screen the candidates, read the full papers and report what they establish.
 ${paper.config.mode === 'thesis' ? `${STANCE_REVIEW[paper.config.stance ?? 'extend']}\n` : ''}- One question in plain words, at most 30 words, about the evidence in the field, not about this ${paper.config.mode === 'thesis' ? 'thesis' : 'paper'} or what it contributes.
 - Specific enough to judge a study in or out (name the population, phenomenon or intervention, and the outcome, where they apply), broad enough that published studies answer it.
 - In the words the field's own papers use.
-
+${described ? `\nAnd the review's description: its subject in one line, as a title names it, such as "Caffeine and sprint performance in trained adults": the population, the intervention or exposure and the outcome where they apply, in at most 15 words, with no question mark and without the word "review".\n` : ''}
 ${briefBlock(paper)}
 
-Return question.`,
-            schema: obj({ question: str() }),
+Return question${described ? ' and description' : ''}.`,
+            schema: described ? obj({ question: str(), description: str() }) : obj({ question: str() }),
           })
-          s.literature = { question: String(reply.question).trim(), status: 'running' }
+          const description = described ? String(reply.description ?? '').replace(/\s+/g, ' ').trim() : ''
+          s.literature = { question: String(reply.question).trim(), status: 'running', ...(description ? { description, descriptionBy: paper.modelFor({ seat: 'author', family }).model } : {}) }
           paper.save()
         }
         const lit = s.literature
         if (!lit.key) {
-          const { key, note } = await submitReview(lit.question, `galley: ${s.plan?.workingTitle || s.slug}`)
+          const { key, note } = await submitReview(lit.question, `galley: ${s.plan?.workingTitle || s.slug}`, undefined, selectionFor(paper))
           if (note) paper.note('literature-review', note, true)
           lit.key = key
           lit.submittedAt = now()
@@ -51,7 +57,10 @@ Return question.`,
         const done = paper.begin({ behavior: 'literature-review', target: 'review', what: `Canary literature review ${lit.key}` })
         let ended: { status: string; answered: boolean }
         try {
-          ended = await awaitReview(lit.key)
+          ended = await awaitReview(lit.key, undefined, () => {
+            paper.journal({ event: 'literature_resumed', key: lit.key })
+            paper.say(`… literature-review: Canary run ${lit.key} resumed where it stopped when model use ran out`)
+          })
         } finally {
           done()
         }
@@ -77,6 +86,35 @@ Return question.`,
         else s.literature = { question: '', status: 'failed' }
         if (s.outline && !s.passages[REVIEW_SECTION]) s.outline.sections = s.outline.sections.filter((sec) => sec.id !== REVIEW_SECTION)
         paper.note('literature-review', 'The literature review (targeted) did not finish, so the paper has no review section.', true)
+      },
+    }]
+  },
+}
+
+/**
+ * A paper that is the review records its declarations in Canary, as review decisions in the first author's name: once
+ * its review is submitted, and again whenever the authors change one. It runs in the background and never holds up the
+ * paper; what Canary refuses, or what could not be sent, is the authors' to see on the sign-off sheet.
+ */
+export const reviewDeclarations: Behavior = {
+  id: 'review-declarations', stage: 'substance', modes: ['paper'], improver: true, title: 'Review declarations', attempts: 2,
+  ready: (paper) => {
+    const lit = paper.state.literature
+    if (paper.config.literatureReview !== 'load-bearing' || !live(paper) || !lit?.key || lit.status === 'failed') return []
+    const fingerprint = declarationsFingerprint(paper)
+    if (lit.declared?.fingerprint === fingerprint) return []
+    const key = lit.key
+    return [{
+      // Keyed by the last recording too: a declaration changed back to what it was is a new recording, not one settled.
+      key: `review-declarations:${fingerprint}:${lit.declared?.at ?? 'first'}`, label: 'review declarations (Canary)', background: true,
+      run: async () => {
+        await recordDeclarations(paper, key, fingerprint)
+        // The sheet may have been written before Canary answered.
+        writeSignoff(paper)
+      },
+      skip: () => {
+        if (lit.key === key) lit.declared = { key, fingerprint, at: now(), recorded: [], refused: [], unrecorded: 'galley could not reach Canary to record them; it records them again once a declaration changes.' }
+        paper.note('review-declarations', 'The review\'s declarations could not be recorded in Canary: the paper prints them, and the sign-off sheet lists them.', true)
       },
     }]
   },
