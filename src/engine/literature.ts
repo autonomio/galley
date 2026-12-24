@@ -353,6 +353,12 @@ export function importReview(paper: Paper, data: any, bundlePath: string): void 
   if (section) section.claimIds = claimIds
 }
 
+/**
+ * Who audited the review's findings, as its run recorded it: the model that did the research, in a separate session,
+ * unless the run names another.
+ */
+const auditor = (lit: LiteratureReview) => !lit.models || lit.models.audit === lit.models.research ? 'the same model, in a separate session,' : 'a second model'
+
 /** A recorded text as a sentence, ending in its own stop. */
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
@@ -405,7 +411,7 @@ export const LIT_PLACEHOLDERS: Record<string, string> = {
   'lit.supporting': 'included studies that inform it (supporting)',
   'lit.queries': 'search queries run',
   'lit.findings': 'findings reported',
-  'lit.audited': 'findings the independent audit checked',
+  'lit.audited': 'findings the audit checked',
   'lit.cited': 'included publications cited',
   'lit.excludedScreening': 'candidates excluded on title and abstract',
   'lit.excludedFullText': 'full texts read and then excluded',
@@ -431,7 +437,7 @@ Search queries: ${lit.protocol.queries.map((q) => `"${q}"`).join('; ')}
 Eligible as core studies: ${lit.protocol.eligibility.core}
 Eligible as supporting studies: ${lit.protocol.eligibility.supporting}
 Excluded: ${lit.protocol.eligibility.exclusion}
-How it was done: the search was planned from the question; records were chosen for screening by how much of the question each would cover, screened by title and abstract, read in full, and each finding was extracted with the verbatim passages it rests on; an independent audit checked every finding against those passages.
+How it was done: the search was planned from the question; records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on; ${auditor(lit)} audited every finding against those passages.
 Why the search stopped: ${lit.stopping || 'a coverage rule, not exhaustion'}
 ${limits}
 Appendix: the paper's appendix gives the full protocol, how the records were narrowed (with a figure), every query and every included publication, each in the references.
@@ -443,7 +449,7 @@ ${Object.entries(LIT_PLACEHOLDERS).map(([key, meaning]) => `{{${key}}}: ${meanin
 
 /** How the review section is written, on top of the rules every section follows. */
 export const REVIEW_SECTION_RULES = `This section reports the literature review above. Write it in this order:
-1. How the review was done, in one paragraph: the question, the source and the queries, how records were chosen for screening, the eligibility criteria, the screening and full-text reading, the independent audit and why the search stopped, with every count as its placeholder; then that the appendix gives the full protocol, every query and every included publication. Call it a literature review throughout, and never a systematic review: it is a targeted review, not a systematic review in the formal sense.
+1. How the review was done, in one paragraph: the question, the source and the queries, how records were chosen for screening, the eligibility criteria, the screening and full-text reading, the audit as the review above describes it and why the search stopped, with every count as its placeholder; then that the appendix gives the full protocol, every query and every included publication. Call it a literature review throughout, and never a systematic review: it is a targeted review, not a systematic review in the formal sense.
 2. What the reviewed studies establish, organised by theme rather than study by study: each finding above with its citations, stated plainly with its citations; where a finding's evidence is thin, say so in a note for the authors, not in the text.
 3. Where the studies disagree and what they leave open, from the review above.
 4. One short paragraph relating this paper's contribution to what the review found, claiming no more than the paper's own claims.
@@ -513,7 +519,7 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
     part('review-question'),
     `**Source.** OpenAlex: titles, abstracts and indexed full text, limited to publications with an open-access full text.`,
     part('review-eligibility'),
-    `**Screening, reading and audit.** Records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full, and each finding was extracted with the verbatim passages it rests on. An independent audit checked every finding against those passages.`,
+    `**Screening, reading and audit.** Records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on. ${auditor(lit).replace(/^\w/, (c) => c.toUpperCase())} audited every finding against those passages.`,
     part('review-stopping'),
     // Each figure and table is referred to by the number it prints with.
     `**How the records were narrowed.** ${flowFigure ? `Figure ${numbers.figure} shows the flow of records, and Table ${numbers.table}` : `Table ${numbers.table}`} gives the count at each stage.`,
