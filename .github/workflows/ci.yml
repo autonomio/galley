@@ -17,6 +17,8 @@ jobs:
       - run: npm ci
       - name: Install manuscript typesetters
         run: |
+          # pdftotext reads a typeset paper back, as a paper's run does; the image carries it too.
+          sudo apt-get install -y --no-install-recommends poppler-utils
           mkdir -p "$RUNNER_TEMP/galley-typesetters"
           cd "$RUNNER_TEMP/galley-typesetters"
           curl --fail --silent --show-error --location --retry 3 -o pandoc.tar.gz https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz
