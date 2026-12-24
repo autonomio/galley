@@ -7,16 +7,24 @@ export const READS: Record<string, string[]> = {
   '/api/runs': ['runs[].key', 'runs[].live'],
   // reviewRun (literature.ts).
   '/api/runs/{key}': ['key', 'status', 'live', 'answered', 'papers_covered'],
-  // importReview (literature.ts), with the fallbacks it reads when a field is absent.
+  // importReview (literature.ts), with the limits it states of how the review was done (processLimits) and the
+  // fallbacks it reads when a field is absent.
   '/api/runs/{key}/bundle': [
     'key', 'live', 'bundle.created_at',
+    'bundle.specification.resolved.retrieval.access', 'bundle.specification.resolved.retrieval.selection',
+    'bundle.specification.resolved.retrieval.target_papers',
     'research.run.started_at', 'research.run.seconds', 'research.run.research_model', 'research.run.audit_model',
     'research.run.discovered', 'research.run.available_unique_sources', 'research.run.papers_reviewed', 'research.run.papers_core', 'research.run.papers_supporting',
+    'research.run.additional_sources', 'research.run.selection_method', 'research.run.minimum_papers', 'research.run.target_papers',
     'research.query_net.concepts[].name', 'research.query_net.concepts[].synonyms',
     'research.query_net.eligibility.core', 'research.query_net.eligibility.supporting', 'research.query_net.eligibility.exclusion',
-    'research.query_net.queries[].search',
+    'research.query_net.queries[].search', 'research.query_net.queries[].source',
+    'research.access.excluded',
     'research.coverage.stopping_reason', 'research.coverage.discovered_candidates', 'research.coverage.assessed_candidates',
     'research.coverage.retrieved_sources', 'research.coverage.reviewed_papers', 'research.coverage.core_papers', 'research.coverage.supporting_papers',
+    'research.coverage.selection_method', 'research.coverage.target_papers', 'research.coverage.scarcity_statement',
+    'research.coverage.search_progress.queries',
+    'research.answer.caveats',
     'research.answer.claims[].id', 'research.answer.claims[].text', 'research.answer.claims[].evidence_ids',
     'research.answer.claims[].uncertainty.class', 'research.answer.claims[].uncertainty_class',
     'research.answer.evidence[].id', 'research.answer.evidence[].paragraph_id', 'research.answer.evidence[].quote',
