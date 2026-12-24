@@ -6,6 +6,15 @@
 //       --literature-review <yes|load-bearing>   add a literature review (targeted), in support or as the paper itself
 //         targeted: Canary screens the records that cover most of the question, reads at least the target number
 //         of full papers (50), and stops by a recorded rule. It does not screen every record its searches find.
+//       --screen-all yes   for a paper that is the review: Canary screens every record its searches retrieve, by default
+//         5 pages of 200 records per query in each search round, and reads every one it includes in full: several
+//         hours instead of about one, and several times the model use. galley resumes it when model use runs out.
+//       a paper that is the review declares what its PRISMA checklist asks, printed and recorded in Canary:
+//         --review-description <the review's subject in one line>   (galley's draft is only its proposal until then)
+//         --registration <registry and number | "not registered">   --protocol <link | "not prepared">
+//         --amendments <text | none>   --funder-role <text | none>   --interest-management <text | none>
+//         --data-collection-forms, --extracted-data, --analysis-data, --analytic-code, --other-materials:
+//           each an HTTPS link where it is public, "on request" with a contact email or form, or "not available"
 //   galley new <dir> <seed.md>       start a paper without running it
 //   galley run <dir> [--until id]    run (or resume) a paper; picks up notes you wrote in the editor
 //   galley status <dir>              where a paper stands
@@ -23,7 +32,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { LADDER } from './behaviors/index.js'
 import { answerChoice, leaveAnswer, takeAnswers } from './behaviors/truth.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from '../core/software-subject.js'
-import { defaultConfig, FAMILIES, familiesOn, specFor } from './config.js'
+import { defaultConfig, FAMILIES, familiesOn, specFor, type PaperConfig } from './config.js'
 import { budgetLine, canaryPython, canarySearch, latestCanary, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
 import { activeModelFamilies, catalogRevision, modelForPlace, modelSpec, providerNames, readModelCatalog, resolveRouting, restrictRouting, SLOTS, type ModelRouting, type Place } from './model-catalog.js'
 import { codexBin, resetHintMs, testModel } from './models.js'
@@ -40,6 +49,7 @@ import { keepWorldModel, loadWorldModelFile, worldModelName, worldModelSummary }
 import { reviewDone } from './behaviors/close.js'
 import { finishedPaper, serious } from './behaviors/common.js'
 import { modelName, REVIEW_SETTINGS } from './literature.js'
+import { declarationsMade } from './review-declarations.js'
 import type { Family } from './types.js'
 
 const [command, ...args] = process.argv.slice(2)
@@ -59,6 +69,15 @@ function option(value: string | undefined): true | 'load-bearing' | undefined {
   if (!value) return undefined
   if (/^load[-_ ]?bearing$|^main$|^central$/i.test(value)) return 'load-bearing'
   return /^(yes|true|on|systematic)$/i.test(value) ? true : undefined
+}
+
+/** A paper that is the review: the declarations its PRISMA checklist asks for, from their flags. */
+function reviewDeclarationFlags(): NonNullable<PaperConfig['declarations']> {
+  const given = (name: string) => flag(name)?.trim() || undefined
+  const named = [['forms', 'data-collection-forms'], ['extracted_data', 'extracted-data'], ['analysis_data', 'analysis-data'], ['code', 'analytic-code'], ['other', 'other-materials']] as const
+  const materials = Object.fromEntries(named.flatMap(([key, name]) => given(name) ? [[key, given(name)!]] : []))
+  const declared = { description: given('review-description'), registration: given('registration'), protocol: given('protocol'), amendments: given('amendments'), sponsor_roles: given('funder-role'), interest_management: given('interest-management') }
+  return { ...Object.fromEntries(Object.entries(declared).filter(([, v]) => v)), ...(Object.keys(materials).length ? { materials } : {}) }
 }
 
 /** Model families as a list (claude,gpt,gemini): at least two, so one writes and another checks. */
@@ -194,6 +213,8 @@ function statusData(paper: Paper): Record<string, unknown> {
     seed: s.seed.text,
     settings: {
       literatureReview: paper.config.literatureReview ?? false, simulation: paper.config.simulation ?? false,
+      // A paper that is the review: how far Canary screens, and which of its declarations are made.
+      ...(paper.config.literatureReview === 'load-bearing' ? { screenAll: paper.config.screenAll === true, reviewDeclarations: declarationsMade(paper) } : {}),
       rounds: paper.config.rounds, words: paper.config.words, venue: paper.config.venue,
       authors: paper.config.authors.map((a) => a.affiliation ? `${a.name}, ${a.affiliation}` : a.name),
       materials: (paper.config.materials ?? []).map((m) => `${m.name}${m.kind === 'dataset' ? (m.private ? ' (private dataset)' : ' (shared dataset)') : m.kind === 'link' ? ' (link)' : ''}`),
@@ -403,6 +424,18 @@ async function main(): Promise<void> {
       if (stance && !['extend', 'contest', 'reframe'].includes(stance)) throw new Error('--stance is extend, contest or reframe')
       if (mode && subject) throw new Error('Choose a paper to use a software commit.')
       const routing: ModelRouting | undefined = process.env.GALLEY_MODEL_ROUTING ? JSON.parse(process.env.GALLEY_MODEL_ROUTING) : undefined
+      // A paper that is the review: how far Canary screens, and the declarations its PRISMA checklist asks for.
+      const isReview = !mode && option(flag('literature-review')) === 'load-bearing'
+      const screenAll = /^(yes|true|on)$/i.test(flag('screen-all') ?? '')
+      const reviewDeclared = reviewDeclarationFlags()
+      if (screenAll && !isReview) console.log('Screening every record is for a paper that is the review (--literature-review load-bearing); this review stays targeted.')
+      if (Object.keys(reviewDeclared).length && !isReview) console.log('The review\'s declarations are for a paper that is the review (--literature-review load-bearing); they are left out.')
+      const declarations = {
+        ...(flag('funding') ? { funding: flag('funding')! } : {}),
+        ...(flag('competing-interests') ? { competing_interests: flag('competing-interests')! } : {}),
+        ...(flag('acknowledgements') ? { acknowledgements: flag('acknowledgements')! } : {}),
+        ...(isReview ? reviewDeclared : {}),
+      }
       Paper.create(dir, seed, {
         ...(subject ? { softwareCommit: subject.url, softwareRole: softwareRole ?? 'introduction' } : {}),
         ...(routing ? { routing } : {}),
@@ -412,11 +445,8 @@ async function main(): Promise<void> {
         ...(rounds ? { rounds } : {}),
         ...(author ? { authors: [{ name: author, ...(flag('affiliation') ? { affiliation: flag('affiliation') } : {}) }] } : {}),
         ...(flag('venue') ? { venue: flag('venue')! } : {}),
-        ...(flag('funding') || flag('competing-interests') || flag('acknowledgements') ? { declarations: {
-          ...(flag('funding') ? { funding: flag('funding')! } : {}),
-          ...(flag('competing-interests') ? { competing_interests: flag('competing-interests')! } : {}),
-          ...(flag('acknowledgements') ? { acknowledgements: flag('acknowledgements')! } : {}),
-        } } : {}),
+        ...(Object.keys(declarations).length ? { declarations } : {}),
+        ...(screenAll && isReview ? { screenAll: true } : {}),
         ...(words ? { words } : {}),
         ...(flag('editor') ? { editorDir: resolve(flag('editor')!) } : {}),
         ...(flag('editor-doc') ? { editorDoc: flag('editor-doc')! } : {}),
