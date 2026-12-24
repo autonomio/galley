@@ -69,6 +69,15 @@ describe('liveView', () => {
     expect(view.notes.at(-1)!.text).toMatch(/ · the run has stopped; run it again to resume$/)
   })
 
+  it('shows what a plan restated of the direction, though its title stays', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-live-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed', {})
+    paper.state.directions = [{ id: 'D1', title: 'Soil and lifespan', question: 'Does soil set lifespan in every city?', shift: 'From one city to all.', opens: '', residue: '' }]
+    paper.state.selectedDirection = { id: 'D1', reason: '', restated: { title: 'Soil and lifespan', question: 'Does soil set lifespan in tree pits?', shift: 'From parks to pits.', by: 'plan' } }
+    paper.save()
+    expect(liveView(paper.dir)!.notes.find((n) => n.key === 'direction')?.text).toBe('D1 · Soil and lifespan · restated: Does soil set lifespan in tree pits? (shift: From parks to pits.)')
+  })
+
   it('is null for a folder that holds no paper', () => {
     dir = mkdtempSync(join(tmpdir(), 'galley-live-'))
     expect(liveView(dir)).toBeNull()
