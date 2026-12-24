@@ -196,6 +196,8 @@ ${briefBlock(paper)}`,
   // confirms it. A confirmation that cannot be had confirms nothing, so nothing is changed, and the authors are told.
   let confirmed: typeof found = []
   try { confirmed = await confirmBreaking(paper, { behavior: 'analyze', target: `${target}:confirm`, finder, paper: REPORTED }, found) } catch (error) {
+    // A provider's limit outlasting every wait ends the run as anywhere else; only a failed confirmation is noted here.
+    if (error instanceof RateLimited) throw error
     paper.note('analyze', `No model could confirm what a statistician found in what ${[...new Set(found.map((d) => d.id))].join(', ')} gave (${(error as Error).message.slice(0, 300)}), so nothing was changed for it: ${found.map((d) => d.problem).join(' ')}`, true)
   }
   return Object.fromEntries(read.map((x) => [x.id, {
