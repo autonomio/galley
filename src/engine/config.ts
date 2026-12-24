@@ -7,22 +7,11 @@ import type { ModelSpec } from './models.js'
 import type { Family, Seat } from './types.js'
 import type { WorldModelConfig } from './worldmodel.js'
 
+/** Each family's legacy default model, as a label. The AI statement names the models the run's calls actually ran on instead. */
 export const FAMILY_NAMES: Record<Family, string> = {
   claude: 'Claude Opus 5.5',
   gpt: 'GPT-6.2 Sol',
   gemini: 'Gemini 4 Carbon',
-}
-
-const LIGHT_NAMES: Record<string, string> = {
-  [LEGACY_MODELS.claude.selector]: FAMILY_NAMES.claude,
-  [LEGACY_MODELS.gpt.selector]: FAMILY_NAMES.gpt,
-  [LEGACY_LIGHT_MODELS.gemini.selector]: 'Gemini 4 Hydrogen',
-  [LEGACY_MODELS.gemini.selector]: FAMILY_NAMES.gemini,
-}
-
-export function lightName(spec: ModelSpec): string {
-  const name = LIGHT_NAMES[spec.model] ?? spec.model
-  return spec.family === 'gemini' ? name : `${name} at ${spec.effort} effort`
 }
 
 export interface RefereeSeat {

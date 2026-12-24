@@ -516,11 +516,13 @@ describe('provider limits', () => {
 
 describe('settling referee findings', () => {
   it('answers, judges and settles single findings on the lighter settings: medium effort, and Gemini 4 Hydrogen', async () => {
-    const { lightSpecFor, lightName, defaultConfig } = await import('../../src/engine/config.js')
+    const { lightSpecFor, defaultConfig } = await import('../../src/engine/config.js')
+    const { modelName } = await import('../../src/engine/literature.js')
     const config = defaultConfig()
     expect(lightSpecFor(config, 'gemini')).toEqual({ family: 'gemini', model: 'gemini-4-hydrogen-medium', effort: 'medium' })
     expect(lightSpecFor(config, 'gpt').effort).toBe('medium')
-    expect(lightName(lightSpecFor(config, 'gemini'))).toBe('Gemini 4 Hydrogen')
-    expect(lightName(lightSpecFor(config, 'claude'))).toBe('Claude Opus 5.5 at medium effort')
+    // The statement names a model as a reader knows it, its effort apart.
+    expect(modelName(lightSpecFor(config, 'gemini').model)).toBe('Gemini 4 Hydrogen')
+    expect(modelName(lightSpecFor(config, 'claude').model)).toBe('Claude Opus 5.5')
   })
 })

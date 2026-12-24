@@ -13,10 +13,29 @@ export interface Record_ {
   [key: string]: string | number
 }
 
+/** A model call as the journal records it: the behavior that asked, the seat it asked, and the model and effort that answered. */
+export interface Call {
+  behavior: string
+  target: string
+  seat: string
+  family: Family
+  model: string
+  effort: string
+}
+
+function journalEvents(paper: Paper): any[] {
+  const lines = existsSync(paper.path('journal.jsonl')) ? readFileSync(paper.path('journal.jsonl'), 'utf8').split('\n').filter(Boolean) : []
+  return lines.map((line) => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
+}
+
+/** Every model call the run made, replays included: the cache is keyed by model and effort, so a replay names the model that answered. */
+export function modelCalls(paper: Paper): Call[] {
+  return journalEvents(paper).filter((e) => e.event === 'call')
+}
+
 /** The production record, from the journal: what ran, who answered, what it cost. */
 export function productionRecord(paper: Paper): Record_ {
-  const lines = existsSync(paper.path('journal.jsonl')) ? readFileSync(paper.path('journal.jsonl'), 'utf8').split('\n').filter(Boolean) : []
-  const events = lines.map((line) => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean) as any[]
+  const events = journalEvents(paper)
   const calls = events.filter((e) => e.event === 'call' && !e.cached)
   const byFamily = (f: Family) => calls.filter((e) => e.family === f).length
   const sum = (field: 'input' | 'output') => calls.reduce((n, e) => n + (e.usage?.[field] || 0), 0)
