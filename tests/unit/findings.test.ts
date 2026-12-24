@@ -1,23 +1,25 @@
-// A referee's finding reaches the author only once a third family confirms it
-// breaks the paper, and no confirmed finding is dropped: a rejected answer is
-// answered again at full effort, a verdict that cannot tell is asked again, a
-// decision must land in the text, and a limitation, or what adjudication cannot
-// settle, is left for the authors beside the text, never written into the paper.
+// A referee's finding reaches the author only once another model, never the
+// author's, confirms it breaks the paper, and no confirmed finding is dropped:
+// a rejected answer is answered again at full effort, a verdict that cannot tell
+// is asked again, a decision must land in the text, and a limitation, or what
+// adjudication cannot settle, is left for the authors beside the text, never
+// written into the paper.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { adjudicate, handleFinding, referee, resolved, respond, verifyDisposition } from '../../src/engine/behaviors/review.js'
-import { Paper } from '../../src/engine/paper.js'
+import { catalogModel, type ModelRouting } from '../../src/engine/model-catalog.js'
+import { Paper, type AskOptions } from '../../src/engine/paper.js'
 import { importProposalDecisions } from '../../src/engine/render.js'
 import type { Disposition, Finding } from '../../src/engine/types.js'
 
 let dir = ''
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 
-function paperWith(findings: Finding[]): Paper {
+function paperWith(findings: Finding[], routing?: ModelRouting): Paper {
   dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
-  const paper = Paper.create(join(dir, 'p'), 'seed')
+  const paper = Paper.create(join(dir, 'p'), 'seed', routing ? { routing } : {})
   const s = paper.state
   s.outline = { sections: [{ id: 'S1', title: 'Results', purpose: '', claimIds: [], words: 300, figureIds: [] }, { id: 'S2', title: 'Limitations', purpose: '', claimIds: [], words: 200, figureIds: [] }], style: '', glossary: [] }
   s.passages = {
@@ -57,6 +59,35 @@ describe('referee findings', () => {
     expect(s.findings.map((f) => [f.id, f.category, f.severity, f.status])).toEqual([['F1-methods-1', 1, 'critical', 'open']])
     expect(s.notes.map((n) => n.text)).toEqual([expect.stringContaining('The sentence reads awkwardly. (A matter of wording.)')])
     expect(respond.ready(paper).map((t) => t.key)).toEqual(['respond:F1-methods-1.0'])
+  })
+
+  it('has the pilot\'s Gemini 4 Hydrogen referee confirmed by Gemini 4 Carbon, never by the GPT author, and names both in the note', async () => {
+    // The pilot papers' routing: GPT-6.2 Sol is the author, and two Gemini models fill every other seat.
+    const pilot: ModelRouting = {
+      slots: { primary: catalogModel('codex', 'gpt-6.2-sol', 'xhigh'), secondary: catalogModel('antigravity', 'gemini-4-carbon-high', 'high'), tertiary: catalogModel('antigravity', 'gemini-4-hydrogen-medium', 'medium') },
+      places: { author: 'primary', checker: 'secondary', challenger: 'tertiary', verifier: 'tertiary', methods: 'secondary', field: 'tertiary', citations: 'secondary', editor: 'tertiary', adjudicator: 'independent' },
+    }
+    const paper = paperWith([], pilot)
+    const s = paper.state
+    s.frame = { title: 'T', abstract: 'A', keywords: [], limitations: '', opens: '' }
+    const asked: AskOptions[] = []
+    paper.ask = (async (o: AskOptions) => {
+      asked.push(o)
+      return o.target.endsWith(':confirm')
+        ? { verdicts: [{ n: 1, holds: true, reason: 'The bench record spreads from 180 to 260 ms.' }, { n: 2, holds: false, reason: 'A matter of wording.' }] }
+        : { verdict: 'major_revision', summary: 'One number is wrong.', findings: [
+          { category: '1', section_id: 'S1', quote: 'The bench always switches in 200 ms.', evidence: 'switchover: 180 to 260 ms', question: 'The record does not show a fixed 200 ms.', alternatives: '', decision: 'State the range.', edit: null },
+          { category: '3', section_id: 'S1', quote: 'The meter resolves 10 ms.', evidence: 'The meter resolves 10 ms.', question: 'The sentence reads awkwardly.', alternatives: '', decision: 'Reword it.', edit: null },
+        ] }
+    }) as Paper['ask']
+    await referee.ready(paper).find((t) => t.key === 'referee:r1:field')!.run()
+
+    // The confirmation goes as the checker, the seat Carbon plays, and carries Carbon itself: the model each call's
+    // journal entry records is the one it was assigned. Hydrogen read and Carbon confirmed; GPT, the author, did neither.
+    expect(asked.find((o) => o.target === 'r1:field:confirm')).toMatchObject({ seat: 'checker', family: 'gemini', assignedModel: { identity: 'gemini-4-carbon-high' } })
+    expect(asked.map((o) => [o.target, paper.modelFor(o).model])).toEqual([['r1:field', 'gemini-4-hydrogen-medium'], ['r1:field:confirm', 'gemini-4-carbon-high']])
+    expect(s.findings.map((f) => [f.id, f.assignedModel?.identity])).toEqual([['F1-field-1', 'gemini-4-hydrogen-medium']])
+    expect(s.notes.map((n) => n.text)).toEqual([expect.stringMatching(/^Gemini 4 Carbon did not confirm these, of what Gemini 4 Hydrogen reported, .*\(A matter of wording\.\)$/)])
   })
 
   it('answers a rejected finding again at full effort, and gives a finding the reply left out its next attempt', async () => {

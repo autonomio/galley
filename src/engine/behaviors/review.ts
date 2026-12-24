@@ -1,7 +1,8 @@
-// The referees read the whole manuscript for what breaks it, and a family other
-// than the referee's and the author's confirms each finding before anyone
-// answers it. The author answers each confirmed finding, the referee who raised
-// it verifies the answer, and the adjudicator settles what stays disputed.
+// The referees read the whole manuscript for what breaks it, and another model
+// confirms each finding before anyone answers it: one of a family other than
+// the referee's and the author's where one is on, otherwise another model, never
+// the author's. The author answers each confirmed finding, the referee who
+// raised it verifies the answer, and the adjudicator settles what stays disputed.
 import { adjudicatorFor, familiesOn } from '../config.js'
 import { adjudicationAssignment, modelForPlace, modelSpec, type CatalogModel, type Place } from '../model-catalog.js'
 import type { Paper } from '../paper.js'
@@ -112,8 +113,8 @@ ${citationEvidenceBlock(paper) || '(no citations)'}`,
         const sections = new Set(s.outline?.sections.map((sec) => sec.id))
         let n = s.findings.filter((f) => f.round === round && f.seat === ref.seat).length
         const reported = ((reply.findings ?? []) as any[]).slice(0, 12).map((raw) => ({ raw, category: Number(raw.category) as Category, quote: String(raw.quote ?? ''), evidence: String(raw.evidence ?? ''), problem: String(raw.question ?? '') }))
-        // Only a finding a family other than the referee's and the author's confirms goes on to the author.
-        for (const { raw, category } of await confirmBreaking(paper, { behavior: 'referee', target: `r${round}:${ref.seat}:confirm`, finder: ref.family }, reported)) {
+        // Only a finding a model other than the referee's and the author's confirms goes on to the author.
+        for (const { raw, category } of await confirmBreaking(paper, { behavior: 'referee', target: `r${round}:${ref.seat}:confirm`, finder: { seat: `referee:${ref.seat}`, family: ref.family, assignedModel } }, reported)) {
           s.findings.push({
             id: `F${round}-${ref.seat}-${++n}`, at: new Date().toISOString(), round, seat: ref.seat, family: ref.family, model: paper.modelFor({ seat: `referee:${ref.seat}`, family: ref.family, assignedModel }).model, assignedModel,
             // A false or unsupported statement is critical, as a wrong or unsupported load-bearing claim was; a

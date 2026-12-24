@@ -3,8 +3,9 @@
 // its question and direction, what it defines, every claim and what it rests
 // on, the analysis of the data as it ran and the simulations as they ran. They
 // report only what would break the paper the plan will produce, while that can
-// still be changed, and a family other than the finder's and the author's
-// confirms each finding before anything is changed for it. The author revises
+// still be changed, and another model confirms each finding before anything is
+// changed for it: one of a family other than the finder's and the author's where
+// one is on, otherwise another model, never the author's. The author revises
 // the argument and the outline, and designs the simulations again where a
 // finding is about them, until a reading finds nothing that is confirmed, at
 // most three readings. What still stands then goes to the authors as notes,
@@ -142,10 +143,10 @@ export const reviewPlan: Behavior = {
         while (readers.length && readings < PLAN_READINGS) {
           readings++
           const earlier = findings.filter((f) => f.reading === readings - 1)
-          // Only what another family confirms is revised for, and the plan holds once a reading leaves nothing confirmed.
+          // Only what another model confirms is revised for, and the plan holds once a reading leaves nothing confirmed.
           const found = (await Promise.all(readers.map(async (r) => {
             const read = await readPlan(paper, r.seat, r.family, readings, earlier)
-            return confirmBreaking(paper, { behavior: 'plan-review', target: `confirm-${readings}:${r.family}`, finder: r.family, paper: PLANNED }, read)
+            return confirmBreaking(paper, { behavior: 'plan-review', target: `confirm-${readings}:${r.family}`, finder: r, paper: PLANNED }, read)
           }))).flat()
           found.forEach((f, i) => { f.id = `R${readings}.${i + 1}` })
           findings.push(...found)

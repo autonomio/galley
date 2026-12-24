@@ -1,7 +1,9 @@
 // What a finding is, wherever galley reads its own work: the one question every
-// reading asks (is this breaking?), the family that confirms a finding before
+// reading asks (is this breaking?), the model that confirms a finding before
 // anything is changed for it, and when a referee finding counts as settled, for
 // the review loop and for the production record alike.
+import { lightName } from './config.js'
+import { adjudicationAssignment, modelForPlace, modelSpec, type CatalogModel, type Place } from './model-catalog.js'
 import type { Paper } from './paper.js'
 import { HOUSE } from './prompts.js'
 import { arr, bool, int, obj, str } from './schema.js'
@@ -29,40 +31,55 @@ export const CATEGORIES: Record<Category, string> = { 1: 'false', 2: 'overclaim'
 /** A defect as a reading reports it: how it breaks, the words it concerns, the words that show it, and what is wrong. */
 export interface Claimed { category?: Category; quote: string; evidence?: string; problem: string }
 
+/** A seat that reads, as it is asked: its family and, where the paper routes models, the model it is assigned. */
+export interface Reader { seat: string; family: Family; assignedModel?: CatalogModel }
+
 /**
- * The seat that confirms what a family found: one whose family is neither the finder's nor the author's, so no family
- * judges its own finding or its own work. None when only two families are on.
+ * Who confirms what a reader found: never the author's model, so no model judges a critique of its own work, and never
+ * the reader's own. Where the paper routes models, it is the model adjudication would settle the reader's findings
+ * with: one of another family where one is on, otherwise another model, unless the paper restricts its families.
+ * Without routing, it is a seat whose family is neither the reader's nor the author's. None when no such model is on.
  */
-export function confirmerOf(paper: Paper, finder: Family): { seat: string; family: Family } | null {
-  const { seats, referees } = paper.config
+export function confirmerOf(paper: Paper, finder: Reader): Reader | null {
+  const { seats, referees, routing } = paper.config
   const candidates = [
     ...(['checker', 'challenger', 'verifier'] as const).map((seat) => ({ seat: seat as string, family: seats[seat] })),
     ...referees.map((r) => ({ seat: `referee:${r.seat}`, family: r.family })),
   ]
-  return candidates.find((c) => c.family !== seats.author && c.family !== finder) ?? null
+  if (!routing) return candidates.find((c) => c.family !== seats.author && c.family !== finder.family) ?? null
+  const place = (seat: string) => seat.replace(/^referee:/, '') as Place
+  const found = finder.assignedModel ?? modelForPlace(routing, place(finder.seat))
+  const model = adjudicationAssignment(routing, found)
+  // An adjudicator pinned to a slot can be the author's model or the reader's; neither confirms.
+  if (!model || model.identity === found.identity || model.identity === modelForPlace(routing, 'author').identity) return null
+  // The call goes as a seat the model already plays, so the journal reads as the routing does.
+  const seat = candidates.find((c) => modelForPlace(routing, place(c.seat)).identity === model.identity)?.seat ?? 'adjudicator'
+  return { seat, family: modelSpec(model).family, assignedModel: model }
 }
 
 const clip = (text: string) => text.length > 200 ? `${text.slice(0, 199)}…` : text
 
 /**
- * Nothing is changed for what a reading found until a family other than the finder's and the author's confirms it: one
- * short call that sees each defect, its quote and its evidence, and answers whether it holds. What it does not confirm is
- * dropped, and a note records it; with no such family on, every defect stands, and a note says so.
+ * Nothing is changed for what a reading found until a model that is neither the reader's nor the author's confirms it:
+ * one short call that sees each defect, its quote and its evidence, and answers whether it holds. What it does not
+ * confirm is dropped, and a note records it; with no such model on, every defect stands, and a note says so. The notes
+ * name each model as a reader knows it, so they say which model found a defect and which judged it.
  */
-export async function confirmBreaking<T extends Claimed>(paper: Paper, at: { behavior: string; target: string; finder: Family; paper?: string }, found: T[]): Promise<T[]> {
+export async function confirmBreaking<T extends Claimed>(paper: Paper, at: { behavior: string; target: string; finder: Reader; paper?: string }, found: T[]): Promise<T[]> {
   if (!found.length) return found
   const what = at.paper ?? 'the finished paper'
   const listed = (items: { d: T; reason?: string }[]) => items.map(({ d, reason }) => `"${clip(d.quote)}": ${clip(d.problem)}${reason ? ` (${clip(reason)})` : ''}`).join('; ')
+  const finder = lightName(paper.modelFor(at.finder))
   const by = confirmerOf(paper, at.finder)
   if (!by) {
-    paper.note(at.behavior, `No family other than ${at.finder} and the author's is on to confirm what ${at.finder} reported, so each of these stands unconfirmed: ${listed(found.map((d) => ({ d })))}`)
+    paper.note(at.behavior, `${finder} reported these, and no model other than it and the author's was available to confirm them, so each stands unconfirmed: ${listed(found.map((d) => ({ d })))}`)
     return found
   }
   const reply = await paper.ask<any>({
-    behavior: at.behavior, target: at.target, seat: by.seat, family: by.family,
+    behavior: at.behavior, target: at.target, seat: by.seat, family: by.family, assignedModel: by.assignedModel,
     prompt: `${HOUSE}
 
-A reading by another model family reported the defects below as breaking ${what}. Nothing is changed for a defect until a second family confirms it: say for each whether it holds, judging only from what it quotes.
+A reading by another model reported the defects below as breaking ${what}. Nothing is changed for a defect until a second model confirms it: say for each whether it holds, judging only from what it quotes.
 ${breakingRubric(what)}
 - holds: true when its evidence, as quoted, shows that what it quotes breaks ${what} in one of the four ways above.
 - holds: false when the evidence does not show it, when the quote and the evidence do not bear on each other, or when what it describes is not breaking.
@@ -75,7 +92,7 @@ ${found.map((d, i) => `${i + 1}. [${d.category ? `${d.category}, ${CATEGORIES[d.
   const verdicts = new Map<number, { holds: boolean; reason: string }>((reply.verdicts ?? []).map((v: any) => [Number(v.n), { holds: v.holds === true, reason: String(v.reason ?? '') }]))
   const judged = found.map((d, i) => ({ d, holds: !!verdicts.get(i + 1)?.holds, reason: verdicts.get(i + 1)?.reason || 'not judged' }))
   const dropped = judged.filter((x) => !x.holds)
-  if (dropped.length) paper.note(at.behavior, `${by.family} did not confirm these, of what ${at.finder} reported, so each was dropped and nothing was changed for it: ${listed(dropped)}`)
+  if (dropped.length) paper.note(at.behavior, `${lightName(paper.modelFor(by))} did not confirm these, of what ${finder} reported, so each was dropped and nothing was changed for it: ${listed(dropped)}`)
   return judged.filter((x) => x.holds).map((x) => x.d)
 }
 

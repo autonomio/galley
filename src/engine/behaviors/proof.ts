@@ -2,12 +2,13 @@
 // author's reads it as a reader will: every page, as an image where that family
 // can see one and as text in any case, for what breaks the printed paper,
 // alongside checks for what must never reach a page (placeholders, raw labels,
-// unresolved references, blanks left for someone to fill). A third family
-// confirms what the reader reports before anything is changed. A defect in the
-// prose goes back to the author, a defect in a figure goes back to the figure,
-// an entry of the claim ledger at odds with the text is restated as the text
-// states it, and the paper is typeset and read again. What the agents cannot fix
-// is listed in the sign-off sheet.
+// unresolved references, blanks left for someone to fill). Another model
+// confirms what the reader reports before anything is changed: one of a third
+// family where one is on, otherwise another model, never the author's. A defect
+// in the prose goes back to the author, a defect in a figure goes back to the
+// figure, an entry of the claim ledger at odds with the text is restated as the
+// text states it, and the paper is typeset and read again. What the agents
+// cannot fix is listed in the sign-off sheet.
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -274,8 +275,8 @@ ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page
           schema: obj({ defects: arr(obj({ page: int(), where: enm([...WHERE]), quote: str(), evidence: str(), problem: str(), fix: str(), category: enm([...PRINTED]), fix_in: enm([...FIX_IN]) })) }),
         })
         const read: Found[] = (reply.defects ?? []).map((d: any) => ({ page: Number(d.page) || null, where: d.where, quote: String(d.quote ?? ''), evidence: String(d.evidence ?? ''), problem: String(d.problem ?? ''), fix: String(d.fix ?? ''), by: 'reader' as const, category: Number(d.category) as Category, severity: 'P0' as const, fixIn: FIX_IN.includes(d.fix_in) ? d.fix_in : 'other' }))
-        // Nothing is changed for what the reader found until a family other than the reader's and the author's confirms it.
-        const defects = await confirmBreaking(paper, { behavior: 'proof', target: `${hash}:confirm`, finder: checker, paper: 'the printed paper' }, read)
+        // Nothing is changed for what the reader found until a model other than the reader's and the author's confirms it.
+        const defects = await confirmBreaking(paper, { behavior: 'proof', target: `${hash}:confirm`, finder: { seat: 'checker', family: checker }, paper: 'the printed paper' }, read)
         // What no page may show is checked mechanically too, in the printed text and in every figure's source.
         const printed = pages.text.length ? pages.text.join('\n') : source
         for (const d of printedDefects(printed)) {
