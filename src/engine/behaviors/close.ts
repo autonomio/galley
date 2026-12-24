@@ -273,7 +273,8 @@ export const ready: Behavior = {
     // The typeset paper has been read as a reader sees it, on this very revision.
     if (!paper.config.off.includes('proof') && !paper.isSettled(`proof:${contentHash(paper)}`)) return []
     return [{
-      key: 'ready:paper', label: 'every gate on one revision',
+      // Marked for this revision: a paper a person changed after it was marked is marked again once the gates hold on that.
+      key: `ready:${contentHash(paper)}`, label: 'every gate on one revision',
       run: async () => {
         // Ready only when the last reading of the typeset paper left nothing a reader would see as an error. Otherwise
         // the run still ends, and says so: what is still open is on the sign-off sheet.

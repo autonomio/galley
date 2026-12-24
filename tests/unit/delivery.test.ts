@@ -5,8 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ready } from '../../src/engine/behaviors/close.js'
 import { Paper } from '../../src/engine/paper.js'
-import { contentHash, syncEditor, typeset } from '../../src/engine/render.js'
+import { contentHash, importEditorEdits, syncEditor, typeset } from '../../src/engine/render.js'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'galley-test-')) })
@@ -53,4 +54,20 @@ describe('a typeset revision', () => {
   // pandoc and Typst take longer than a unit test's usual limit on a busy machine.
   }, 60_000)
 
+  it('takes a ready paper back through its gates once a person changes it, and marks the new revision ready again', async () => {
+    const p = paper()
+    const s = p.state
+    s.round = p.config.rounds
+    s.editorBase = { title: 'Delays', abstract: 'A.', S1: 'First.', S2: 'Second.' }
+    s.outcome = 'ready_for_submission'
+    p.settle('ready:paper', 'done')
+    expect(importEditorEdits(p, '# Delays\n\n## Abstract\n\nA.\n\n## One\n\nFirst, changed.\n\n## Two\n\nSecond.\n')).toEqual(['S1'])
+    expect(s.outcome).toBeUndefined()
+    const hash = contentHash(p)
+    for (const key of ['frame:final', 'reprofile:final', `typeset:${hash}`, `proof:${hash}`]) p.settle(key, 'done')
+    const [target] = ready.ready(p)
+    expect(p.isSettled(target.key)).toBe(false)
+    await target.run()
+    expect(s.outcome).toBe('ready_for_submission')
+  })
 })

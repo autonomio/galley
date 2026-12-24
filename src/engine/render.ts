@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
-import { claim, keyFor, ledgerAppendix } from './behaviors/common.js'
+import { claim, finishedPaper, keyFor, ledgerAppendix } from './behaviors/common.js'
 import { blockText, type PrintedBlock } from './blocks.js'
 import { FAMILY_NAMES, lightName, lightSpecFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
@@ -1035,7 +1035,11 @@ export function importEditorEdits(paper: Paper, text?: string): string[] {
     changed.push(section.id)
   })
   if (changed.length) {
-    paper.journal({ event: 'human_edits', sections: changed })
+    // A paper marked ready was ready as it then stood. A person's change makes a new revision, and the paper is marked
+    // again only once that revision is typeset and read as a reader sees it.
+    const reopened = finishedPaper(s.outcome) ? s.outcome : undefined
+    if (reopened) delete s.outcome
+    paper.journal({ event: 'human_edits', sections: changed, ...(reopened ? { reopened } : {}) })
     paper.save()
   }
   return changed
