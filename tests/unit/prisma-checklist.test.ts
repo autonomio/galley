@@ -166,6 +166,10 @@ describe('the abstract of a review paper', () => {
     // No figure of the record is in the rule: the author writes each as its placeholder.
     expect(review.rule).not.toMatch(/\b11\b|2026-12-23|4,?200/)
     expect(fillPlaceholders(ABSTRACT, productionRecord(p)).text).toBe('We asked how soil volume affects street-tree survival. Records were searched in OpenAlex (last searched 2026-12-23). The review included 11 studies from 11 included reports with an unknown number of participants. Most included studies are from temperate cities, which limits how far the evidence reaches. Larger soil volumes go with higher survival. Funding: not disclosed. Registration: not disclosed.')
+    // A figure the author typed instead is not Canary's: the sign-off sheet names it.
+    expect(checklistSignoff(p)).not.toContain('in digits')
+    p.state.frame!.abstract = ABSTRACT.replace('{{prisma.sources}}', 'OpenAlex on 2026-12-23').replace('{{prisma.studies}}', '11 studies')
+    expect(checklistSignoff(p)).toContain('- The abstract states these figures in digits, not from Canary\'s record: 2026-12-23, 11.')
   })
 
   it('says a study total Canary leaves unknown is unknown, never the count of papers read', async () => {

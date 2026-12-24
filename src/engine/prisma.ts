@@ -375,15 +375,24 @@ export async function completeChecklist(paper: Paper, dir: string): Promise<bool
   return true
 }
 
-/** The sign-off sheet's part on the PRISMA 2020 checklist: what is unavailable, and each entry left missing or partial. */
+/** Figures the abstract states in digits, outside its placeholders: none is filled from Canary's record. */
+const typedFigures = (abstract: string) => [...new Set((abstract.replace(/\{\{[^}]*\}\}/g, ' ').match(/(?<![\w-])\d[\d,.:/\-–]*%?(?![A-Za-z])/g) ?? []).map((n) => n.replace(/[^\d%]+$/, '')))]
+
+/**
+ * The sign-off sheet's part on the PRISMA 2020 checklist: what is unavailable, any figure the abstract states that is
+ * not filled from Canary's record, and each entry left missing or partial.
+ */
 export function checklistSignoff(paper: Paper): string {
   if (!checklistApplies(paper)) return ''
   const p = paper.state.literature!.prisma
   const open = (p?.entries ?? []).filter((e) => e.status === 'missing' || e.status === 'partial')
+  // Only an abstract written to PRISMA 2020 for Abstracts has every figure a placeholder; the rule every paper has does not.
+  const typed = p?.numbers ? typedFigures(paper.state.frame?.abstract ?? '') : []
   const lines = [
     ...(!p ? ['Not fetched yet: it is fetched from Canary when the paper is typeset.'] : []),
     ...(p?.unavailable ? [`${p.unavailable} ${p.fetchedAt ? `The checklist fetched on ${p.fetchedAt.slice(0, 10)} is used.` : 'The paper ships without one.'}`] : []),
     ...(p?.unlocated ? [`${p.unlocated} Its entries keep Canary's statuses, without locations.`] : []),
+    ...(typed.length ? [`The abstract states ${typed.length === 1 ? 'this figure' : 'these figures'} in digits, not from Canary's record: ${typed.join(', ')}. Check each against the record, or write it as its placeholder.`] : []),
     ...open.map((e) => `${e.id} ${e.title}: ${e.status}${e.status === e.canary ? '' : ` (Canary: ${e.canary}; ${e.status === 'missing' ? 'not found in the paper' : 'found in part in the paper'})`}`),
   ]
   return `## PRISMA 2020 checklist${p?.entries ? `: entries missing or partial (${open.length} of ${p.entries.length})` : ''}
