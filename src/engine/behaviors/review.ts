@@ -11,7 +11,7 @@ import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, nobj, nstr, obj, str } from '../schema.js'
 import { applyExact, dropUnknownCitations, sameClaim, squash } from '../text.js'
 import type { Category, Disposition, Family, Finding } from '../types.js'
-import { fillPlaceholders, productionRecord } from '../record.js'
+import { fillPlaceholders, promptRecord } from '../record.js'
 import { breaking, breakingRubric, confirmBreaking, REPORT_BREAKING, resolved } from '../findings.js'
 import { activeClaims, briefBlock, citableKeys, citationEvidenceBlock, claimsBlock, live, manuscriptBlock, nextClaimId, now, placeholderLegend, seatFamily, sectionName, sectionText } from './common.js'
 import { setPassage } from './write.js'
@@ -295,7 +295,7 @@ You raised these findings as a referee. The author answered each. Judge each ans
 
 ${[...new Set(findings.map((f) => f.sectionId ?? 'paper'))].map((id) => id === 'paper'
   ? `CURRENT MANUSCRIPT:\n${manuscriptBlock(paper)}`
-  : `CURRENT TEXT OF ${id}:\n\"\"\"\n${fillPlaceholders(sectionText(paper, id), productionRecord(paper)).text}\n\"\"\"`).join('\n\n')}
+  : `CURRENT TEXT OF ${id}:\n\"\"\"\n${fillPlaceholders(sectionText(paper, id), promptRecord(paper)).text}\n\"\"\"`).join('\n\n')}
 
 ${findings.map((f) => {
   const d = lastDisposition(f)!

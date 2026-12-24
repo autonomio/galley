@@ -15,9 +15,10 @@ import { join } from 'node:path'
 import { blockText, sourceDigest, type PrintedBlock } from '../blocks.js'
 import { breakingRubric, confirmBreaking, REPORT_BREAKING } from '../findings.js'
 import { reviewBlocks } from '../literature.js'
+import { asSent } from '../models.js'
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
-import { fillPlaceholders, productionRecord, type Record_ } from '../record.js'
+import { fillPlaceholders, productionRecord, promptRecord, type Record_ } from '../record.js'
 import { availabilityBlock, contentHash, FIGURE_WIDTHS, printedSections, TABLE_LEVELS, tableKey, writeSignoff } from '../render.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, bool, enm, int, nstr, obj, str } from '../schema.js'
@@ -256,7 +257,7 @@ export const proof: Behavior = {
         const checker = seatFamily(paper, 'checker')
         const seesImages = checker === 'gpt' && pages.images.length > 0
         // Without the PDF's own text, the source it was typeset from stands in for it.
-        const source = pages.text.length ? '' : fillPlaceholders((s.outline?.sections ?? []).map((sec) => `# ${sec.title}\n\n${sectionText(paper, sec.id)}`).join('\n\n'), record).text
+        const source = pages.text.length ? '' : fillPlaceholders((s.outline?.sections ?? []).map((sec) => `# ${sec.title}\n\n${sectionText(paper, sec.id)}`).join('\n\n'), promptRecord(paper)).text
         const reply = await paper.ask<any>({
           behavior: 'proof', target: hash, seat: 'checker', family: checker, images: seesImages ? pages.images : undefined,
           prompt: `${HOUSE}
@@ -277,8 +278,9 @@ ${pages.text.length ? pages.text.map((page, i) => `--- page ${i + 1} ---\n${page
         const read: Found[] = (reply.defects ?? []).map((d: any) => ({ page: Number(d.page) || null, where: d.where, quote: String(d.quote ?? ''), evidence: String(d.evidence ?? ''), problem: String(d.problem ?? ''), fix: String(d.fix ?? ''), by: 'reader' as const, category: Number(d.category) as Category, severity: 'P0' as const, fixIn: FIX_IN.includes(d.fix_in) ? d.fix_in : 'other' }))
         // Nothing is changed for what the reader found until a model other than the reader's and the author's confirms it.
         const defects = await confirmBreaking(paper, { behavior: 'proof', target: `${hash}:confirm`, finder: { seat: 'checker', family: checker }, paper: 'the printed paper' }, read)
-        // What no page may show is checked mechanically too, in the printed text and in every figure's source.
-        const printed = pages.text.length ? pages.text.join('\n') : source
+        // What no page may show is checked mechanically too, in the printed text (or the source standing in for it, each
+        // counter as its value) and in every figure's source.
+        const printed = pages.text.length ? pages.text.join('\n') : asSent(source)
         for (const d of printedDefects(printed)) {
           if (defects.some((x) => x.quote.includes(d.quote))) continue
           const inProse = !!sectionOf(paper, d.context, record)
