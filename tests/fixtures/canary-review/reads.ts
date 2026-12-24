@@ -1,8 +1,9 @@
-// The fields galley reads from each Canary route the fixture records. The recorder keeps only these fields of the runs
-// list, the run and the bundle; the contract test fails naming any of them the recording holds that a live Canary no
-// longer returns. A path names an object's keys with dots and an array's items with []. When galley starts reading
-// another field, add its path here, so the contract test watches it. The fixture also holds Canary's protocol and
-// report, which galley does not read.
+// The fields galley reads from each Canary route the fixture records, and the names it finds its way through Canary's
+// methods appendix by. The recorder keeps only these fields of the runs list, the run and the bundle; the contract test
+// fails naming any of them the recording holds that a live Canary no longer returns. A path names an object's keys with
+// dots and an array's items with []. When galley starts reading another field, add its path here, so the contract test
+// watches it. The fixture also holds Canary's protocol and report, which galley does not read.
+import { CANARY_RECORD } from '../../../src/engine/literature.js'
 
 /** A field Canary gives in its words ({value}), or with why it has none ({state}), as studies.ts reads it (value, state). */
 const worded = (...paths: string[]) => paths.flatMap((path) => [path, `${path}.value`, `${path}.state`])
@@ -140,6 +141,28 @@ export const READS: Record<string, string[]> = {
     'last_entry', 'entries[].id', 'entries[].request_id', 'entries[].replaces', 'entries[].subject_id',
     ...['status', 'judgement', 'reason', 'evidence', 'decided_by.name'].map((field) => `entries[].decision.${field}`),
   ],
+}
+
+/**
+ * The names galley finds its way through Canary's methods appendix by (CANARY_RECORD in literature.ts), each one this
+ * record holds: the title of a part, a label or line in its entries, and the stage and label of a row of its record flow.
+ */
+export function labels(methods: any): string[] {
+  const R = CANARY_RECORD
+  const sections: any[] = Array.isArray(methods?.sections) ? methods.sections : []
+  // A part galley names by the start of its title, as each amendment's, is found by that.
+  const parts = (title: string) => sections.filter((s) => s?.title === title || String(s?.title ?? '').startsWith(`${title} `))
+  const entries = (title: string): any[] => parts(title).flatMap((s) => Array.isArray(s.entries) ? s.entries : [])
+  const label = (e: any) => String(e?.label ?? '')
+  const lines = (e: any) => String(e?.text ?? '').split('\n').map((line) => line.trim())
+  const rows: any[] = Array.isArray(methods?.flow?.table) ? methods.flow.table : []
+  return [
+    ...[...Object.values(R.parts), ...R.elsewhere].filter((title) => parts(title).length).map((title) => `part "${title}"`),
+    ...Object.values(R.flowEntries).filter((name) => entries(R.parts.flow).some((e) => label(e).startsWith(name))).map((name) => `entry "${name}" in "${R.parts.flow}"`),
+    ...Object.values(R.search).filter((name) => entries(R.parts.searches).some((e) => label(e).includes(name) || lines(e).some((line) => line.startsWith(name))))
+      .map((name) => `"${name}" in "${R.parts.searches}"`),
+    ...[...Object.values(R.flowCounts), R.notRetrieved].filter(([stage, name]) => rows.some((r) => r?.stage === stage && r?.label === name)).map(([stage, name]) => `flow row "${name}" (${stage})`),
+  ]
 }
 
 /** Every path that names something in `value`: an array's items count when any of them has it. */
