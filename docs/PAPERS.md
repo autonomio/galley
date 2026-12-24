@@ -250,6 +250,28 @@ You can work in it at any time, while the paper is being written:
 
 Earlier papers retain their family-based settings in `seats`, `models`, and `lightModels`.
 
+## progress.json
+
+A running paper keeps `progress.json` in its folder for anyone watching, such as a command view over several backends: `pid`, `at` (when the file was last written), `outcome`, `inFlight` (each call or search, with when it started), `settled` and `lastSettled`, and:
+
+| Field | |
+| --- | --- |
+| `state` | where the run stands, in Poise's seven states (below) |
+| `waiting_on` | what a `waiting` run is waiting out, in words, with the time the wait ends: a model at a usage limit or out of reach (the wait the editor shows), or the OpenAlex search index; otherwise `null` |
+| `last_progress_at` | when a step last settled, done or skipped, in this run or the one before it; `null` until one has. `at` moves when work starts too, so it cannot say this |
+
+| `state` | When |
+| --- | --- |
+| `running` | the run is at work |
+| `waiting` | the run is waiting out a model's usage limit or outage, or an unavailable search index, and carries on by itself |
+| `needs_you` | the run has stopped with citation choices waiting for you (`citations` `choose` or `mixed`, or the `assisted` dial) or proposed changes waiting for your Accept (the `assisted` or `propose` dial, or `@both`) |
+| `idle` | the run has stopped without an outcome, and goes on when it is run again: after `--until`, a skeleton step that failed every attempt, or a usage limit that outlasted its wait |
+| `done` | the run finished its paper or brief: `ready_for_submission`, `finished_with_open_defects` or `thesis_ready` |
+| `failed` | the run ended without one: `no_subject`, `no_contribution` or `thesis_not_supported` |
+| `blocked` | never written: a missing account, CLI or install reaches a run only as a step that fails, which it cannot tell from any other failure, so such a run is `idle` |
+
+The run writes `state` itself: when it starts, while it works, and once more when it stops, so `needs_you`, `idle`, `done` and `failed` stay once its process is gone. A run that is killed cannot write that last state. A reader that finds `running` or `waiting` with a `pid` that is no longer alive (`kill -0` fails) reads it as `idle`.
+
 ## Requirements
 
 Sign in to the native CLIs for the models you choose (Settings → Accounts), and install `uv`, `pandoc` and `typst`. Settings → This install shows the build galley runs, its sandbox for model-written code and the version of each tool. Canary is never pinned: before every use galley installs it as a uv tool from the tip of its main, or upgrades it there, and a Canary service still running an older copy is restarted once no review runs on it. `galley doctor` checks the configured slots, tools and sources.
