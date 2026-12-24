@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
 import { claim, keyFor, ledgerAppendix } from './behaviors/common.js'
 import { blockText, type PrintedBlock } from './blocks.js'
-import { FAMILY_NAMES, lightSpecFor, specFor } from './config.js'
+import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
 import type { Paper } from './paper.js'
 import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst } from './literature.js'
@@ -108,6 +108,17 @@ const namesOf = (calls: Call[]) => [...new Set(calls.map((c) => modelName(c.mode
 /** Each family as the production record's table names it. */
 const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
 
+/** The model behind something an agent did: the last call of its family that could have made it, no later than it was made. */
+function madeBy(calls: Call[], family: Family, made: (c: Call) => boolean, before?: string): string | undefined {
+  return calls.findLast((c) => c.family === family && made(c) && (!before || c.at <= before))?.model
+}
+
+/** A model as a reader knows it, or its family where the journal holds no call to name it by. */
+const nameOr = (model: string | undefined, family: Family) => model ? modelName(model) : FAMILY_WORDS[family]
+
+/** A call that asked about the finding: its target lists the findings it answered, judged or decided. */
+const about = (f: Finding, behavior: string) => (c: Call) => c.behavior === behavior && c.target.split(',').includes(f.id)
+
 /** A finding adjudication settled: the author's fallback for one it could not settle is marked adjudicated too. */
 const adjudicated = (f: Finding) => f.status === 'adjudicated' && !!f.adjudication && !f.adjudication.fallback
 
@@ -123,10 +134,18 @@ function settledBy(f: Finding): 'third' | 'raised' | 'answered' {
 
 /** Who settled findings by adjudication: the model of the last adjudication call on each, or the family the finding records when the journal has none. */
 function deciders(calls: Call[], findings: Finding[]): string[] {
-  return [...new Set(findings.map((f) => {
-    const call = calls.findLast((c) => c.behavior === 'adjudicate' && c.family === f.adjudication?.family && c.target.split(',').includes(f.id))
-    return call ? modelName(call.model) : FAMILY_WORDS[f.adjudication!.family]
-  }))]
+  return [...new Set(findings.map((f) => nameOr(madeBy(calls, f.adjudication!.family, about(f, 'adjudicate')), f.adjudication!.family)))]
+}
+
+/**
+ * Who settled some findings by adjudication, group by group: a third model family only where the deciding family
+ * neither raised nor answered the finding; otherwise the models that decided, and how they stand to it.
+ */
+function settlers(calls: Call[], findings: Finding[]): [number, string][] {
+  return (['third', 'raised', 'answered'] as const).map((how): [number, string] => {
+    const found = findings.filter((f) => settledBy(f) === how)
+    return [found.length, how === 'third' ? 'a third model family' : `${listed(deciders(calls, found))}, of the family that ${how} ${found.length === 1 ? 'it' : 'them'}`]
+  }).filter(([n]) => n > 0)
 }
 
 /**
@@ -685,10 +704,10 @@ function annotationFor(lines: string[], quote: string, fallbackHeading: string):
   return { start_line: heading, start_offset: 0, end_line: heading, end_offset: lines[heading]?.length ?? 0, snippet: lines[heading] ?? '' }
 }
 
-// In the editor every seat is a named colleague: the role, and the model behind it.
+// In the editor every seat is a named colleague: the role, and the model behind it, as the call that made it records.
 const TONES: Record<Family, AnnotationAuthor['tone']> = { claude: 'a', gpt: 'b', gemini: 'c' }
-const agentAuthor = (name: string, family: Family): AnnotationAuthor => ({ name, kind: 'agent', detail: FAMILY_NAMES[family], tone: TONES[family] })
-const refereeAuthor = (seat: string, family: Family) => agentAuthor(`${seat.charAt(0).toUpperCase()}${seat.slice(1)} referee`, family)
+const agentAuthor = (name: string, family: Family, model?: string): AnnotationAuthor => ({ name, kind: 'agent', detail: nameOr(model, family), tone: TONES[family] })
+const refereeAuthor = (seat: string, family: Family, model?: string) => agentAuthor(`${seat.charAt(0).toUpperCase()}${seat.slice(1)} referee`, family, model)
 const ANSWER: Record<string, string> = { fixed: 'Fixed.', rebutted: 'Rebutted.', limitation: 'A limitation, left for you.', needs_evidence: 'Needs evidence.' }
 const VERDICT: Record<string, string> = { verified: 'Verified the answer.', disagrees: 'Disagrees.', uncertain: 'Not sure yet.' }
 const SETTLED: Record<string, string> = { fixed: 'Fixed', rebutted: 'Rebutted', limitation: 'Limitation', adjudicated: 'Settled', applied: 'Applied', noted: 'Noted', dropped: 'Dropped' }
@@ -697,26 +716,32 @@ const byTime = (a: AnnotationReply, b: AnnotationReply) => a.created_at.localeCo
 /** Replies galley did not write: a person's, which are never rewritten. */
 const theirOwn = (replies: AnnotationReply[] = []) => replies.filter((r) => !r.id.startsWith('galley-'))
 
-/** A finding's answers as replies in its thread: each answer, the referee's verdict on it, and the adjudicator's decision. */
-function answers(f: Finding): AnnotationReply[] {
+/**
+ * A finding's answers as replies in its thread: each answer, the referee's verdict on it, and the adjudicator's
+ * decision, each by the model whose call made it. A verdict comes before the next answer, and the author's fallback for
+ * a finding adjudication could not settle was made by no call.
+ */
+function answers(f: Finding, calls: Call[]): AnnotationReply[] {
   const out: AnnotationReply[] = []
   f.dispositions.forEach((d, k) => {
     const lead = ANSWER[d.kind]
     const text = d.text.trim()
     const opens = !!lead && text.toLowerCase().startsWith(lead.slice(0, -1).toLowerCase())
-    out.push({ id: `galley-${f.id}-d${k}`, author: agentAuthor('Author', d.family), text: opens ? text.replace(/^([^.]+\.)/, '**$1**') : lead ? `**${lead}** ${text}` : text, created_at: d.at })
+    out.push({ id: `galley-${f.id}-d${k}`, author: agentAuthor('Author', d.family, madeBy(calls, d.family, about(f, 'respond'), d.at)), text: opens ? text.replace(/^([^.]+\.)/, '**$1**') : lead ? `**${lead}** ${text}` : text, created_at: d.at })
     if (d.verification) {
-      const judge = f.origin === 'human' ? agentAuthor('Referee', d.verification.family) : refereeAuthor(f.seat, d.verification.family)
+      const model = madeBy(calls, d.verification.family, about(f, 'verify-disposition'), f.dispositions[k + 1]?.at)
+      const judge = f.origin === 'human' ? agentAuthor('Referee', d.verification.family, model) : refereeAuthor(f.seat, d.verification.family, model)
       out.push({ id: `galley-${f.id}-v${k}`, author: judge, text: `**${VERDICT[d.verification.outcome] ?? d.verification.outcome}** ${d.verification.reason}`, created_at: later(d.at, 1) })
     }
   })
-  if (f.adjudication) out.push({ id: `galley-${f.id}-adj`, author: agentAuthor('Adjudicator', f.adjudication.family), text: f.adjudication.decision, created_at: later(f.dispositions.at(-1)?.at ?? f.at, 2) })
+  if (f.adjudication) out.push({ id: `galley-${f.id}-adj`, author: agentAuthor('Adjudicator', f.adjudication.family, f.adjudication.fallback ? undefined : madeBy(calls, f.adjudication.family, about(f, 'adjudicate'))), text: f.adjudication.decision, created_at: later(f.dispositions.at(-1)?.at ?? f.at, 2) })
   return out
 }
 
 /** What the agents answered to a person's replies in a thread. */
 function childAnswers(paper: Paper, parentId: string): AnnotationReply[] {
-  return paper.state.findings.filter((c) => c.parent === parentId).flatMap((c) => answers(c))
+  const calls = modelCalls(paper)
+  return paper.state.findings.filter((c) => c.parent === parentId).flatMap((c) => answers(c, calls))
 }
 
 /** A finding settled as a limitation: never written into the paper, it stays beside the text for the authors. */
@@ -744,12 +769,14 @@ function findingThread(paper: Paper, f: Finding, lines: string[], fallbackHeadin
     : (({ snippet, ...range }) => ({ range, snippet }))(annotationFor(lines, f.quote, fallbackHeading))
   // Findings from older runs carry no time of their own: the first answer bounds it.
   const at = existing?.created_at ?? f.at ?? (f.dispositions[0] ? later(f.dispositions[0].at, -60_000) : new Date().toISOString())
-  const replies = [...answers(f), ...childAnswers(paper, f.id), ...theirOwn(existing?.replies)].sort(byTime)
+  const calls = modelCalls(paper)
+  const replies = [...answers(f, calls), ...childAnswers(paper, f.id), ...theirOwn(existing?.replies)].sort(byTime)
   const note: Annotation = {
     id: `galley-${f.id}`, ...place,
     comment: f.alternatives ? `${f.question}\n\n${f.alternatives}` : f.question,
     created_at: at, updated_at: replies.at(-1)?.created_at ?? at,
-    author: refereeAuthor(f.seat, f.family),
+    // The referee's report of the round raised the finding.
+    author: refereeAuthor(f.seat, f.family, madeBy(calls, f.family, (c) => c.behavior === 'referee' && c.target === `r${f.round}:${f.seat}`)),
     labels: findingLabels(paper, f, resolved),
   }
   if (replies.length) note.replies = replies
@@ -767,7 +794,8 @@ function authorNoteThread(paper: Paper, n: AuthorNote, lines: string[], fallback
   const replies = [...theirOwn(existing?.replies), ...childAnswers(paper, `note-${n.id}`)].sort(byTime)
   const note: Annotation = {
     id: `galley-note-${n.id}`, ...place, comment: n.text, created_at: n.at, updated_at: replies.at(-1)?.created_at ?? n.at,
-    author: agentAuthor(`${n.seat.charAt(0).toUpperCase()}${n.seat.slice(1)}`, n.family), labels: [{ text: NOTE_KIND[n.kind], tone: 'attention' }],
+    author: agentAuthor(`${n.seat.charAt(0).toUpperCase()}${n.seat.slice(1)}`, n.family, madeBy(modelCalls(paper), n.family, (c) => c.behavior === n.behavior && c.seat === n.seat, n.at)),
+    labels: [{ text: NOTE_KIND[n.kind], tone: 'attention' }],
   }
   if (replies.length) note.replies = replies
   if (existing?.resolved) note.resolved = true
@@ -777,7 +805,7 @@ function authorNoteThread(paper: Paper, n: AuthorNote, lines: string[], fallback
 /** A person's own note, with what the agents answered. Its words, place and resolution stay theirs. */
 function withAnswers(paper: Paper, note: Annotation): Annotation {
   const own = paper.state.findings.find((f) => f.id === `H-${note.id}`)
-  const replies = [...theirOwn(note.replies), ...(own ? answers(own) : []), ...childAnswers(paper, `H-${note.id}`)].sort(byTime)
+  const replies = [...theirOwn(note.replies), ...(own ? answers(own, modelCalls(paper)) : []), ...childAnswers(paper, `H-${note.id}`)].sort(byTime)
   const out: Annotation = { ...note }
   delete out.replies
   delete out.labels
@@ -1218,15 +1246,12 @@ function findingsSummary(paper: Paper, record: Record_, calls: Call[], authors =
   const left = n('run.findings_limitation') + n('run.findings_fallback')
   const unsettled = n('run.findings_fallback')
   const leftWords = `left for ${authors}${unsettled ? ` (${unsettled === left ? '' : `${unsettled} of them `}because adjudication could not settle ${unsettled === 1 ? 'it' : 'them'})` : ''}`
-  // A third model family decided a finding only if it neither raised nor answered it; otherwise the models that decided are named.
-  const settled = (setAside: boolean) => (['third', 'raised', 'answered'] as const).map((how): [number, string] => {
-    const found = paper.state.findings.filter((f) => f.severity !== 'minor' && adjudicated(f) && !!f.adjudication?.setAside === setAside && settledBy(f) === how)
-    const who = how === 'third' ? 'a third model family' : `${listed(deciders(calls, found))}, of the family that ${how} ${found.length === 1 ? 'it' : 'them'}`
-    return [found.length, `${setAside ? 'set aside' : 'decided'} by ${who}${setAside ? `, with the text answering ${found.length === 1 ? 'it' : 'each'}` : ''}`]
-  })
+  const material = paper.state.findings.filter((f) => f.severity !== 'minor' && adjudicated(f))
+  const decided = settlers(calls, material.filter((f) => !f.adjudication!.setAside)).map(([count, who]): [number, string] => [count, `decided by ${who}`])
+  const setAside = settlers(calls, material.filter((f) => f.adjudication!.setAside)).map(([count, who]): [number, string] => [count, `set aside by ${who}, with the text answering ${count === 1 ? 'it' : 'each'}`])
   const parts = ([
     [n('run.findings_fixed'), 'fixed'], [n('run.findings_rebutted'), 'rebutted'], [left, leftWords],
-    ...settled(false), ...settled(true),
+    ...decided, ...setAside,
     [n('run.findings_yours'), `set aside by ${authors}`], [n('run.findings_open'), 'still open'],
   ] as [number, string][]).filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`)
   return `${record['run.findings']} over ${record['run.rounds']} round${Number(record['run.rounds']) === 1 ? '' : 's'}; ${record['run.findings_material']} material or critical${parts.length ? `: ${parts.join(', ')}` : ''}`
@@ -1234,8 +1259,12 @@ function findingsSummary(paper: Paper, record: Record_, calls: Call[], authors =
 
 // ---------------------------------------------------------------- sign-off
 
-function signoff(paper: Paper, record: Record_): string {
+export function signoff(paper: Paper, record: Record_): string {
   const s = paper.state
+  const calls = modelCalls(paper)
+  // A finding set aside names who set it aside, as the production record does.
+  const aside = s.findings.filter((f) => f.adjudication?.setAside)
+  const asideBy = settlers(calls, aside)
   const title = paper.config.title || s.frame?.title || s.plan?.workingTitle || 'Untitled'
   const active = s.claims.filter((c) => c.status !== 'dropped')
   const list = (items: string[], empty: string) => items.length ? items.map((x) => `- ${x}`).join('\n') : `- ${empty}`
@@ -1275,8 +1304,8 @@ ${list(active.filter((c) => c.status === 'narrowed').map((c) => `${c.id}: ${c.te
 ## Adjudication decisions and notes left for you
 ${list(s.notes.filter((n) => n.forHuman).map((n) => n.text), 'None.')}
 
-## Findings a third model family set aside (${s.findings.filter((f) => f.adjudication?.setAside).length}). Check that each reason holds
-${list(s.findings.filter((f) => f.adjudication?.setAside).map((f) => `${f.id}: ${f.question} Reason: ${f.adjudication!.decision.replace(/^set_aside: /, '')} ${f.adjudication!.handledBy ? `Answered by: "${f.adjudication!.handledBy}"` : `Answered by the edits: ${f.adjudication!.edits.map((e) => `"${e.new}"`).join('; ')}`}`), 'None.')}
+## Findings set aside in adjudication (${aside.length})${asideBy.length === 1 ? `, by ${asideBy[0][1]}` : asideBy.length ? `: ${asideBy.map(([count, who]) => `${count} by ${who}`).join('; ')}` : ''}. Check that each reason holds
+${list(aside.map((f) => `${f.id}: ${f.question} Reason: ${f.adjudication!.decision.replace(/^set_aside: /, '')} ${f.adjudication!.handledBy ? `Answered by: "${f.adjudication!.handledBy}"` : `Answered by the edits: ${f.adjudication!.edits.map((e) => `"${e.new}"`).join('; ')}`}`), 'None.')}
 
 ## Findings stated as limitations because adjudication could not settle them (${s.findings.filter((f) => f.adjudication?.fallback).length})
 ${list(s.findings.filter((f) => f.adjudication?.fallback).map((f) => `${f.id}: ${f.question} The paper now says: "${f.adjudication!.edits[0]?.new ?? ''}"`), 'None.')}
@@ -1299,7 +1328,7 @@ Canary run ${s.literature.key}, searched ${s.literature.searchedOn}: ${s.literat
 ${runsOf(paper).map((r) => `${r.id} ${r.title} (${methodWords(r.result.method)}, ${sizeOf(r.result)}, seed ${r.result.provenance.seed}${r.result.provenance.ok ? '' : `; checks: ${r.result.provenance.checks.filter((c) => !c.ok).map((c) => c.detail).join('; ')}`})\n${r.result.spec.inputs.map((i) => `- ${i.name} ~ ${i.dist}: ${r.assumptions.find((a) => a.name === i.name)?.basis ?? 'no basis given'}`).join('\n')}`).join('\n\n')}
 
 ` : ''}${s.analysis?.plan.length ? `## The analysis of your data: check it is the one your field expects
-Field: ${s.analysis.field || 'not named'}. ${s.analysis.mode === 'code' ? `The analyses ran as code in a sandbox on ${Object.entries(s.analysis.environment ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')}; each script is in analysis/.` : 'The analyses ran as galley\'s built-in operations.'} ${s.analysis.reviewed ? `The plan was reviewed by a statistician (${FAMILY_NAMES[s.analysis.reviewed.family]}): ${s.analysis.reviewed.notes.join(' ')}` : 'The plan was not reviewed.'}
+Field: ${s.analysis.field || 'not named'}. ${s.analysis.mode === 'code' ? `The analyses ran as code in a sandbox on ${Object.entries(s.analysis.environment ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')}; each script is in analysis/.` : 'The analyses ran as galley\'s built-in operations.'} ${s.analysis.reviewed ? `The plan was reviewed by a statistician (${nameOr(madeBy(calls, s.analysis.reviewed.family, (c) => c.behavior === 'analysis-review'), s.analysis.reviewed.family)}): ${s.analysis.reviewed.notes.join(' ')}` : 'The plan was not reviewed.'}
 ${s.analysis.extracts?.length ? `Extracts taken from the database (each query is in the evidence package, analysis.json):\n${list(s.analysis.extracts.map((e) => `${e.id} ${e.purpose}: ${e.ok ? `${e.rows} rows` : `not taken: ${e.error}`}`), '')}\n` : ''}${s.analysis.prepare?.report ? `The shared preparation, as it ran:\n${list(s.analysis.prepare.report.steps.map((st) => `${st.step}${st.rows_before !== undefined && st.rows_after !== undefined ? ` (${st.rows_before} rows to ${st.rows_after})` : ''}: ${st.note}`), 'No steps reported.')}\n` : ''}${list(Object.entries(s.analysis.runs ?? {}).flatMap(([id, r]) => r.checks.filter((c) => !c.holds).map((c) => `${id}: the assumption "${c.assumption}" does not hold (${c.method}). ${c.note}`)), 'Every assumption check held.')}
 ${s.analysis.notComputed?.length ? `Planned but not computed, so the paper does not describe them:\n${list(s.analysis.notComputed.map((n) => `${n.id} ${n.question}: ${n.why.split('\n').at(-1)}`), '')}` : ''}
 

@@ -1,14 +1,15 @@
 // The AI statement says only what the run's call records show: which model did what, who checked whom, and a
 // safeguard only where it held. A two-family run, like the atomic-inference pilot, gave four statements its records
-// contradicted.
-import { mkdtempSync, rmSync } from 'node:fs'
+// contradicted. The sign-off sheet and the editor name the models that did the work the same way.
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { catalogModel, type ModelRouting } from '../../src/engine/model-catalog.js'
 import { Paper } from '../../src/engine/paper.js'
 import { productionRecord } from '../../src/engine/record.js'
-import { disclosure } from '../../src/engine/render.js'
+import { disclosure, signoff, syncEditor } from '../../src/engine/render.js'
+import type { Annotation } from '../../src/types.js'
 import type { Finding } from '../../src/engine/types.js'
 
 let dir = ''
@@ -27,11 +28,11 @@ const finding = (id: string, model: string, adjudication: Finding['adjudication'
 describe('the AI statement and production record', () => {
   it('states in a two-family run only what its calls, adjudications and review show', () => {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
-    const paper = Paper.create(join(dir, 'p'), 'Seed.', { routing })
+    const paper = Paper.create(join(dir, 'p'), 'Seed.', { routing, editorDir: join(dir, 'docs'), editorDoc: 'p' })
     const [gpt, carbon, hydrogen] = [['gpt', 'gpt-6.2-sol', 'xhigh'], ['gemini', 'gemini-4-carbon-high', 'high'], ['gemini', 'gemini-4-hydrogen-medium', 'medium']]
     const calls: [string, string, string[], string?][] = [
       ['extract', 'author', gpt], ['plan', 'author', gpt], ['draft', 'author', gpt], ['find-evidence', 'checker', carbon], ['fidelity', 'checker', carbon],
-      ['review-idea', 'challenger', hydrogen], ['verify', 'verifier', hydrogen], ['referee', 'referee:methods', carbon], ['referee', 'referee:editor', hydrogen],
+      ['review-idea', 'challenger', hydrogen], ['verify', 'verifier', hydrogen], ['referee', 'referee:methods', carbon, 'r1:methods'], ['referee', 'referee:editor', hydrogen, 'r1:editor'],
       ['respond', 'author', gpt, 'F1-methods-1,F1-editor-1'], ['verify-disposition', 'referee', carbon, 'F1-methods-1'], ['verify-disposition', 'referee', hydrogen, 'F1-editor-1'],
       // An independent adjudicator with two families on is the referee's family's other model.
       ['adjudicate', 'adjudicator', hydrogen, 'F1-methods-1'], ['adjudicate', 'adjudicator', carbon, 'F1-editor-1'],
@@ -55,5 +56,12 @@ describe('the AI statement and production record', () => {
     expect(text).toContain('Some checks were made by the family whose work they judged: Gemini 4 Hydrogen verified passages its own family chose; Gemini 4 Hydrogen and Gemini 4 Carbon decided findings their own family raised.')
     expect(text).toContain('1 decided by Gemini 4 Hydrogen, of the family that raised it, 1 set aside by Gemini 4 Carbon, of the family that raised it, with the text answering it')
     expect(record['run.findings_adjudicated']).toBe(2)
+
+    expect(signoff(paper, record)).toContain('## Findings set aside in adjudication (1), by Gemini 4 Carbon, of the family that raised it. Check that each reason holds')
+    // In the editor, the editor referee's finding carries Hydrogen, which raised it, and Carbon, which set it aside.
+    syncEditor(paper)
+    const thread = (JSON.parse(readFileSync(join(dir, 'docs', 'p.annotations.json'), 'utf8')).annotations as Annotation[]).find((a) => a.id === 'galley-F1-editor-1')!
+    expect(thread.author?.detail).toBe('Gemini 4 Hydrogen')
+    expect(thread.replies?.find((r) => r.id === 'galley-F1-editor-1-adj')?.author.detail).toBe('Gemini 4 Carbon')
   })
 })

@@ -2,7 +2,7 @@
 // it cost. Manuscripts state these numbers as placeholders, filled in wherever
 // the text is shown (to referees, to the author, in the typeset paper), so
 // they are always the run's own.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import type { Paper } from './paper.js'
 import { resolved } from './findings.js'
 import { simulationPlaceholders } from './simulations.js'
@@ -13,8 +13,9 @@ export interface Record_ {
   [key: string]: string | number
 }
 
-/** A model call as the journal records it: the behavior that asked, the seat it asked, and the model and effort that answered. */
+/** A model call as the journal records it: when it answered, the behavior that asked, the seat it asked, and the model and effort that answered. */
 export interface Call {
+  at: string
   behavior: string
   target: string
   seat: string
@@ -28,9 +29,18 @@ function journalEvents(paper: Paper): any[] {
   return lines.map((line) => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
 }
 
+// The journal only grows, so its calls are read again only once it has: every comment in the editor names its model.
+const read = new WeakMap<Paper, { size: number; calls: Call[] }>()
+
 /** Every model call the run made, replays included: the cache is keyed by model and effort, so a replay names the model that answered. */
 export function modelCalls(paper: Paper): Call[] {
-  return journalEvents(paper).filter((e) => e.event === 'call')
+  const path = paper.path('journal.jsonl')
+  const size = existsSync(path) ? statSync(path).size : 0
+  const known = read.get(paper)
+  if (known?.size === size) return known.calls
+  const calls = journalEvents(paper).filter((e) => e.event === 'call')
+  read.set(paper, { size, calls })
+  return calls
 }
 
 /** The production record, from the journal: what ran, who answered, what it cost. */
