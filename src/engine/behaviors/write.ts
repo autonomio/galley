@@ -11,7 +11,7 @@ import type { Figure, Passage, Section } from '../types.js'
 import { activeClaims, briefBlock, citableKeys, claimsBlock, keyFor, live, manuscriptBlock, noteForAuthors, now, planHeld, seatFamily, sectionName, sectionText } from './common.js'
 import { verifyCitationsSettled } from './truth.js'
 import { awaitsReview } from './front.js'
-import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES } from '../literature.js'
+import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES, reviewName } from '../literature.js'
 import { simulationSeries } from '../simulations.js'
 import { fillPlaceholders, productionRecord } from '../record.js'
 import { chartCatalog, panelLabels } from '../charts.js'
@@ -139,7 +139,7 @@ ${text}
 """
 
 Claims and evidence for this section:
-${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTION || (paper.config.literatureReview === 'load-bearing' && paper.state.literature?.status === 'done') ? `\n\nThis section reports a literature review (targeted). Each citation's passage is an excerpt of the full text the review read, and the review's audit, in a session separate from the one that read them, checked every finding against those texts: report a miscite only when a passage is about something else or contradicts the sentence, not because the excerpt leaves out a detail the finding states. Besides its findings the section may state the review's method, ${paper.config.literatureReview === 'load-bearing' ? 'limits, ' : ''}disagreements and open questions as given here:\n${literatureBlock(paper)}` : ''}`,
+${claimsBlock(paper, section.claimIds) || '(none)'}${section.id === REVIEW_SECTION || (paper.config.literatureReview === 'load-bearing' && paper.state.literature?.status === 'done') ? `\n\nThis section reports a ${reviewName(paper.state.literature)}. Each citation's passage is an excerpt of the full text the review read, and the review's audit, in a session separate from the one that read them, checked every finding against those texts: report a miscite only when a passage is about something else or contradicts the sentence, not because the excerpt leaves out a detail the finding states. Besides its findings the section may state the review's method, ${paper.config.literatureReview === 'load-bearing' ? 'limits, ' : ''}disagreements and open questions as given here:\n${literatureBlock(paper)}` : ''}`,
             schema: obj({ issues: arr(obj({ problem: enm(['overclaim', 'unsupported', 'miscite', 'contradiction', 'style']), severity: enm(['minor', 'material']), old: str(), new: str() })) }),
           })
           // The fixes go into the section as it stands now: a person may have changed it while the check ran.
