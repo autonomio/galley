@@ -13,7 +13,7 @@ import { verifyCitationsSettled } from './truth.js'
 import { awaitsReview } from './front.js'
 import { literatureBlock, REVIEW_SECTION, REVIEW_SECTION_RULES, reviewName } from '../literature.js'
 import { simulationSeries } from '../simulations.js'
-import { fillPlaceholders, productionRecord } from '../record.js'
+import { fillPlaceholders, productionRecord, promptRecord } from '../record.js'
 import { chartCatalog, panelLabels } from '../charts.js'
 import { calledOut } from './proof.js'
 
@@ -192,7 +192,7 @@ export async function matchDrawing(paper: Paper, fig: Figure, behavior: string):
   const n = figureNumbers(paper).get(fig.id)
   if (!n) return
   try {
-    const record = productionRecord(paper)
+    const record = promptRecord(paper)
     const drawn = asDrawn(paper, fig)
     // The text refers to a figure by its number. Each paragraph that does is read whole, so that a sentence going on
     // about the figure ("its upper panel") is read too.

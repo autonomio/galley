@@ -36,7 +36,7 @@ export const PLACEHOLDERS: Record<string, string> = {
   'run.citations_verified': 'citations verified against their passages',
   'run.citations_rejected': 'proposed citations rejected by the verifier',
   'run.findings': 'referee findings in total',
-  'run.findings_material': 'material or critical referee findings',
+  'run.findings_material': 'material or critical referee findings, which are those that break the paper, the only kind the review raises',
   'run.findings_resolved': 'material or critical findings settled: fixed, rebutted or left for the authors as limitations with the agreement of the referee who raised them, decided by adjudication, or set aside by you',
   'run.findings_adjudicated': 'findings settled by adjudication',
   'run.findings_fixed': 'material or critical findings fixed, with the agreement of the referee who raised them',
