@@ -76,7 +76,7 @@ Return question.`,
         if (s.literature) s.literature.status = 'failed'
         else s.literature = { question: '', status: 'failed' }
         if (s.outline && !s.passages[REVIEW_SECTION]) s.outline.sections = s.outline.sections.filter((sec) => sec.id !== REVIEW_SECTION)
-        paper.note('literature-review', 'The systematic review did not finish, so the paper has no review section.', true)
+        paper.note('literature-review', 'The literature review (targeted) did not finish, so the paper has no review section.', true)
       },
     }]
   },
