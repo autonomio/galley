@@ -18,7 +18,7 @@ import { astetikCatalog, chartCatalog, drawable, drawChart, ensureAstetik } from
 import { reviewDone } from './close.js'
 import { live, placeholderLegend, seatFamily, sectionText } from './common.js'
 import { selfTalk } from './proof.js'
-import { setPassage } from './write.js'
+import { matchDrawing, setPassage } from './write.js'
 
 /** How many times the told paper is read through. */
 export const READS = 3
@@ -606,6 +606,7 @@ export const storyCharts: Behavior = {
           if (String(reply.caption ?? '').trim()) fig.caption = String(reply.caption).trim()
           delete fig.revise
           paper.save()
+          await matchDrawing(paper, fig, 'story-charts')
         },
         skip: () => { fig.status = 'rendered' },
       })
@@ -719,6 +720,9 @@ export const storyCharts: Behavior = {
       commit(paper, texts, original, 'story-charts')
       paper.journal({ event: 'story', step: 'story-charts', charts: retained.map((d) => d.fig.id) })
       paper.save()
+      // A chart's caption is written when it is planned; once it is installed, another family reads the caption, and the
+      // text that refers to it, against what it draws.
+      for (const d of retained) await matchDrawing(paper, s.figures.find((f) => f.id === d.fig.id)!, 'story-charts')
     })]
   },
 }
