@@ -79,7 +79,7 @@ if (papersEnabled && isSection(settingsSection)) {
     },
     // A paper's document is written by its team while you work in it: who is at work, its notes and its history.
     // Every paper beside the page, whichever document is open: where each stands and who is at work on what.
-    plugins: papersEnabled ? [livingPaper(store, router), papersRail()] : [],
+    plugins: papersEnabled ? [livingPaper(store, router), papersRail(router)] : [],
   })
   router.view('writer', { set: (on, e) => e.setWriterMode(on) })
   editor.on('writer-mode', ({ on }) => router.shown('writer', on))
