@@ -1,15 +1,19 @@
 // A paper that is the literature review ships Canary's PRISMA 2020 checklist completed with where paper.pdf states
 // each entry, read back from the typeset paper, never above Canary's status; and its abstract is written to PRISMA
-// 2020 for Abstracts, every figure a placeholder filled from Canary's answers.
+// 2020 for Abstracts, every figure a placeholder filled from Canary's answers, each finding with its certainty, which
+// the story step leaves in place.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { finalFrame } from '../../src/engine/behaviors/close.js'
+import { STORY_STEPS, storyRead } from '../../src/engine/behaviors/story.js'
 import { Paper } from '../../src/engine/paper.js'
-import { checklistSignoff, keepQuotes, refreshChecklist, reviewAbstract } from '../../src/engine/prisma.js'
+import { checklistSignoff, keepQuotes, refreshChecklist, reviewAbstract, titleAnswers } from '../../src/engine/prisma.js'
 import { fillPlaceholders, productionRecord } from '../../src/engine/record.js'
-import { typeset } from '../../src/engine/render.js'
+import { contentHash, typeset } from '../../src/engine/render.js'
+import type { Judged } from '../../src/engine/studies.js'
 import type { PrismaEntry } from '../../src/engine/types.js'
 
 // Canary's checklist for run r1, shaped as Canary 0.36.5's route answers (canary/prisma.py, prisma_abstract.py): a few of its 54 entries.
@@ -26,6 +30,15 @@ const checklist = (studies: 'counted' | 'unknown') => ({
   items: [
     item('2', 'Structured abstract', 'Structured abstract', 'partial', element('partial', 'Report an abstract addressing each item in the PRISMA 2020 for Abstracts checklist.', 'See the twelve abstract items below.')),
     item('4', 'Objectives', 'Objectives', 'partial', element('partial', 'Provide an explicit statement of all objective(s) or question(s) the review addresses.', 'How does soil volume affect street-tree survival?'), element('missing', 'If the purpose is to evaluate the effects of interventions, use the PICO framework.')),
+    item('6', 'Information sources', 'Methods', 'complete', element('complete', 'Specify the date when each source was last searched or consulted.', 'OpenAlex: last searched 2026-12-23 (2 recorded searches).')),
+    item('16a', 'Study selection', 'Results', 'partial', element('complete', 'Report the number of records identified, screened and included, ideally using a flow diagram.', 'Identification · Unique records: 4,200'),
+      element('missing', 'If the review is an update, report the results of the search and selection process for the current review.'),
+      element('complete', 'Indicate how many records were excluded by a human and how many by automation tools.', 'Excluded at screening: 0 by people, 35 by the research session.')),
+    item('21', 'Reporting biases', 'Results', 'complete', element('complete', 'Present assessments of risk of bias due to missing results for each synthesis assessed.', 'Survival (SYN-1): Low risk.'),
+      element('complete', 'If a tool was used, present responses to questions in the tool and judgements about risk of bias.', 'Survival · ROB-ME (version 1): 1.1 Were results missing? No.')),
+    item('22', 'Certainty of evidence', 'Results', 'complete', element('complete', 'Report the overall level of certainty in the body of evidence for each important outcome.', 'Survival: moderate.'),
+      element('complete', 'Provide an explanation of reasons for rating down or rating up the certainty of evidence.', 'Survival, imprecision (serious, rated down 1 level): few events.'),
+      element('complete', 'Communicate certainty in the evidence wherever results are reported.', 'Survival: shown in the synthesis, the evidence summary table and the abstract.')),
     item('23b', 'Limitations of the evidence', 'Discussion', 'missing', element('missing', 'Discuss any limitations of the evidence included in the review.')),
     item('23c', 'Limitations of the review methods', 'Discussion', 'partial', element('partial', 'Discuss any limitations of the review processes used.', 'Only 90 of 4200 discovered publications were assessed.')),
     item('24c', 'Amendments', 'Registration and protocol', 'complete', element('complete', 'Describe and explain any amendments to information provided at registration or in the protocol.', 'No amendments were made.')),
@@ -63,7 +76,12 @@ function unstub() {
 }
 
 const LIMITS = 'The review screened the records that covered most of its question, not every record its searches found.'
+const LIMITED = 'Most included studies are from temperate cities, which limits how far the evidence reaches.'
+const BIAS = 'The risk of bias of each study was assessed with ROBINS-I.'
 const ABSTRACT = 'We asked how soil volume affects street-tree survival. Records were searched in {{prisma.sources}}. The review included {{prisma.studies}} with {{prisma.participants}}. Most included studies are from temperate cities, which limits how far the evidence reaches. Larger soil volumes go with higher survival. Funding: {{prisma.funding}}. Registration: {{prisma.registration}}.'
+/** The abstract of a review whose outcome is rated: the finding stated with its certainty. */
+const RATED = ABSTRACT.replace('Larger soil volumes go with higher survival.', `${BIAS} Larger soil volumes go with higher survival ({{lit.certainty1}}).`)
+const judged = (text: string): Judged => ({ notes: [], none: null, entries: [{ assessment: true, standing: 'decided by A. Reviewer, checked by B. Reviewer', proposer: null, text }] })
 const passageOf = (sectionId: string, text: string) => ({ sectionId, text, revisions: [], checked: 'faithful' as const })
 const sectionOf = (id: string, title: string) => ({ id, title, purpose: '', claimIds: [], words: 300, figureIds: [] })
 
@@ -75,12 +93,29 @@ function reviewPaper(): Paper {
     protocol: { concepts: ['street trees'], eligibility: { core: 'Field studies of street-tree survival.', supporting: 'Reviews of urban soil.', exclusion: 'Greenhouse studies.' }, queries: ['street tree survival soil volume', 'urban tree pit size'] },
     counts: { discovered: 4200, screened: 90, retrieved: 55, reviewed: 11, core: 7, supporting: 4, cited: 0, queries: 2, findings: 2, audited: 2, minutes: 36 },
     stopping: 'The last records screened added no concept the included papers did not cover.',
+    // Canary's methods appendix and record flow (GET .../prisma/methods), and its records of the studies.
+    methods: { missing: [], sections: [
+      { title: 'Searches', entries: [{ label: 'Q1 · openalex · Round 1', text: 'street tree survival soil volume\nRecords retrieved: 200\nFirst search: 2026-12-23T00:01:00+00:00\nLast search: 2026-12-23T00:01:00+00:00' }] },
+      { title: 'Record flow', entries: [{ label: 'Selection method', text: 'Requested: coverage-guided selection' }] },
+    ] },
+    flow: { template: '', update: null, final: true, differences: [], table: [
+      { stage: 'Identification', label: 'Unique records', value: '4,200', side: false }, { stage: 'Screening', label: 'Records screened', value: '90', side: false },
+      { stage: 'Screening', label: 'Excluded at screening', value: '35 (35 by the research session)', side: true }, { stage: 'Included', label: 'Reports included', value: '11', side: false },
+    ] },
+    records: {
+      readAt: '2026-12-24T00:00:00Z', unavailable: [], lookAgain: [], separate: { bias: null, certainty: null },
+      numbers: { 'lit.certainty1': 'Certainty of the evidence for survival (GRADE): moderate' },
+      studies: [{ id: 'S-1', citation: 'Alvarez (2019), Soil volume and street-tree survival.', design: 'Cohort', setting: 'Paris', population: 'Street trees', size: null, followUp: '5 years', funding: null, reports: [], reading: null, bias: judged('ROBINS-I 2, whole study. Overall: Moderate.') }],
+      results: [],
+      syntheses: [{ id: 'SYN-1', outcome: 'Survival', comparison: 'Large versus small tree pits', studies: ['S-1'], grouping: 'One outcome, one comparison.', method: 'narrative: vote counting', measure: 'Risk ratio', timePoints: '5 years',
+        details: ['Direction: Larger pits favoured.'], changed: [], findings: [], missing: judged('ROB-ME 1: Low risk.'), certainty: judged('GRADE: Moderate.'), statement: 'Certainty of the evidence for survival (GRADE): moderate' }],
+    },
   }
   s.frame = { title: 'Soil Volume and Street-Tree Survival', abstract: ABSTRACT, keywords: ['street trees'], limitations: '', opens: '' }
   keepQuotes(p, [{ item: 'abstract-9', quote: 'Most included studies are from temperate cities' }])
   s.outline = { sections: [sectionOf('S1', 'Introduction'), sectionOf('S2', 'Discussion'), { ...sectionOf('S3', 'Limitations'), role: 'limitations' }], style: '', glossary: [] }
   // Long enough that the Limitations section is printed past the first page.
-  s.passages = { S1: passageOf('S1', Array(32).fill('Street trees in paved cities die young, and the soil their roots can reach is one reason the literature gives for it.').join(' ').replace(/(([^.]*\.){4})/g, '$1\n\n')), S2: passageOf('S2', 'Soil volume matters for survival.'), S3: passageOf('S3', LIMITS) }
+  s.passages = { S1: passageOf('S1', Array(32).fill('Street trees in paved cities die young, and the soil their roots can reach is one reason the literature gives for it.').join(' ').replace(/(([^.]*\.){4})/g, '$1\n\n')), S2: passageOf('S2', 'Soil volume matters for survival ({{lit.certainty1}}).'), S3: passageOf('S3', LIMITS) }
   return p
 }
 
@@ -88,7 +123,7 @@ const entry = (p: Paper, id: string) => p.state.literature!.prisma!.entries!.fin
 const RANK = { missing: 0, partial: 1, complete: 2, inapplicable: -1 }
 /** The text printed on each page of paper.pdf. */
 const pages = (p: Paper) => execFileSync('pdftotext', ['-layout', p.path('out', 'paper.pdf'), '-']).toString().split('\f')
-const pageOf = (place: string) => Number(place.match(/, p\. (\d+)$/)![1])
+const pageOf = (place: string) => Number(place.match(/, p\. (\d+)(?: \(in part\))?$/)![1])
 
 describe('the PRISMA 2020 checklist a review paper ships', () => {
   let p: Paper
@@ -96,6 +131,7 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
     stubCanary()
     served = checklist('counted')
     p = reviewPaper()
+    p.state.frame!.abstract = RATED
     await typeset(p)
   // pandoc and Typst take longer than a unit test's usual limit on a busy machine.
   }, 120_000)
@@ -121,6 +157,20 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
     }
   })
 
+  it('places what the methods and studies appendices state, and an entry printed only in part as partial', () => {
+    // Canary answers 6:1 from its searches, which the methods appendix prints.
+    expect(entry(p, '6').elements[0].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/)])
+    // Who excluded the records is in the record flow's figure and count table.
+    expect(entry(p, '16a').elements[2]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix A, p\. \d+$/)] })
+    // The missing-results tool's answers to its questions are not printed: at most partial, and its place says so.
+    expect(entry(p, '21').elements[0]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix B, p\. \d+$/)] })
+    expect(entry(p, '21').elements[1]).toMatchObject({ canary: 'complete', status: 'partial', places: [expect.stringMatching(/^Appendix B, p\. \d+ \(in part\)$/)] })
+    expect(entry(p, '21')).toMatchObject({ canary: 'complete', status: 'partial' })
+    // The certainty is communicated wherever results are reported: the abstract, the section that states the finding
+    // and the evidence summary.
+    expect(entry(p, '22').elements[2].places).toEqual(['Abstract, p. 1', expect.stringMatching(/^Section 2 Discussion, p\. \d+$/), expect.stringMatching(/^Appendix B, p\. \d+$/)])
+  })
+
   it('never raises a status above Canary\'s', () => {
     // The Limitations section answers 23b, which Canary has not answered: it stays missing.
     expect(entry(p, '23b')).toMatchObject({ canary: 'missing', status: 'missing' })
@@ -143,7 +193,7 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
 
   it('turns an entry back to missing once the passage behind it is no longer printed', async () => {
     p.state.passages.S3.text = ''
-    p.state.frame!.abstract = ABSTRACT.replace('Most included studies are from temperate cities, which limits how far the evidence reaches. ', '')
+    p.state.frame!.abstract = ABSTRACT.replace(`${LIMITED} `, '')
     await typeset(p)
     expect(entry(p, '23c')).toMatchObject({ canary: 'partial', status: 'missing' })
     expect(entry(p, '23c').elements[0].places).toEqual([])
@@ -180,6 +230,59 @@ describe('the abstract of a review paper', () => {
     expect(filled).toContain('The review included an unknown number of studies from 11 included reports with an unknown number of participants.')
     expect(filled).not.toMatch(/\b11 (studies|papers)\b/)
     expect(reviewAbstract(p)!.rule).toContain('{{lit.reviewed}} counts publications read in full, never studies')
+  })
+
+  it('has each finding carry its certainty as the review\'s rating, not a hedge, and names the review as Canary\'s draft title does', async () => {
+    served = checklist('counted')
+    const p = reviewPaper()
+    await refreshChecklist(p)
+    const rule = reviewAbstract(p)!.rule
+    expect(rule).toContain('each finding of a synthesis with the certainty of its evidence written exactly as that synthesis\'s {{lit.certaintyN}} placeholder')
+    expect(rule).toContain('here, and only here, the rules above that the text carries no hedges, limitations or caveats and that its limits are printed only in the Limitations section give way')
+    expect(rule).toContain('not a hedge or a caveat on the paper\'s claims: no rule against hedges or caveats removes it')
+    expect(rule).toContain('It calls the work a literature review (targeted), never a systematic review, and names no model or tool.')
+    const title = 'Soil volume and street-tree survival: a systematic review'
+    expect(titleAnswers(p, title)).toEqual(['1:2'])
+    p.state.literature!.title = { text: title, systematic: true, unfinished: [] }
+    expect(reviewAbstract(p)!.rule).toContain('It calls the work a systematic review, and names no model or tool.')
+    expect(titleAnswers(p, title)).toEqual(['1:2', '1:1', 'abstract-1'])
+    expect(titleAnswers(p, 'Soil volume and street-tree survival')).toEqual(['1:2'])
+
+    // The final frame is shown each certainty as its placeholder, as the first frame is through the brief.
+    const s = p.state
+    s.round = p.config.rounds
+    p.config.off = ['reconcile']
+    p.settle('named:works', 'done')
+    for (const step of STORY_STEPS) p.settle(step.key, 'done')
+    const asked: string[] = []
+    p.ask = (async (options: { prompt: string }) => { asked.push(options.prompt); return { title, abstract: RATED, keywords: ['street trees'], items: [] } }) as Paper['ask']
+    const [final] = finalFrame(p)
+    await final.run()
+    expect(asked[0]).toContain('Certainty of the evidence, written only as {{lit.certainty1}}, which reads: "Certainty of the evidence for survival (GRADE): moderate".')
+  })
+
+  it('keeps, through the story\'s reading, the abstract\'s limitations of the evidence, how bias was assessed and each finding\'s certainty', async () => {
+    served = checklist('counted')
+    const p = reviewPaper()
+    await refreshChecklist(p)
+    p.state.frame!.abstract = RATED
+    keepQuotes(p, [{ item: 'abstract-9', quote: LIMITED }, { item: 'abstract-5', quote: BIAS }])
+    p.state.round = p.config.rounds
+    p.settle('named:works', 'done')
+    p.settle('frame:final', 'done')
+    p.settle(`typeset:${contentHash(p)}`, 'done')
+    const prompts: string[] = []
+    p.ask = (async (options: { seat: string; target: string; prompt: string }) => {
+      prompts.push(options.prompt)
+      if (options.target.startsWith('read-')) return { problems: [{ where: '[abstract]', quote: LIMITED, problem: 'A caveat outside the Limitations section.', fix: 'Leave it to the Limitations section.' }] }
+      if (options.seat === 'checker' || options.seat === 'challenger') return { parts: [{ id: 'abstract', verdict: 'kept', what: '' }] }
+      // The author cuts the limitation, how bias was assessed and the certainty, each said again elsewhere in the paper.
+      return { edits: [{ in: 'abstract', old: ` ${LIMITED}`, new: '' }, { in: 'abstract', old: `${BIAS} `, new: '' }, { in: 'abstract', old: ' ({{lit.certainty1}})', new: '' }] }
+    }) as Paper['ask']
+    const [read] = storyRead.ready(p)
+    await read.run()
+    expect(prompts[0]).toContain('its sentences on the limitations of the evidence and on how the risk of bias was assessed, and the certainty of the evidence stated beside each finding, are required there, are not caveats outside the Limitations section')
+    expect(p.state.frame!.abstract).toBe(RATED)
   })
 
   it('keeps today\'s abstract rule, and the sign-off says so, when Canary has no checklist to give', async () => {

@@ -7,6 +7,7 @@ import { BLUEPRINT, HOUSE, placeholderGuide, STYLE } from '../prompts.js'
 import { contentHash, typeset as render } from '../render.js'
 import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, int, nstr, obj, str } from '../schema.js'
+import { studiesBlock } from '../studies.js'
 import type { Calibration, Citation } from '../types.js'
 import { activeClaims, claim, live, manuscriptBlock, seatFamily, sectionText, serious, setClaim } from './common.js'
 import { isNarrowing } from './truth.js'
@@ -259,7 +260,7 @@ The manuscript below has been through review, and its sections changed. Rewrite 
 - abstract: ${review ? `${review.rule} The current abstract below is for reference only.` : `150 to 250 words, one paragraph, no citations. Its opening sentences state the paper's main findings, plainly and with their key numbers, in words a reader in the field knows before reading the paper; then the problem they answer, how they are supported, and what they open. The current abstract below is for reference only: where it does not open with the findings, its opening is rewritten. State only what the manuscript states, plainly: no hedges, limitations or caveats${limits ? ` (those are stated in ${limits})` : ''}, and no remark on how the work was produced or reviewed. ${FRAME_NUMBERS}`}
 - keywords: 5 to 7.${review ? `\n- items: ${review.items}` : ''}
 
-${placeholderGuide()}${review ? `\n\n${review.record}` : ''}
+${placeholderGuide()}${review ? `\n\n${review.record}${studiesBlock(paper)}` : ''}
 
 Current abstract, for reference: ${frame.abstract}
 

@@ -696,7 +696,7 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
   const head = [
     '---',
-    `title: ${yamlString(prismaInline(paper, titleAnswers(title), 'Title') + plain(title))}`,
+    `title: ${yamlString(prismaInline(paper, titleAnswers(paper, title), 'Title') + plain(title))}`,
     ...(authors.length ? ['author:'] : []),
     ...authors.map((a) => `  - name: ${yamlString(a.name)}${a.affiliation ? `\n    affiliation: ${yamlString(a.affiliation)}` : ''}${a.email ? `\n    email: ${yamlString(a.email)}` : ''}`),
     `date: ${yamlString(date)}`,
@@ -716,7 +716,7 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
     const filled = fillPlaceholders(numbered[i], record)
     unknown.push(...filled.unknown)
     // The Limitations section prints after the conclusion without a number, so no section's number moves.
-    body.push(`# ${section.title}${section.role === 'limitations' ? ' {.unnumbered}' : ''}\n\n${sectionAnswers(paper, section, splitWideEquations(conventions(unindent(filled.text))))}`)
+    body.push(`# ${section.title}${section.role === 'limitations' ? ' {.unnumbered}' : ''}\n\n${sectionAnswers(paper, section, splitWideEquations(conventions(unindent(filled.text))), numbered[i])}`)
     for (const fig of s.figures.filter((f) => f.sectionId === section.id && f.status === 'rendered' && f.file)) {
       // A caption can state a measured or simulated number, so it is filled like the text it sits in.
       body.push(`![${conventions(fillPlaceholders(fig.caption, record).text).replace(/\n/g, ' ')}](${fig.file}){#fig-${fig.id} width=${FIGURE_WIDTHS[Math.min(FIGURE_WIDTHS.length - 1, s.layout?.figures?.[fig.id] ?? 0)]}}`)

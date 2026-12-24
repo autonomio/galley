@@ -8,6 +8,7 @@
 // either is undone, and the paper keeps the text it had.
 import { reviewNaming } from '../literature.js'
 import type { Paper } from '../paper.js'
+import { checklistApplies, prismaLost } from '../prisma.js'
 import { HOUSE, STYLE } from '../prompts.js'
 import { fillPlaceholders, productionRecord, promptRecord, type Record_ } from '../record.js'
 import type { Behavior, Target } from '../scheduler.js'
@@ -285,6 +286,11 @@ ${block(step.parts, before, null)}`
   const judge = async (texts: Map<string, string>) => {
     const undone = new Map<string, string>()
     for (const [id, lost] of researchLost(before, texts, record)) undone.set(id, lost.join('; '))
+    // A review's title and abstract keep what PRISMA 2020 asks of them, however the step retells them.
+    for (const id of ['title', 'abstract']) {
+      const lost = texts.has(id) ? prismaLost(paper, id, before.get(id) ?? '', texts.get(id)!) : []
+      if (lost.length) undone.set(id, [undone.get(id), ...lost].filter(Boolean).join('; '))
+    }
     const changed = changedIn(texts).filter((id) => !undone.has(id))
     for (const [id, what] of await objections(paper, step, before, texts, changed, promptRecord(paper))) undone.set(id, what)
     return undone
@@ -762,7 +768,7 @@ export const storyRead: Behavior = {
 You are reading a finished paper in your field from its title to its last section, as a careful reader meets it. Its research is done and reviewed and stays as it is. Report what still makes it harder to follow than it needs to be:
 - unnecessary complication: a sentence or passage that makes the reader work harder than its content needs (stacked qualifications, nested definitions, labels where names would do, a detour from the line of the argument);
 - incoherence: a passage that does not follow from the one before it, a term or symbol used before it is explained, a point made twice in different words, an order that makes the reader wait for what they need;
-- tension: the paper pulling two ways (a finding stated more strongly in one place than in another, a title or abstract that promises what the body does not deliver, a figure and the text that disagree, a caveat outside the Limitations section, a sentence on how the paper itself was made).
+- tension: the paper pulling two ways (a finding stated more strongly in one place than in another, a title or abstract that promises what the body does not deliver, a figure and the text that disagree, a caveat outside the Limitations section, a sentence on how the paper itself was made).${checklistApplies(paper) ? ' The paper is a literature review, and its abstract is written to PRISMA 2020 for Abstracts: its sentences on the limitations of the evidence and on how the risk of bias was assessed, and the certainty of the evidence stated beside each finding, are required there, are not caveats outside the Limitations section, and are never reported as a problem.' : ''}
 ${titleIsTheAuthors(paper) ? '' : `- the title, judged on its own: it must be the best title this paper can have, completely clear to a reader in the field who has not read the paper, and claim nothing the paper does not back: no property, scope or setting that the body treats as an assumption, leaves undocumented or limits in its Limitations section. Where it falls short, report it on [title], with the title it should have (at most 15 words) as the fix.\n`}The paper opens with its main findings by design, in its abstract and in the first paragraph of its introduction: that order is not a problem to report. Where the opening uses a term before the paper defines it, the fix explains the term in a few words where it stands.
 For each, give where (the id in brackets of the part), quote (copied exactly from it), problem, and fix (what it should say instead). Report what a careful reader in the field would want changed, and only that; if the paper reads cleanly, return no problems.
 

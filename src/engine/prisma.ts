@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { canaryPort } from './evidence.js'
-import { ensureCanary, LIT_PLACEHOLDERS } from './literature.js'
+import { ensureCanary, LIT_PLACEHOLDERS, reviewName, systematicReview } from './literature.js'
 import type { Paper } from './paper.js'
 import { arr, enm, obj, str, type Schema } from './schema.js'
 import type { PrismaEntry, PrismaStatus, Section } from './types.js'
@@ -87,11 +87,15 @@ const mark = (items: string[], where = '') => `#metadata((items: "${items.join('
 const inlineMark = (items: string[], where = '') => `\`${mark(items, where)}\`{=typst}`
 const blockMark = (items: string[]) => `\`\`\`{=typst}\n${mark(items)}\n\`\`\``
 
+/** The suffix of an entry a part states only in part, such as '21:2~partial': the entry is then at most partial. */
+export const PARTLY = '~partial'
+
 /**
  * A printed part, with the PRISMA 2020 entries it answers: items ('17') or their elements ('17:1'), numbered as in
- * Canary's checklist. Tagging a part is wrapping its text: `prismaPart(paper, ['17:1'], text)`. A part that is a figure or a
- * table carries the mark in its caption, so it is read on the page the figure is printed on; any other, before its first
- * block, under the heading it is printed under. A paper without a checklist prints the text as it is.
+ * Canary's checklist, and those it answers only in part with PARTLY after them. Tagging a part is wrapping its text:
+ * `prismaPart(paper, ['17:1'], text)`. A part that is a figure or a table carries the mark in its caption, so it is
+ * read on the page the figure is printed on; any other, before its first block, under the heading it is printed under.
+ * A paper without a checklist prints the text as it is.
  */
 export function prismaPart(paper: Paper, items: string[], text: string): string {
   if (!items.length || !text.trim() || !checklistApplies(paper)) return text
@@ -106,18 +110,32 @@ export function prismaInline(paper: Paper, items: string[], where: string): stri
   return items.length && checklistApplies(paper) ? inlineMark(items, where) : ''
 }
 
-/** What the title answers: it is informative (1:2), and names the review a systematic review only where it says so. */
-export const titleAnswers = (title: string): string[] => ['1:2', ...(/\bsystematic\s+review|\bmeta-analys/i.test(title) ? ['1:1', 'abstract-1'] : [])]
+const SYSTEMATIC = /\bsystematic\s+review|\bmeta-analys/i
+/**
+ * What the title answers: it is informative (1:2), and it identifies the paper as a systematic review (1:1, and
+ * abstract-1 of PRISMA 2020 for Abstracts) only where the review is one, as Canary's draft title says, and the title
+ * says so.
+ */
+export const titleAnswers = (paper: Paper, title: string): string[] => ['1:2', ...(systematicReview(paper.state.literature) && SYSTEMATIC.test(title) ? ['1:1', 'abstract-1'] : [])]
 
 /** What a section answers by its role: the Limitations section, the limits of the evidence (23b) and of the review's methods (23c). */
 const BY_ROLE: Record<string, string[]> = { limitations: ['23b', '23c'] }
 /** The heading of a Limitations subsection, which states the same in the section that holds it. */
 const LIMITATIONS = /^#{2,}[ \t]*(?:strengths\s+and\s+)?limitations\b.*$/im
+/** An outcome's certainty of the evidence, as the text writes it beside each finding of its synthesis. */
+const CERTAINTY = /\{\{\s*(lit\.certainty\d+)\s*\}\}/g
+const certainties = (text: string) => new Set([...text.matchAll(CERTAINTY)].map((m) => m[1]))
 
-/** A printed section with what it answers: by its role, or by a Limitations subsection, marked under its heading. */
-export function sectionAnswers(paper: Paper, section: Section, text: string): string {
-  if (section.role && BY_ROLE[section.role]) return prismaPart(paper, BY_ROLE[section.role], text)
-  return checklistApplies(paper) ? text.replace(LIMITATIONS, (heading) => `${heading}\n\n${blockMark(BY_ROLE.limitations)}`) : text
+/**
+ * A printed section with what it answers: by its role, or by a Limitations subsection, marked under its heading; and,
+ * where it states a finding with its outcome's certainty (`written`, the section before its placeholders are filled),
+ * the certainty communicated where results are reported (22:3).
+ */
+export function sectionAnswers(paper: Paper, section: Section, text: string, written = text): string {
+  if (!checklistApplies(paper)) return text
+  const items = [...(section.role ? BY_ROLE[section.role] ?? [] : []), ...(certainties(written).size ? ['22:3'] : [])]
+  const marked = prismaPart(paper, items, text)
+  return section.role && BY_ROLE[section.role] ? marked : marked.replace(LIMITATIONS, (heading) => `${heading}\n\n${blockMark(BY_ROLE.limitations)}`)
 }
 
 /** The figures of PRISMA 2020 for Abstracts, each stated by its placeholder: where one is printed, its entry is. */
@@ -152,13 +170,36 @@ const stands = (text: string, quote: string) => {
 }
 
 /**
- * What the abstract answers: item 2, an abstract; each figure it states by its placeholder; and each item it states in
- * words, while the words its author quoted for it still stand in it.
+ * What the abstract answers: item 2, an abstract; each figure it states by its placeholder; each item it states in
+ * words, while the words its author quoted for it still stand in it; and, where it states a finding's certainty, the
+ * certainty communicated in the abstract (22:3), which is in part the limitations of the evidence (abstract-9).
  */
 export function abstractAnswers(paper: Paper, abstract: string): string[] {
   if (!abstract.trim()) return []
   const quotes = paper.state.literature?.prisma?.quotes ?? {}
-  return ['2', ...FIGURES.filter(([placeholder]) => placeholder.test(abstract)).map(([, entry]) => entry), ...Object.keys(IN_WORDS).filter((id) => quotes[id] && stands(abstract, quotes[id]))]
+  return ['2', ...FIGURES.filter(([placeholder]) => placeholder.test(abstract)).map(([, entry]) => entry), ...Object.keys(IN_WORDS).filter((id) => quotes[id] && stands(abstract, quotes[id])),
+    ...(certainties(abstract).size ? ['22:3', `abstract-9${PARTLY}`] : [])]
+}
+
+/** What PRISMA 2020 for Abstracts requires the abstract to say in words, which no rule against caveats may cut. */
+const REQUIRED: Record<string, string> = { 'abstract-9': 'the limitations of the evidence', 'abstract-5': 'how the risk of bias of the included studies was assessed' }
+
+/**
+ * What a rewrite of a review's title or abstract would lose that PRISMA 2020 asks of them: the sentences its author
+ * quoted for the limitations of the evidence and for how the risk of bias was assessed, each outcome's certainty
+ * beside its finding, and a title's naming of the paper as a systematic review where it is one. These are required in
+ * a review's abstract, not caveats out of place. Nothing for any other paper or part.
+ */
+export function prismaLost(paper: Paper, id: string, before: string, after: string): string[] {
+  if (!checklistApplies(paper) || before === after) return []
+  if (id === 'title') return SYSTEMATIC.test(before) && !SYSTEMATIC.test(after) && systematicReview(paper.state.literature) ? ['it no longer names the paper a systematic review, as PRISMA 2020 item 1 asks of its title'] : []
+  if (id !== 'abstract') return []
+  const quotes = paper.state.literature?.prisma?.quotes ?? {}
+  const now = certainties(after)
+  return [
+    ...[...certainties(before)].filter((key) => !now.has(key)).map((key) => `it removes {{${key}}}, the certainty of the evidence the abstract states beside its finding, which PRISMA 2020 asks wherever results are reported`),
+    ...Object.entries(REQUIRED).filter(([item]) => quotes[item] && stands(before, quotes[item]) && !stands(after, quotes[item])).map(([, what]) => `it removes what the abstract says of ${what}, which PRISMA 2020 for Abstracts requires of a review's abstract`),
+  ]
 }
 
 /** The words of the abstract its author quoted for each entry it states in words, kept to find each entry by. */
@@ -234,9 +275,12 @@ export function reviewAbstract(paper: Paper): { rule: string; items: string; rec
   const report = savedChecklist(paper)
   if (!report) return null
   const figs = figures(report)
+  const lit = paper.state.literature
   const assessed = report.items.find((i) => i.id === 'abstract-5')?.elements.some((e) => answered(e.status))
+  // Each outcome's certainty is the review's own rating of its evidence, written beside each finding of its synthesis.
+  const rated = (lit?.records?.syntheses ?? []).some((x) => x.statement)
   const venue = paper.config.venue ? `${paper.config.venue} sets` : 'the venue sets'
-  const rule = `150 to 250 words, or up to the word limit ${venue} for the abstract of a review where it allows more; one paragraph, no citations. The paper is the literature review, and its abstract is written to the PRISMA 2020 for Abstracts checklist: it gives each of these in this order, plainly, each in a sentence or two: the question the review addresses; what made a study eligible and what excluded it; the sources searched and when each was last searched, as {{prisma.sources}}; how the risk of bias of the included studies was assessed${assessed ? '' : ' (the review did not assess it, so it says plainly that the risk of bias of the included studies was not assessed)'}; how the results were presented and combined; the included studies, as {{prisma.studies}} with {{prisma.participants}}, and what characterises them; the main outcomes, with the studies and participants behind each as its placeholder below${figs.some((f) => f.key.startsWith('prisma.estimate.')) ? ' and its summary estimate as its own' : ''}, and, where results compare groups, which group each favours; the limitations of the evidence, briefly; and what the results mean and imply, claiming no more than the manuscript. It ends with exactly: "Funding: {{prisma.funding}}. Registration: {{prisma.registration}}." A review's abstract states the limitations of its evidence and how it was done: here they are stated, whatever is said elsewhere of limits being printed only in the Limitations section. Every count, date and estimate in it is one of the placeholders below, written as the placeholder and never as what it reads; where a limitation or a result rests on a count no placeholder gives, it is stated without the count. A placeholder that reads as unknown is stated as unknown. {{lit.reviewed}} counts publications read in full, never studies: no count of papers is given as a number of studies. It calls the work a literature review, never a systematic review, and names no model or tool.`
+  const rule = `150 to 250 words, or up to the word limit ${venue} for the abstract of a review where it allows more; one paragraph, no citations. The paper is the literature review, and its abstract is written to the PRISMA 2020 for Abstracts checklist: it gives each of these in this order, plainly, each in a sentence or two: the question the review addresses; what made a study eligible and what excluded it; the sources searched and when each was last searched, as {{prisma.sources}}; how the risk of bias of the included studies was assessed${assessed ? '' : ' (the review did not assess it, so it says plainly that the risk of bias of the included studies was not assessed)'}; how the results were presented and combined; the included studies, as {{prisma.studies}} with {{prisma.participants}}, and what characterises them; the main outcomes, with the studies and participants behind each as its placeholder below${figs.some((f) => f.key.startsWith('prisma.estimate.')) ? ' and its summary estimate as its own' : ''}${rated ? ', each finding of a synthesis with the certainty of its evidence written exactly as that synthesis\'s {{lit.certaintyN}} placeholder, as the review\'s studies and syntheses give it' : ''}, and, where results compare groups, which group each favours; the limitations of the evidence, briefly; and what the results mean and imply, claiming no more than the manuscript. It ends with exactly: "Funding: {{prisma.funding}}. Registration: {{prisma.registration}}." A review's abstract states the limitations of its evidence and how it was done, as PRISMA 2020 for Abstracts asks: here, and only here, the rules above that the text carries no hedges, limitations or caveats and that its limits are printed only in the Limitations section give way, and these are stated.${rated ? ' The certainty beside a finding is the review\'s own rating of the evidence (PRISMA 2020 item 22), not a hedge or a caveat on the paper\'s claims: no rule against hedges or caveats removes it, and it is never reworded, strengthened or weakened.' : ''} Every count, date and estimate in it is one of the placeholders below, written as the placeholder and never as what it reads; where a limitation or a result rests on a count no placeholder gives, it is stated without the count. A placeholder that reads as unknown is stated as unknown. {{lit.reviewed}} counts publications read in full, never studies: no count of papers is given as a number of studies. It calls the work a ${reviewName(lit)}${systematicReview(lit) ? '' : ', never a systematic review'}, and names no model or tool.`
   const items = `for each of these the abstract gives, the entry and the abstract's own words that give it, copied exactly from it: ${Object.entries(IN_WORDS).map(([id, what]) => `${id}, ${what}`).join('; ')}.`
   const said = report.items.filter((i) => i.id.startsWith('abstract-') && i.id !== 'abstract-1').flatMap((i) => i.elements.map((e, n) => ({ id: `${i.id}:${n + 1}`, title: i.title, e })))
     .filter(({ id }) => !BY_PLACEHOLDER.has(id))
@@ -293,14 +337,19 @@ function combined(statuses: PrismaStatus[]): PrismaStatus {
 
 /**
  * Each entry as the typeset paper answers it: an element Canary answers is placed where a printed part says it answers
- * it, and is missing where none does, so removing the passage behind an answer turns it back to missing. With no marks
- * read, Canary's statuses stand, with no places.
+ * it, and is missing where none does, so removing the passage behind an answer turns it back to missing. An element
+ * the paper states only in part is at most partial, and its place says so. With no marks read, Canary's statuses
+ * stand, with no places.
  */
 function completed(report: Report, marks: Mark[] | null): PrismaEntry[] {
   const entries: PrismaEntry[] = report.items.map((item) => {
     const elements = item.elements.map((e, i) => {
-      const places = answered(e.status) && marks ? [...new Set(marks.filter((m) => m.items.includes(item.id) || m.items.includes(`${item.id}:${i + 1}`)).map(place))] : []
-      return { canary: e.status, status: answered(e.status) && marks && !places.length ? 'missing' as const : e.status, places }
+      const own = [item.id, `${item.id}:${i + 1}`]
+      const found = answered(e.status) && marks ? marks.filter((m) => m.items.some((x) => own.includes(x.replace(PARTLY, '')))) : []
+      const whole = found.filter((m) => m.items.some((x) => own.includes(x)))
+      const places = [...new Set(found.map((m) => whole.includes(m) ? place(m) : `${place(m)} (in part)`))]
+      const status = !answered(e.status) || !marks ? e.status : !found.length ? 'missing' as const : whole.length ? e.status : lower(e.status, 'partial')
+      return { canary: e.status, status, places }
     })
     return { id: item.id, title: item.title, heading: item.heading, canary: item.status, status: lower(item.status, combined(elements.map((e) => e.status))), elements }
   })
