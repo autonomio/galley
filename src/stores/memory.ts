@@ -25,10 +25,15 @@ export interface MemoryState {
 export interface MemoryStoreOptions {
   /** Documents to start with, by slug. */
   documents?: Record<string, string>
-  /** Called with the whole state after every change. */
+  /** Called with the whole state after every change. A change it throws for is undone. */
   persist?: (state: MemoryState) => void
   /** State to start from, as `persist` last saw it. */
   state?: MemoryState
+  /**
+   * The state as stored now, read before every operation, for storage other
+   * writers share (another tab). Undefined keeps the state held.
+   */
+  load?: () => MemoryState | undefined
   now?: () => Date
 }
 
@@ -47,6 +52,33 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): DocumentSto
 
   const state = (): MemoryState => ({ docs: Object.fromEntries(docs), annotations: Object.fromEntries(notes) })
   const persist = () => options.persist?.(state())
+  const hold = (next: MemoryState) => {
+    docs.clear()
+    notes.clear()
+    for (const [slug, doc] of Object.entries(next.docs ?? {})) docs.set(slug, doc)
+    for (const [slug, list] of Object.entries(next.annotations ?? {})) notes.set(slug, list)
+  }
+
+  // Another writer may have changed shared storage since this store last
+  // looked. Every operation starts from what is stored now, or a version check
+  // would pass against an old copy and its save would overwrite theirs.
+  const refresh = () => {
+    const stored = options.load?.()
+    if (stored) hold(stored)
+  }
+
+  // A change stands only once it is persisted. Kept after a failed persist,
+  // its retry would be acknowledged as already written, and never written.
+  const commit = (change: () => void) => {
+    const before = state()
+    change()
+    try {
+      persist()
+    } catch (error) {
+      hold(before)
+      throw error
+    }
+  }
 
   function summary(slug: string, doc: StoredDoc): DocSummary {
     return { slug, title: deriveTitle(doc.content), updated_at: doc.updated_at, size: byteLength(doc.content) }
@@ -57,6 +89,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): DocumentSto
     if (typeof content !== 'string') throw new Error('content must be a string')
     if (byteLength(content) > MAX_DOC_BYTES) throw new Error(`doc too large (max ${MAX_DOC_BYTES} bytes)`)
     const valid = context ? validWriteContext(context) : null
+    refresh()
     const current = docs.get(slug)
     if (valid) {
       if (!current) throw new ConflictError(MISSING_DOC)
@@ -67,9 +100,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): DocumentSto
     // Same content keeps its version, the way a content hash would.
     const version = current && current.content === content ? current.version : randomId()
     const stored = { content, updated_at: now().toISOString(), version }
-    docs.set(slug, stored)
+    commit(() => docs.set(slug, stored))
     if (valid) guard.remember(`doc:${slug}`, valid, version)
-    persist()
     return { ...summary(slug, stored), version }
   }
 
@@ -77,20 +109,24 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): DocumentSto
     canonicalSlug(slug)
     if (!Array.isArray(annotations)) throw new Error('annotations must be an array')
     const valid = context ? validWriteContext(context) : null
+    refresh()
+    // A document deleted since its notes were read took them with it; an
+    // editor still open on it must not bring them back on their own.
+    if (valid && !docs.has(slug)) throw new ConflictError(MISSING_DOC)
     const current = notes.get(slug)
     if (valid && guard.admit(`notes:${slug}`, valid, current?.version ?? MISSING_ANNOTATIONS) === 'stale') {
       return { version: current?.version ?? MISSING_ANNOTATIONS, stale: true }
     }
     const version = randomId()
-    notes.set(slug, { annotations: clone(annotations), version })
+    commit(() => notes.set(slug, { annotations: clone(annotations), version }))
     if (valid) guard.remember(`notes:${slug}`, valid, version)
-    persist()
     return { version }
   }
 
   return {
     state,
     async list() {
+      refresh()
       return [...docs.entries()]
         .map(([slug, doc]) => summary(slug, doc))
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
@@ -99,6 +135,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): DocumentSto
       return writeDoc(newSlug(now()), '')
     },
     async read(slug) {
+      refresh()
       const doc = docs.get(canonicalSlug(slug))
       if (!doc) throw Object.assign(new Error('not found'), { status: 404 })
       return { slug, content: doc.content, updated_at: doc.updated_at, version: doc.version }
@@ -108,13 +145,16 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): DocumentSto
     },
     async remove(slug) {
       canonicalSlug(slug)
-      docs.delete(slug)
-      notes.delete(slug)
+      refresh()
+      commit(() => {
+        docs.delete(slug)
+        notes.delete(slug)
+      })
       guard.forget(`doc:${slug}`)
       guard.forget(`notes:${slug}`)
-      persist()
     },
     async readAnnotations(slug) {
+      refresh()
       const current = notes.get(canonicalSlug(slug))
       return current
         ? { annotations: clone(current.annotations), version: current.version }
@@ -148,16 +188,29 @@ export interface LocalStoreOptions {
 export function createLocalStore(options: LocalStoreOptions = {}): DocumentStore {
   const key = options.key ?? 'galley:documents'
   const storage = options.storage ?? window.localStorage
-  let state: MemoryState | undefined
-  try {
-    const raw = storage.getItem(key)
-    if (raw) state = JSON.parse(raw) as MemoryState
-  } catch (error) {
-    console.error('[galley] stored documents could not be read:', error)
+  // Every tab writes the same key. What this store last read or wrote is
+  // remembered, so only a change made elsewhere is parsed again.
+  let seen: string | null = null
+  const load = (): MemoryState | undefined => {
+    try {
+      const raw = storage.getItem(key)
+      if (!raw || raw === seen) return undefined
+      seen = raw
+      return JSON.parse(raw) as MemoryState
+    } catch (error) {
+      console.error('[galley] stored documents could not be read:', error)
+      return undefined
+    }
   }
+  const state = load()
   return createMemoryStore({
     state,
     documents: state ? undefined : options.documents,
-    persist: (next) => storage.setItem(key, JSON.stringify(next)),
+    load,
+    persist: (next) => {
+      const raw = JSON.stringify(next)
+      storage.setItem(key, raw)
+      seen = raw
+    },
   })
 }

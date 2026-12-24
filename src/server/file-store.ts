@@ -12,7 +12,7 @@
 import { constants } from 'node:fs'
 import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ConflictError } from '../core/errors.js'
 import { canonicalSlug, isCanonicalSlug, newSlug } from '../core/slug.js'
@@ -76,20 +76,24 @@ const MISSING_DOC_VERSION = versionFor('galley:missing-document:v1')
 const MISSING_ANNOTATIONS_VERSION = versionFor('galley:missing-annotations:v1')
 
 // Same-process order per target, then the (optional) shared lock around
-// each read/compare/write transaction.
+// each read/compare/write transaction. The order is kept for every store in
+// the process, by absolute path: two stores on one folder each keeping their
+// own would both accept a write from the same base, and the later rename
+// would replace the other's text.
+const tails = new Map<string, Promise<void>>()
 function createSerializer(lock: Lock) {
-  const tails = new Map<string, Promise<void>>()
   return async function serialize<T>(target: string, mutation: () => Promise<T>): Promise<T> {
-    const previous = tails.get(target) || Promise.resolve()
+    const key = resolve(target)
+    const previous = tails.get(key) || Promise.resolve()
     let release!: () => void
-    const tail = new Promise<void>((resolve) => { release = resolve })
-    tails.set(target, tail)
+    const tail = new Promise<void>((done) => { release = done })
+    tails.set(key, tail)
     await previous
     try {
       return await lock(target, mutation)
     } finally {
       release()
-      if (tails.get(target) === tail) tails.delete(target)
+      if (tails.get(key) === tail) tails.delete(key)
     }
   }
 }
@@ -317,6 +321,12 @@ export function createFileStore(options: FileStoreOptions): FileStore {
     const context = writeContext === undefined ? null : validWriteContext(writeContext)
     return serialize(path, async () => {
       if (context) {
+        // A document deleted since its notes were read took them with it; an
+        // editor still open on it must not bring them back on their own.
+        try { await stat(fileFor(slug)) } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new ConflictError(MISSING_DOC_VERSION)
+          throw error
+        }
         let currentVersion = MISSING_ANNOTATIONS_VERSION
         try {
           currentVersion = versionFor((await readUtf8Limited(path, MAX_ANNOTATIONS_BYTES, 'annotations')).content)
