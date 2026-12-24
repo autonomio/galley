@@ -72,7 +72,7 @@ export async function refreshChecklist(paper: Paper): Promise<void> {
     }
     mkdirSync(dirname(savedPath(paper)), { recursive: true })
     writeFileSync(savedPath(paper), JSON.stringify(report, null, 2))
-    lit.prisma = { ...kept, fetchedAt: new Date().toISOString(), numbers: Object.fromEntries(figures(report).map((f) => [f.key, f.value])) }
+    lit.prisma = { ...kept, fetchedAt: new Date().toISOString(), numbers: Object.fromEntries(figures(report, paper.config.declarations).map((f) => [f.key, f.value])) }
   } catch (error) {
     const unavailable = `Canary's PRISMA 2020 checklist (GET ${route}) could not be fetched: ${(error as Error).message.slice(0, 300)}.`
     if (lit.prisma?.unavailable !== unavailable) paper.note('typeset', unavailable)
@@ -215,8 +215,8 @@ export const PRISMA_PLACEHOLDERS: Record<string, string> = {
   'prisma.sources': 'the sources the review searched, each with the date it was last searched',
   'prisma.studies': 'the number of studies the review included, with the reports they come from',
   'prisma.participants': 'the total number of participants in the included studies',
-  'prisma.funding': 'the primary source of funding for the review, as the authors declared it and Canary recorded it',
-  'prisma.registration': 'the register and registration number of the review, as the authors declared them and Canary recorded them',
+  'prisma.funding': 'the primary source of funding for the review, as the authors declared it',
+  'prisma.registration': 'the register and registration number of the review, as the authors declared them',
 }
 
 interface Figure { key: string; meaning: string; value: string }
@@ -230,7 +230,7 @@ const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en
  * makes: a study or participant total Canary leaves unknown reads as unknown, and a count of papers is never a count of
  * studies.
  */
-function figures(report: Report): Figure[] {
+function figures(report: Report, own: { funding?: string; registration?: string } = {}): Figure[] {
   const element = (id: string, n: number) => report.items.find((i) => i.id === id)?.elements[n - 1]
   const texts = (e?: Element) => (e?.passages ?? []).map((p) => String(p.text ?? '').trim()).filter(Boolean)
   const firstLines = (e?: Element) => texts(e).map((t) => t.split('\n')[0].trim())
@@ -242,8 +242,9 @@ function figures(report: Report): Figure[] {
   // A disclosure as Canary states it from the authors' declaration recorded with it: what was said, after its
   // judgement where that adds to it ("Not registered", "None declared" alone where the words only repeat it); one not
   // disclosed says so. An author's own answer follows Canary's note that the disclosure is missing, which is then not
-  // stated.
-  const disclosed = (e?: Element) => {
+  // stated. One the authors declared that Canary holds no record of (none reached it) reads as they declared it, since
+  // the paper prints it: only one declared nowhere is not disclosed.
+  const disclosed = (e?: Element, declared?: string) => {
     const lines = e && answered(e.status) ? firstLines(e).filter((line) => !/ was not disclosed\. Record it as disclosure:\S+$/.test(line)) : []
     return lines.length ? lines.map((line) => {
       const m = line.match(/^([^:]{2,40}):\s*(.+)$/)
@@ -251,7 +252,7 @@ function figures(report: Report): Figure[] {
       const [, judgement, said] = m
       if (judgement === 'Stated' || judgement === 'Registered') return bare(said)
       return NOTHING.test(bare(said)) || plainWords(bare(said)) === plainWords(judgement) ? judgement : `${judgement}. ${bare(said)}`
-    }).join('; ') : 'not disclosed'
+    }).join('; ') : declared?.trim() ? bare(declared) : 'not disclosed'
   }
   const outcomes = texts(element('abstract-8', 2)).map((t) => t.match(/^([\s\S]*): (\d[\d,]* stud(?:y|ies)), (\d[\d,]* participants?|participant total unknown)\./)).filter((m): m is RegExpMatchArray => !!m)
   const estimates = element('abstract-8', 3)?.status === 'inapplicable' ? [] : texts(element('abstract-8', 3)).map((t) => t.match(/^([\s\S]*): ([^\n]*\(95% interval [^)]*\)[^\n]*?)\.?$/)).filter((m): m is RegExpMatchArray => !!m)
@@ -261,8 +262,8 @@ function figures(report: Report): Figure[] {
     { key: 'prisma.participants', meaning: PRISMA_PLACEHOLDERS['prisma.participants'], value: known(element('abstract-7', 2)) ?? 'an unknown number of participants' },
     ...outcomes.map((m, i) => ({ key: `prisma.outcome.${i + 1}`, meaning: `the studies and participants behind the outcome "${m[1].trim()}"`, value: `${m[2]}, ${m[3]}` })),
     ...estimates.map((m, i) => ({ key: `prisma.estimate.${i + 1}`, meaning: `the summary estimate of "${m[1].trim()}", with its interval`, value: m[2].trim() })),
-    { key: 'prisma.funding', meaning: PRISMA_PLACEHOLDERS['prisma.funding'], value: disclosed(element('abstract-11', 1)) },
-    { key: 'prisma.registration', meaning: PRISMA_PLACEHOLDERS['prisma.registration'], value: disclosed(element('abstract-12', 1)) },
+    { key: 'prisma.funding', meaning: PRISMA_PLACEHOLDERS['prisma.funding'], value: disclosed(element('abstract-11', 1), own.funding) },
+    { key: 'prisma.registration', meaning: PRISMA_PLACEHOLDERS['prisma.registration'], value: disclosed(element('abstract-12', 1), own.registration) },
   ]
 }
 
@@ -275,11 +276,11 @@ const clip = (text: string, max: number) => text.length > max ? `${text.slice(0,
  * answers to it, every figure a placeholder filled at typeset. Null when the paper is not one, or Canary's checklist is
  * not to hand: the abstract then keeps the rule every paper has.
  */
-export function reviewAbstract(paper: Paper): { rule: string; items: string; record: string; schema: Schema } | null {
+export function reviewAbstract(paper: Paper): { rule: string; title: string; items: string; record: string; schema: Schema } | null {
   if (!checklistApplies(paper)) return null
   const report = savedChecklist(paper)
   if (!report) return null
-  const figs = figures(report)
+  const figs = figures(report, paper.config.declarations)
   const lit = paper.state.literature
   const assessed = report.items.find((i) => i.id === 'abstract-5')?.elements.some((e) => answered(e.status))
   // Each outcome's certainty is the review's own rating of its evidence, written beside each finding of its synthesis.
@@ -296,7 +297,9 @@ ${Object.entries(LIT_PLACEHOLDERS).map(([key, meaning]) => `{{${key}}}: ${meanin
 
 CANARY'S ANSWERS TO PRISMA 2020 FOR ABSTRACTS, each with its status and what it records (its figures are the placeholders above):
 ${said.join('\n')}`
-  return { rule, items, record, schema: arr(obj({ item: enm(Object.keys(IN_WORDS)), quote: str() })) }
+  // A systematic review's title names it one (item 1): the rule each frame adds to how it writes the title.
+  const title = systematicReview(lit) ? 'This paper is a systematic review, as Canary\'s record of it shows: the title names it one, as PRISMA 2020 item 1 asks.' : ''
+  return { rule, title, items, record, schema: arr(obj({ item: enm(Object.keys(IN_WORDS)), quote: str() })) }
 }
 
 // ---------------------------------------------------------------- the checklist completed from the typeset paper

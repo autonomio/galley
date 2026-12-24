@@ -6,6 +6,7 @@
 import { adjudicatorFor, familiesOn } from '../config.js'
 import { adjudicationAssignment, modelForPlace, modelSpec, type CatalogModel, type Place } from '../model-catalog.js'
 import type { Paper } from '../paper.js'
+import { prismaLost } from '../prisma.js'
 import { HOUSE, STYLE } from '../prompts.js'
 import type { Behavior, Target } from '../scheduler.js'
 import { arr, enm, nobj, nstr, obj, str } from '../schema.js'
@@ -62,7 +63,14 @@ function applyAnywhere(paper: Paper, edit: { old: string; new: string }, preferr
     return true
   }
   if (paper.state.frame && edit.old && paper.state.frame.abstract.includes(edit.old)) {
-    paper.state.frame.abstract = paper.state.frame.abstract.replace(edit.old, edit.new)
+    const after = paper.state.frame.abstract.replace(edit.old, edit.new)
+    // A review's abstract keeps what PRISMA 2020 asks of it, whichever seat edits it, as through the story's reading.
+    const lost = prismaLost(paper, 'abstract', paper.state.frame.abstract, after)
+    if (lost.length) {
+      paper.note(by.behavior, `An edit to the abstract was not applied (${reason}): ${lost.join('; ')}.`)
+      return false
+    }
+    paper.state.frame.abstract = after
     return true
   }
   return false

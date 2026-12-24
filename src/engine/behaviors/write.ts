@@ -348,7 +348,7 @@ export const frame: Behavior = {
 ${STYLE}
 
 Write the frame of this manuscript.
-- title: at most 15 words, specific, carrying the paper's noun if it has one; no colon-subtitle unless the field expects it.
+- title: at most 15 words, specific, carrying the paper's noun if it has one; no colon-subtitle unless the field expects it.${review?.title ? ` ${review.title}` : ''}
 - abstract: ${review?.rule ?? `150 to 250 words, one paragraph, no citations: the problem, what the paper contributes, how the contribution is supported, and what it opens. State only what the manuscript states. ${FRAME_NUMBERS}`}
 - keywords: 5 to 7.${review ? `\n- items: ${review.items}` : ''}
 

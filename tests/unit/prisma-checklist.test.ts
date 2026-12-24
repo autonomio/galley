@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { finalFrame } from '../../src/engine/behaviors/close.js'
+import { respond } from '../../src/engine/behaviors/review.js'
 import { STORY_STEPS, storyRead } from '../../src/engine/behaviors/story.js'
 import { Paper } from '../../src/engine/paper.js'
 import { checklistSignoff, keepQuotes, refreshChecklist, reviewAbstract, titleAnswers } from '../../src/engine/prisma.js'
@@ -243,7 +244,12 @@ describe('the abstract of a review paper', () => {
     expect(review.rule).toContain('the risk of bias of the included studies was not assessed')
     // No figure of the record is in the rule: the author writes each as its placeholder.
     expect(review.rule).not.toMatch(/\b11\b|2026-12-23|4,?200/)
-    expect(fillPlaceholders(ABSTRACT, productionRecord(p)).text).toBe('We asked how soil volume affects street-tree survival. Records were searched in OpenAlex (last searched 2026-12-23). The review included 11 studies from 11 included reports with an unknown number of participants. Most included studies are from temperate cities, which limits how far the evidence reaches. Larger soil volumes go with higher survival. Funding: not disclosed. Registration: not disclosed.')
+    expect(fillPlaceholders(ABSTRACT, productionRecord(p)).text).toBe('We asked how soil volume affects street-tree survival. Records were searched in OpenAlex (last searched 2026-12-23). The review included 11 studies from 11 included reports with an unknown number of participants. Most included studies are from temperate cities, which limits how far the evidence reaches. Larger soil volumes go with higher survival. Funding: The review received no funding. Registration: PROSPERO CRD42026000001.')
+    // What the authors declared reads as they declared it while Canary holds no record of it, as the paper prints it;
+    // only what is declared nowhere is not disclosed.
+    p.config.declarations = {}
+    await refreshChecklist(p)
+    expect(fillPlaceholders('Funding: {{prisma.funding}}. Registration: {{prisma.registration}}.', productionRecord(p)).text).toBe('Funding: not disclosed. Registration: not disclosed.')
     // A figure the author typed instead is not Canary's: the sign-off sheet names it.
     expect(checklistSignoff(p)).not.toContain('in digits')
     p.state.frame!.abstract = ABSTRACT.replace('{{prisma.sources}}', 'OpenAlex on 2026-12-23').replace('{{prisma.studies}}', '11 studies')
@@ -269,10 +275,12 @@ describe('the abstract of a review paper', () => {
     expect(rule).toContain('here, and only here, the rules above that the text carries no hedges, limitations or caveats and that its limits are printed only in the Limitations section give way')
     expect(rule).toContain('not a hedge or a caveat on the paper\'s claims: no rule against hedges or caveats removes it')
     expect(rule).toContain('It calls the work a literature review (targeted), never a systematic review, and names no model or tool.')
+    expect(reviewAbstract(p)!.title).toBe('')
     const title = 'Soil volume and street-tree survival: a systematic review'
     expect(titleAnswers(p, title)).toEqual(['1:2'])
     p.state.literature!.title = { text: title, systematic: true, unfinished: [] }
     expect(reviewAbstract(p)!.rule).toContain('It calls the work a systematic review, and names no model or tool.')
+    expect(reviewAbstract(p)!.title).toContain('the title names it one, as PRISMA 2020 item 1 asks')
     expect(titleAnswers(p, title)).toEqual(['1:2', '1:1', 'abstract-1'])
     expect(titleAnswers(p, 'Soil volume and street-tree survival')).toEqual(['1:2'])
 
@@ -286,6 +294,7 @@ describe('the abstract of a review paper', () => {
     p.ask = (async (options: { prompt: string }) => { asked.push(options.prompt); return { title, abstract: RATED, keywords: ['street trees'], items: [] } }) as Paper['ask']
     const [final] = finalFrame(p)
     await final.run()
+    expect(asked[0]).toContain('At most 15 words. This paper is a systematic review')
     expect(asked[0]).toContain('Certainty of the evidence, written only as {{lit.certainty1}}, which reads: "Certainty of the evidence for survival (GRADE): moderate".')
   })
 
@@ -311,6 +320,19 @@ describe('the abstract of a review paper', () => {
     await read.run()
     expect(prompts[0]).toContain('its sentences on the limitations of the evidence and on how the risk of bias was assessed, and the certainty of the evidence stated beside each finding, are required there, are not caveats outside the Limitations section')
     expect(p.state.frame!.abstract).toBe(RATED)
+  })
+
+  it('keeps the abstract\'s certainty through a referee finding\'s answer that would cut it, with a note', async () => {
+    served = checklist('counted')
+    const p = reviewPaper()
+    await refreshChecklist(p)
+    p.state.frame!.abstract = RATED
+    p.state.findings = [{ id: 'F1', round: 1, seat: 'methods', family: 'gpt', model: 'gpt-6.2-sol', severity: 'material', sectionId: 'S2', quote: 'higher survival', question: 'Is it supported?', alternatives: '', evidence: '', decision: 'narrow it', edit: null, status: 'open', assignee: 'agents', origin: 'agent', dispositions: [] }]
+    p.ask = (async () => ({ answers: [{ finding_id: 'F1', kind: 'fixed', reply: 'Cut the rating.', edits: [{ old: 'go with higher survival ({{lit.certainty1}}).', new: 'go with higher survival.' }], evidence_claim: null }] })) as Paper['ask']
+    const [answer] = respond.ready(p)
+    await answer.run()
+    expect(p.state.frame!.abstract).toBe(RATED)
+    expect(p.state.notes.map((n) => n.text).join(' ')).toContain('An edit to the abstract was not applied (answer to F1): it removes {{lit.certainty1}}')
   })
 
   it('keeps today\'s abstract rule, and the sign-off says so, when Canary has no checklist to give', async () => {
