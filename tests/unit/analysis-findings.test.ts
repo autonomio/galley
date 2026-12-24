@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canSandbox, formatResult, readRun, type AnalysisRun } from '../../src/engine/analysis.js'
-import { analyzeData, findingsProblem, missingEstimates, resultsText, toPlan, withoutSingleObservations } from '../../src/engine/behaviors/data.js'
+import { analyzeData, asTables, findingsProblem, MAX_FINDINGS, MAX_GROUPS, missingEstimates, resultsText, toPlan, withoutSingleObservations } from '../../src/engine/behaviors/data.js'
 import { chartCatalog, panelRows } from '../../src/engine/charts.js'
 import { addDatasets, measurementsBlock } from '../../src/engine/materials.js'
 import { RateLimited } from '../../src/engine/models.js'
@@ -42,7 +42,34 @@ describe('findings and tables', () => {
     expect(block).toContain('A1: median a: 124.5 ms')
     expect(block).toContain('it reports (1) the median delay, for each series (2) the 99.9th percentile of the delays, for each series')
     expect(block).toContain("analysis/P1/tables/within_threshold.csv: The share of each series' delays at or under each threshold. (6,000 rows, by series (3 levels: a, b, c); threshold_ms (2,000 values from 1 to infinity); trial (6,000 levels); columns: series, threshold_ms, share_within, trial)")
-    expect(block).toContain('ESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results: P1 (2) the 99.9th percentile of the delays, series c: too few delays.')
+    expect(block).toContain('ESTIMATES PLANNED BUT NOT COMPUTED, which the paper never reports as results:\n- P1 (2) the 99.9th percentile of the delays, series c: too few delays')
+  })
+
+  it('prints a method that many findings share once, and each finding still names the method it came from', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const shared = 'The 99.9th percentile of the delays, by the order statistic of the sorted sample.'
+    const results = [{ ...finding('median a', 1), method: 'The sample median.' }, ...['a', 'b', 'c'].map((s) => ({ ...finding(`p99.9 ${s}`, 2), method: shared }))]
+    paper.state.analysis = { field: '', conventions: [], preparation: [], mode: 'code', plan: [P1], runs: { P1: { ok: true, code: '', results, checks: [], tables: [], missing: [], attempts: 1, ms: 1 } } }
+    paper.state.measurements = Object.fromEntries(results.map((r, i) => [`A${i + 1}`, { id: `A${i + 1}`, analysis: 'P1', name: r.name, ...formatResult(r), summary: `P1 ${formatResult(r).summary}`, n: 200 }]))
+    const block = measurementsBlock(paper)
+    expect(block.split(shared)).toHaveLength(2)
+    expect(block).toContain(`P1 method 1: ${shared}\nA1: P1 median a: 124.5 ms, n = 200; The sample median.\nA2: P1 p99.9 a: 124.5 ms, n = 200; P1 method 1\n`)
+    // Putting the method back in place of its name gives every finding's line as it stood.
+    const expanded = block.replace(/; P1 method 1\n/g, () => `; ${shared}\n`)
+    for (const [i, r] of results.entries()) expect(expanded).toContain(`A${i + 1}: P1 ${formatResult(r).summary}\n`)
+  })
+
+  it('prints checks that share their method and what follows under them once, and an estimate missing several groups once', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'seed')
+    const check = (assumption: string, holds: boolean, p?: number) => ({ assumption, method: 'Ljung–Box on the delays in order', holds, ...(p !== undefined ? { p } : {}), note: 'The intervals assume independent delays.' })
+    const checks = [check('series a is independent', true, 0.41), check('series b is independent', false, 0.003), { ...check('series c is independent', true), note: 'Too few delays to tell.' }]
+    const missing = ['b', 'c', 'd'].map((s) => ({ estimate: 2, group: `series ${s}`, why: s === 'd' ? 'no delays' : 'too few delays' }))
+    paper.state.analysis = { field: '', conventions: [], preparation: [], mode: 'code', plan: [P1], runs: { P1: { ok: true, code: '', results: [], checks, tables: [], missing, attempts: 1, ms: 1 } } }
+    const block = measurementsBlock(paper)
+    expect(block).toContain('P1, each by (Ljung–Box on the delays in order), with what follows: The intervals assume independent delays.\n- series a is independent: holds (p = 0.41)\n- series b is independent: does not hold (p = 0.003)\nP1: series c is independent: holds (Ljung–Box on the delays in order). Too few delays to tell.')
+    expect(block).toContain('- P1 (2) the 99.9th percentile of the delays, for each group below:\n  - series b; series c: too few delays\n  - series d: no delays')
   })
 
   it('holds findings to the plan: one number takes one finding, and every finding reports a planned estimate', () => {
@@ -58,6 +85,24 @@ describe('findings and tables', () => {
       .toEqual([{ estimate: 2, group: 'series c', why: 'too few delays' }])
     expect(missingEstimates(P1, ran([finding('median a', 1)]))).toEqual([{ estimate: 2, why: 'the code returned no finding for it' }])
     expect(missingEstimates(single, ran([finding('median', 1)], [{ estimate: 1, why: 'noise' }]))).toEqual([])
+  })
+
+  it('keeps a family planned over more groups than any paper states one by one whole as a table, and counts it as given', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const traces = Array.from({ length: MAX_GROUPS + 1 }, (_, i) => ({ ...finding(`median trace ${i}`, 1), group: `trace ${i}` }))
+    const run = asTables(P1, ran([...traces, { ...finding('p99.9 a', 2), group: 'series a' }]), dir)
+    expect(run.results.map((r) => r.name)).toEqual(['p99.9 a'])
+    expect(run.tables).toEqual([expect.objectContaining({ file: 'tables/estimate_1_by_group.csv', rows: MAX_GROUPS + 1, estimates: [1], dims: [{ name: 'estimate', levels: 1, min: 1, max: 1 }, { name: 'group', levels: MAX_GROUPS + 1, values: [] }] })])
+    expect(readFileSync(join(dir, 'tables/estimate_1_by_group.csv'), 'utf8').trim().split('\n')).toHaveLength(MAX_GROUPS + 2)
+    expect(missingEstimates(P1, run)).toEqual([])
+  })
+
+  it('caps the findings of an analysis and keeps the rest whole as a table', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const many = Array.from({ length: MAX_FINDINGS + 5 }, (_, i) => ({ ...finding(`p99.9 ${i}`, 2), group: `series ${i % 50}` }))
+    const run = asTables(P1, ran(many), dir)
+    expect(run.results).toEqual(many.slice(0, MAX_FINDINGS))
+    expect(run.tables).toEqual([expect.objectContaining({ file: `tables/findings_past_${MAX_FINDINGS}.csv`, rows: 5, estimates: [2] })])
   })
 
   it('puts into the package the scripts as they ran and the tables as plain files, never a link the analysis left', () => {
@@ -185,13 +230,19 @@ def run(data):
     return {"findings": [{"estimate": 1, "name": "median", "value": float(d.median()), "unit": "ms", "n": int(d.size), "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95, "method": "sample median"}], "checks": []}`
   const PLAIN = VACUOUS.replace(', "ci_low": 0.0, "ci_high": 1000.0, "ci_level": 0.95', '')
   const FOUND = 'The 95% CI of 0 ms to 1,000 ms says nothing about the median; report it without an interval, as the plan asks.'
+  const QUOTE = 'median: 124.5 ms (95% CI 0 ms to 1,000 ms), n = 100; sample median'
+  const DEFECT = { category: '1', quote: QUOTE, evidence: 'uncertainty: none', problem: FOUND }
+  /** What was found, as the record keeps it once another model confirmed it. */
+  const KEPT = `${FOUND} (on "${QUOTE}"; evidence: "uncertainty: none")`
   /** A statistician who finds the interval wrong in every reading that shows it, and nothing else. */
   const statistician = (prompt: string) => prompt.includes('95% CI 0 ms to 1,000 ms')
-    ? { analyses: [{ id: 'P1', defects: [FOUND], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
+    ? { analyses: [{ id: 'P1', defects: [DEFECT], described: { method: 'the sample median of all delays', uncertainty: 'none', assumptions: [], checks: [] } }] }
     : { analyses: [{ id: 'P1', defects: [], described: null }] }
+  /** Another model, which confirms what it is shown. */
+  const confirms = () => ({ verdicts: [{ n: 1, holds: true, reason: 'The plan asks for no interval.' }] })
 
   /** Measures one median, with the rewrite given, while a statistician reads what each version gave. */
-  async function measured(rewrite: string, checker: (prompt: string, reading: number) => unknown = statistician, preparation: { steps: string[]; code: string } = { steps: [], code: '' }) {
+  async function measured(rewrite: string, checker: (prompt: string, reading: number) => unknown = statistician, preparation: { steps: string[]; code: string } = { steps: [], code: '' }, confirmer: () => unknown = confirms) {
     dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
     const file = join(dir, 'delays.csv')
     writeFileSync(file, `series,delay\n${['a', 'b'].flatMap((k) => Array.from({ length: 50 }, (_, i) => `${k},${100 + i}`)).join('\n')}\n`)
@@ -203,6 +254,7 @@ def run(data):
       asked.push(o)
       if (o.target === 'preparation') return { code: preparation.code }
       if (o.target === 'results:P1') return checker(o.prompt, asked.filter((x) => x.target === o.target).length)
+      if (o.target === 'results:P1:confirm') return confirmer()
       return { analyses: [{ id: 'P1', code: asked.filter((x) => x.target === 'P1').length > 1 ? rewrite : VACUOUS }] }
     }) as Paper['ask']
     const before = process.env.GALLEY_ANALYSIS_PYTHON
@@ -227,10 +279,20 @@ def run(data):
     expect(existsSync(paper.path('analysis/P1.first'))).toBe(false)
   })
 
+  it('writes again only what another model confirms would break the paper, and drops the rest with a note', async () => {
+    const wording = { category: '2', quote: QUOTE, evidence: 'method: sample quantiles', problem: 'The method could be named more fully.' }
+    const { paper, asked } = await measured(PLAIN, (prompt) => prompt.includes('95% CI 0 ms to 1,000 ms') ? { analyses: [{ id: 'P1', defects: [DEFECT, wording], described: null }] } : statistician(prompt), undefined,
+      () => ({ verdicts: [{ n: 1, holds: true, reason: 'The plan asks for no interval.' }, { n: 2, holds: false, reason: 'A matter of wording.' }] }))
+    const again = asked.filter((x) => x.target === 'P1')[1]
+    expect(again.prompt).toContain(`found it wrong: (1) ${KEPT}`)
+    expect(again.prompt).not.toContain('named more fully')
+    expect(paper.state.notes.map((n) => n.text)).toContainEqual(expect.stringContaining('P1: The method could be named more fully. (A matter of wording.)'))
+  })
+
   it('keeps what first ran, with what was found wrong in it, when the code written again does not run', async () => {
     const { paper } = await measured('def run(data):\n    raise ValueError("no median")')
     const run = paper.state.analysis!.runs!.P1
-    expect(run).toMatchObject({ ok: true, defects: [FOUND], missing: [] })
+    expect(run).toMatchObject({ ok: true, defects: [KEPT], missing: [] })
     expect(run.results).toEqual([expect.objectContaining({ name: 'median', value: 124.5, ci_low: 0, ci_high: 1000 })])
     expect(paper.state.measurements!.A1).toMatchObject({ value: '124.5 ms', ci: '95% CI 0 ms to 1,000 ms' })
     // Its own script and files are back, and nothing ran again.
@@ -241,7 +303,7 @@ def run(data):
 
   it('keeps what first ran, with what was found wrong in it, when no statistician can read what the code written again gave', async () => {
     const { paper } = await measured(PLAIN, (prompt, reading) => { if (reading > 1) throw new Error('the checker is out of reach'); return statistician(prompt) })
-    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [FOUND] })
+    expect(paper.state.analysis!.runs!.P1).toMatchObject({ ok: true, defects: [KEPT] })
     expect(paper.state.measurements!.A1.ci).toBe('95% CI 0 ms to 1,000 ms')
     expect(readFileSync(paper.path('analysis/P1/analysis.py'), 'utf8')).toContain('"ci_high": 1000.0')
     expect(paper.state.notes.map((n) => n.text)).toContain('No statistician could read what P1 gave when written again: the checker is out of reach')
