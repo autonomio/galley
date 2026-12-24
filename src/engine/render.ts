@@ -20,6 +20,7 @@ import { citable, writeReproduction } from './simulation/index.js'
 import { PLACEHOLDERS } from './prompts.js'
 import { fillPlaceholders, modelCalls, productionRecord, type Call, type Record_ } from './record.js'
 import { software, sourceStatement } from './self.js'
+import { recordsKey, studiesAppendix, studiesSignoff } from './studies.js'
 import { authorsNamed, authorYear, escapeUnknownCitations, squash } from './text.js'
 import type { Annotation, AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
 import type { AuthorNote, Citation, Claim, Family, Finding, Section, Work } from './types.js'
@@ -685,6 +686,9 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   const numbers = { figure: body.join('\n\n').match(/\]\([^)]*\)\{#fig-/g)?.length ?? 0, table: tablesIn([...body, ...appendices.map(([, text]) => text)].join('\n\n')) }
   const review = reviewAppendix(paper, (workId) => s.works[workId] ? `[@${keyFor(paper, s.works[workId])}]` : workId, flow, { figure: numbers.figure + 1, table: numbers.table + 1 })
   if (review) appendices.push(['The literature review: protocol, queries and included publications', review])
+  // A paper that is the review prints Canary's studies and syntheses, numbered after every table before them, its numbers filled.
+  const studied = studiesAppendix(paper, (workId) => s.works[workId] ? `[@${keyFor(paper, s.works[workId])}]` : '', tablesIn([...body, ...appendices.map(([, text]) => text)].join('\n\n')) + 1)
+  if (studied) appendices.push(['The literature review: studies, results and syntheses', fillPlaceholders(studied, record).text])
   // The back matter's headings follow the case of the paper's own.
   const heading = (title: string) => inTitleCase(sections.map((sec) => sec.title)) ? titleCased(title) : title
   appendices.forEach(([title, text], i) => body.push(`# ${heading(`Appendix ${String.fromCharCode(65 + i)}: ${title}`)} {.unnumbered}\n\n${text}`))
@@ -1397,9 +1401,9 @@ ${paper.config.worldModel ? `
 - Cited from it: ${new Set(s.citations.filter((c) => c.status === 'verified' && worldModelOf(paper)?.publications.has(c.workId)).map((c) => c.workId)).size} sources
 ` : ''}
 ${Object.values(s.measurements ?? {}).length ? `\nMeasurements galley computed from your data (check each against your own analysis):\n${Object.values(s.measurements ?? {}).map((m) => `- ${m.id}: ${m.summary}`).join('\n')}\n` : ''}
-
+${studiesSignoff(paper)}
 ## Production record
-${Object.entries(record).map(([k, v]) => `- ${PLACEHOLDERS[k] ?? LIT_PLACEHOLDERS[k] ?? k}: ${v}`).join('\n')}
+${Object.entries(record).filter(([k]) => !recordsKey(k)).map(([k, v]) => `- ${PLACEHOLDERS[k] ?? LIT_PLACEHOLDERS[k] ?? k}: ${v}`).join('\n')}
 `
 }
 

@@ -92,6 +92,8 @@ export function productionRecord(paper: Paper): Record_ {
     'run.claims_review': active.filter((c) => c.origin === 'review').length,
     // The literature review's own numbers, as Canary reported them.
     ...Object.fromEntries(Object.entries(s.literature?.counts ?? {}).map(([key, value]) => [`lit.${key}`, value])),
+    // Each number of its study table and syntheses, and each outcome's certainty, as Canary recorded them (studies.ts).
+    ...s.literature?.records?.numbers,
     // Every simulated number, at the precision its Monte Carlo error supports.
     ...simulationPlaceholders(paper),
     ...softwareNumbers(s.softwareEvaluation),

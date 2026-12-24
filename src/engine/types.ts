@@ -1,6 +1,7 @@
 // The paper's state. Everything a behavior decides lands here, so a run can
 // stop anywhere and resume from what it already knows.
 import type { AnalysisResult, AnalysisTable, AssumptionCheck, MissingEstimate } from './analysis.js'
+import type { ReviewRecords } from './studies.js'
 
 export type Family = 'claude' | 'gpt' | 'gemini'
 
@@ -362,6 +363,8 @@ export interface LiteratureReview {
   caveats?: string[]
   /** The ledger claims the review contributed. */
   claimIds?: string[]
+  /** For a paper that is the review: what it prints of Canary's study table, syntheses and their judgements (studies.ts). */
+  records?: ReviewRecords
 }
 
 /** One planned analysis of the authors' data: what it asks, how, with what uncertainty, and how its assumptions are checked. */
