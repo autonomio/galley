@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import type { Paper } from './paper.js'
 import { resolved } from './findings.js'
+import { counter } from './models.js'
 import { simulationPlaceholders } from './simulations.js'
 import { softwareNumbers } from './software.js'
 import type { Family, Finding } from './types.js'
@@ -98,6 +99,19 @@ export function productionRecord(paper: Paper): Record_ {
     // Numbers from the authors' data, as galley computed them.
     ...Object.fromEntries(Object.values(s.measurements ?? {}).flatMap((m) => [[`data.${m.id}`, m.value], [`data.${m.id}.n`, m.n.toLocaleString('en-US')], ...(m.ci ? [[`data.${m.id}.ci`, m.ci]] : [])])),
   }
+}
+
+/**
+ * The record's numbers of the run's own production: its hours, calls and tokens so far. A replay of the run that asks
+ * the same has other ones, so a prompt carries each as a counter (models.ts): sent as its value, keyed by its name.
+ */
+const COUNTERS = ['run.hours', 'run.calls', 'run.calls_claude', 'run.calls_gpt', 'run.calls_gemini', 'run.tokens_in_m', 'run.tokens_out_k']
+
+/** The production record as a prompt carries it: the same values, each production counter marked as one. */
+export function promptRecord(paper: Paper): Record_ {
+  const record = productionRecord(paper)
+  for (const key of COUNTERS) record[key] = counter(key, record[key])
+  return record
 }
 
 export function fillPlaceholders(text: string, record: Record_): { text: string; unknown: string[] } {

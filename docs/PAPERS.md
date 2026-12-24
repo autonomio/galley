@@ -283,4 +283,4 @@ OpenAlex budgets its API in credits per day. Without a key it allows 1,000 credi
 
 ## Tests
 
-`tests/unit/engine.test.ts` holds the rules that need no model: exact edits, verbatim passages, citation keys, placeholders, and a scheduler that skips a failing improver and pauses on a failing skeleton step. The whole unit suite runs in about a second. A behavior is proven by running it on a real seed; its recorded calls in `calls/cache/` replay it without a model.
+`tests/unit/engine.test.ts` holds the rules that need no model: exact edits, verbatim passages, citation keys, placeholders, and a scheduler that skips a failing improver and pauses on a failing skeleton step. The whole unit suite runs in about a second. A behavior is proven by running it on a real seed; its recorded calls in `calls/cache/` replay it without a model. A prompt carries the run's own hours, calls and tokens keyed by their names, not their values, so a replay whose counts differ still finds them.
