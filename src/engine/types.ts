@@ -133,6 +133,7 @@ export interface Citation {
   claimId: string
   workId: string
   passage: string
+  locator?: string
   role: Candidate['role']
   status: 'selected' | 'verified' | 'rejected'
   verdict?: { outcome: 'supported' | 'narrower' | 'not_supported'; reason: string; family: Family; narrowed?: string }
