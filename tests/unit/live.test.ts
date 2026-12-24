@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { livePapers, liveView } from '../../src/engine/live.js'
+import { catalogModel, type ModelRouting } from '../../src/engine/model-catalog.js'
 import { Paper } from '../../src/engine/paper.js'
 import type { PaperState } from '../../src/engine/types.js'
 
@@ -67,6 +68,23 @@ describe('liveView', () => {
     const view = liveView(paper.dir)!
     expect(view.notes.find((n) => n.key === 'analysis')?.text).toBe('3 analyses planned, reviewed by GPT-6.2 Sol · shared preparation done · 1 of 3 computed')
     expect(view.notes.at(-1)!.text).toMatch(/ · the run has stopped; run it again to resume$/)
+  })
+  it('names the model that reviewed the analysis: its call\'s, else the one the routing gives the checker', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-live-'))
+    const routing: ModelRouting = {
+      slots: { primary: catalogModel('codex', 'gpt-6.2-sol', 'xhigh'), secondary: catalogModel('antigravity', 'gemini-4-carbon-high', 'high'), tertiary: catalogModel('antigravity', 'gemini-4-hydrogen-medium', 'medium') },
+      places: { author: 'primary', checker: 'tertiary', challenger: 'secondary', verifier: 'secondary', methods: 'secondary', field: 'tertiary', citations: 'secondary', editor: 'tertiary', adjudicator: 'independent' },
+    }
+    const paper = Paper.create(join(dir, 'p'), 'seed', { routing })
+    paper.state.analysis = {
+      field: 'f', conventions: [], preparation: [], mode: 'code', reviewed: { family: 'gemini', notes: [] }, prepare: { ok: true, code: '' }, runs: {},
+      plan: [{ id: 'P1', claims: [], question: 'q', method: 'm', uncertainty: 'u', assumptions: [], checks: [], datasets: ['D1'] }],
+    }
+    paper.save()
+    const analysis = () => liveView(paper.dir)!.notes.find((n) => n.key === 'analysis')?.text
+    expect(analysis()).toBe('1 analysis planned, reviewed by Gemini 4 Hydrogen · shared preparation done · 0 of 1 computed')
+    paper.journal({ event: 'call', behavior: 'analysis-review', target: 'data', seat: 'checker', family: 'gemini', model: 'gemini-4-carbon-high', effort: 'high' })
+    expect(analysis()).toBe('1 analysis planned, reviewed by Gemini 4 Carbon · shared preparation done · 0 of 1 computed')
   })
 
   it('shows what a plan restated of the direction, though its title stays', () => {

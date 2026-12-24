@@ -20,13 +20,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { LADDER } from './behaviors/index.js'
 import { answerChoice, leaveAnswer, takeAnswers } from './behaviors/truth.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from '../core/software-subject.js'
-import { defaultConfig, FAMILIES, familiesOn, FAMILY_NAMES } from './config.js'
+import { defaultConfig, FAMILIES, familiesOn, specFor } from './config.js'
 import { budgetLine, canaryPython, canarySearch, latestCanary, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
 import { activeModelFamilies, catalogRevision, modelForPlace, modelSpec, providerNames, readModelCatalog, resolveRouting, restrictRouting, SLOTS, type ModelRouting, type Place } from './model-catalog.js'
 import { codexBin, resetHintMs, testModel } from './models.js'
 import { readPaperDefaults } from './settings.js'
 import { Paper } from './paper.js'
-import { editorDir, productionRecord, syncEditor, typeset } from './render.js'
+import { editorDir, FAMILY_WORDS, productionRecord, syncEditor, typeset } from './render.js'
 import { runPaper, Stalled } from './scheduler.js'
 import { DOES } from './self.js'
 import { addDatabase, addDatasets, addMaterials, type DatasetManifest } from './materials.js'
@@ -35,7 +35,7 @@ import { datasetFromRecord, isDatasetRecord, readRecord } from './records.js'
 import { keepWorldModel, loadWorldModelFile, worldModelName, worldModelSummary } from './worldmodel.js'
 import { reviewDone } from './behaviors/close.js'
 import { finishedPaper, serious } from './behaviors/common.js'
-import { REVIEW_SETTINGS } from './literature.js'
+import { modelName, REVIEW_SETTINGS } from './literature.js'
 import type { Family } from './types.js'
 
 const [command, ...args] = process.argv.slice(2)
@@ -160,7 +160,7 @@ function statusData(paper: Paper): Record<string, unknown> {
       const left = Math.round((Date.parse(e.at) + e.wait_ms - Date.now()) / 1000)
       const hint = resetHintMs(String(e.message ?? ''))
       const resetsIn = hint === null ? null : Math.max(0, Math.round((Date.parse(e.at) + hint - Date.now()) / 1000))
-      if (left > 0) waiting = { family: e.family, name: e.identity ?? FAMILY_NAMES[e.family as Family] ?? e.family, seconds: left, resetsIn }
+      if (left > 0) waiting = { family: e.family, name: e.identity ?? FAMILY_WORDS[e.family as Family] ?? e.family, seconds: left, resetsIn }
       break
     }
   }
@@ -196,7 +196,8 @@ function statusData(paper: Paper): Record<string, unknown> {
       // The model families the paper may use, and who sits where for them; a change takes effect at the next step.
       families: paper.config.routing ? activeModelFamilies(paper.config.routing) : familiesOn(paper.config),
       availableFamilies: paper.config.routing ? activeModelFamilies({ ...paper.config.routing, enabled: undefined }) : FAMILIES,
-      seats: Object.fromEntries(Object.entries(paper.config.seats).map(([seat, family]) => [seat, paper.config.routing ? modelForPlace(paper.config.routing, seat as Place).identity : FAMILY_NAMES[family]])),
+      // Without routing, a seat runs on the paper's model for its family, not on a fixed label for the family.
+      seats: Object.fromEntries(Object.entries(paper.config.seats).map(([seat, family]) => [seat, paper.config.routing ? modelForPlace(paper.config.routing, seat as Place).identity : modelName(specFor(paper.config, family).model)])),
     },
   }
 }
@@ -535,7 +536,9 @@ async function main(): Promise<void> {
         const family = modelSpec(model).family
         return { family, name: model.selector, model: model.identity }
       }
-      const families = [...new Map(SLOTS.map((slot) => info(routing.slots[slot])).map((seat) => [seat.family, { ...seat, name: FAMILY_NAMES[seat.family] }])).values()]
+      // A family is named by the models the routing gives it, which can be more than one: Gemini 4 Carbon and Gemini 4 Hydrogen.
+      const named = (family: Family) => [...new Set(SLOTS.map((slot) => routing.slots[slot]).filter((model) => modelSpec(model).family === family).map((model) => modelName(model.selector)))].join(' and ')
+      const families = [...new Map(SLOTS.map((slot) => info(routing.slots[slot])).map((seat) => [seat.family, { ...seat, name: named(seat.family) }])).values()]
       const describe = (assignments: ModelRouting) => {
         const seatInfo = (place: Place) => info(modelForPlace(assignments, place))
         return {

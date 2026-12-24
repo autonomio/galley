@@ -114,7 +114,7 @@ const listed = (items: string[]) => items.length > 1 ? `${items.slice(0, -1).joi
 const namesOf = (calls: Call[]) => [...new Set(calls.map((c) => modelName(c.model)))]
 
 /** Each family as the production record's table names it. */
-const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
+export const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
 
 /** The model behind something an agent did: the last call of its family that could have made it, no later than it was made. */
 function madeBy(calls: Call[], family: Family, made: (c: Call) => boolean, before?: string): string | undefined {
