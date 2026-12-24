@@ -97,6 +97,8 @@ export function productionRecord(paper: Paper): Record_ {
     ...Object.fromEntries(Object.entries(s.literature?.counts ?? {}).map(([key, value]) => [`lit.${key}`, value])),
     // Each number of its study table and syntheses, and each outcome's certainty, as Canary recorded them (studies.ts).
     ...s.literature?.records?.numbers,
+    // A review paper's abstract figures, in Canary's words for its entries of PRISMA 2020 for Abstracts.
+    ...s.literature?.prisma?.numbers,
     // Every simulated number, at the precision its Monte Carlo error supports.
     ...simulationPlaceholders(paper),
     ...softwareNumbers(s.softwareEvaluation),
