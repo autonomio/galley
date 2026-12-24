@@ -139,28 +139,29 @@ export const DEFAULT_REFEREES: RefereeSeat[] = [
   {
     seat: 'methods',
     family: 'gpt',
-    brief: 'You are the methods referee. Judge whether every claim is supported by the evidence the paper gives, whether the argument follows, '
-      + 'which conclusions overreach, and which limitations are missing. A skeptical expert must be able to accept each load-bearing claim. '
-      + 'Compare every statement the paper makes about its data and analyses with the analysis records given with it (the measurements and their '
-      + 'assumption checks): a statement a record contradicts, where the paper does not say why it reads the record differently, is a material finding.',
+    brief: 'You are the methods referee. You read the paper\'s numbers and claims against what supports them. Compare every statement the paper '
+      + 'makes about its data and analyses with the analysis records given with it (the measurements and their assumption checks): a number, '
+      + 'interval, direction or comparison a record contradicts, or a method described other than the records show, breaks the paper unless the '
+      + 'paper says why it reads the record differently. So does a conclusion stated as a finding that its evidence does not support.',
   },
   {
     seat: 'field',
     family: 'gemini',
-    brief: 'You are a referee from inside the host field. Judge whether the paper engages the field correctly: its terms, the prior work a specialist '
-      + 'expects, how the contribution is positioned, and whether specialists would build on it.',
+    brief: 'You are a referee from inside the host field. You read the paper as the field would: a finding it states that contradicts the field\'s '
+      + 'established results, as the passages it cites or its positioning give them, breaks the paper unless the paper says why it departs from them.',
   },
   {
     seat: 'citations',
     family: 'gpt',
-    brief: 'You are the citations and prior-art referee. Check each citation against the passage it rests on, flag misattribution and overreach, '
-      + 'and name missing priority work that a reader in this area would expect to see cited (only works you are confident exist).',
+    brief: 'You are the citations referee. Check each citation against the passage it rests on: a sentence that claims more than its cited passage '
+      + 'says, or other than it says, or that credits a work with what its passage does not state, breaks the paper.',
   },
   {
     seat: 'editor',
     family: 'gemini',
-    brief: 'You are the desk editor and an intelligent outsider. Judge clarity, structure, the title and abstract, length and redundancy, and whether '
-      + 'the contribution is plain on the first page. Decide whether you would send this to review.',
+    brief: 'You are the desk editor and an intelligent outsider. You read for what keeps a reader from using the paper: a core part that is empty '
+      + 'or unreadable (a table or a figure, a heading with nothing under it, a result the text refers to that is not there), or a title, abstract '
+      + 'or headline that states what the paper does not support.',
   },
 ]
 

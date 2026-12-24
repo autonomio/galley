@@ -76,8 +76,8 @@ Assign a slot to each role. Distinct model identities in the same provider are a
 | Checker | Secondary | searches for evidence and checks the draft against its claims |
 | Challenger | Tertiary | challenges the idea, proposes directions, and reassesses the thesis |
 | Verifier | Tertiary | verifies citations and runs the calibration |
-| Methods and citations referees | Secondary | review the methods, evidence, citations, and prior art |
-| Field referee and desk editor | Tertiary | review the contribution, clarity, and structure |
+| Methods and citations referees | Secondary | read for numbers, intervals and claims the analysis records contradict, for overclaims, and for sentences their cited passages do not support |
+| Field referee and desk editor | Tertiary | read for findings that contradict the field's established results, for parts a reader cannot use, and for headlines the paper does not support |
 | Adjudicator | Independent | selects a third model, preferring a provider distinct from both the author and referee |
 
 Every seat runs at full reasoning (Claude and GPT at xhigh, Gemini as Carbon at high), except the first answer to a referee finding and the referee's first judgment of it, which run on lighter settings: Claude and GPT at medium effort and Gemini as Hydrogen (`gemini-4-hydrogen-medium`). Once a referee rejects an answer, the author answers again at full effort; a judgment that cannot tell is asked again at full effort; adjudication always runs at full effort. The families and the rule that no family judges its own work stay the same; the AI statement names both settings.

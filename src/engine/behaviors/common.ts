@@ -22,7 +22,7 @@ export const finishedPaper = (outcome: string | null | undefined) => outcome ===
  * whose drafting began before plans were read).
  */
 export const planHeld = (paper: Paper) => !!paper.state.planReview || paper.config.off.includes('plan-review') || Object.keys(paper.state.passages).length > 0
-/** A defect a reader would see as an error: P0 or P1, or one an earlier engine recorded without a severity. */
+/** A breaking defect: P0, or one an earlier engine recorded as P1 or with no severity. P2 and P3 break nothing. */
 export const serious = (d: { severity?: string }) => d.severity !== 'P2' && d.severity !== 'P3'
 
 export function seatFamily(paper: Paper, seat: Exclude<Seat, 'referee' | 'adjudicator'>): Family {
