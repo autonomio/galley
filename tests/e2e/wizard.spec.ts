@@ -62,10 +62,10 @@ test('the paper wizard walks through seed, materials and settings, and starts th
   await wizard.getByRole('button', { name: 'Next: Settings' }).click()
   await wizard.getByLabel('Name').fill('Ada Lovelace')
   await wizard.getByRole('radio', { name: '1 round' }).click()
-  await wizard.getByRole('checkbox', { name: /Systematic literature review/ }).check()
+  await wizard.getByRole('checkbox', { name: /Literature review \(targeted\)/ }).check()
   await wizard.getByRole('checkbox', { name: /Monte Carlo simulation/ }).check()
-  await wizard.getByRole('radiogroup', { name: 'Systematic literature review: its part in the paper' }).getByRole('radio', { name: 'Main contribution' }).click()
-  await expect(wizard).toContainText('The paper is the systematic review')
+  await wizard.getByRole('radiogroup', { name: 'Literature review (targeted): its part in the paper' }).getByRole('radio', { name: 'Main contribution' }).click()
+  await expect(wizard).toContainText('The paper is the literature review')
   await expect(wizard).toContainText('key found: two searches per claim')
   // With Claude off, GPT writes and Gemini checks.
   await wizard.getByRole('checkbox', { name: 'Claude Opus 5.5' }).uncheck()
@@ -74,7 +74,7 @@ test('the paper wizard walks through seed, materials and settings, and starts th
 
   await wizard.getByRole('button', { name: 'Next: Start' }).click()
   await expect(wizard).toContainText('Measure your data')
-  await expect(wizard).toContainText('Systematic review')
+  await expect(wizard).toContainText('Literature review (targeted)')
   await expect(wizard).toContainText('Review question')
   await expect(wizard.locator('.gw-plan')).toContainText('Simulate')
   await expect(wizard.locator('.gw-plan')).toContainText('the plan waits for it')
@@ -304,7 +304,7 @@ test('a world model as the sources: read once, only its sources by default, and 
   await expect(card.getByRole('radio', { name: 'Only this world model' })).toHaveAttribute('aria-checked', 'true')
 
   await wizard.getByRole('button', { name: 'Next: Settings' }).click()
-  await expect(wizard).toContainText('No systematic review: the paper\'s sources are only its world model\'s.')
+  await expect(wizard).toContainText('No literature review: the paper\'s sources are only its world model\'s.')
   await expect(wizard.getByRole('checkbox', { name: 'Primary sources from the web' })).toBeDisabled()
   await wizard.getByRole('button', { name: 'Next: Start' }).click()
   await expect(wizard).toContainText('the world model searched for each claim')
@@ -531,7 +531,7 @@ for (const role of ['introduction', 'instrument'] as const) test(`a linked commi
   await wizard.getByRole('button', { name: 'Add link' }).click()
   await wizard.getByRole('radio', { name: new RegExp(label) }).check()
   await wizard.getByRole('button', { name: 'Next: Settings' }).click()
-  const review = wizard.getByRole('checkbox', { name: /Systematic literature review/ })
+  const review = wizard.getByRole('checkbox', { name: /Literature review \(targeted\)/ })
   if (role === 'introduction') {
     await expect(review).toBeChecked()
     await expect(wizard.getByRole('radio', { name: 'Main contribution' })).toHaveCount(0)

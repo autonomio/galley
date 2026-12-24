@@ -296,8 +296,9 @@ export interface AuthorNote {
   quote: string
   text: string
   kind: 'unverified' | 'limitation' | 'caution'
-  seat: Seat
-  family: Family
+  /** galley, with no family: a note galley wrote itself from a record, which no seat's call made. */
+  seat: Seat | 'galley'
+  family: Family | null
   behavior: string
   at: string
 }
@@ -352,8 +353,13 @@ export interface LiteratureReview {
   included?: { workId: string; role: 'core' | 'supporting'; reason: string }[]
   /** Why the search stopped where it did, as Canary recorded it. */
   stopping?: string
-  /** What the review cannot claim: its source, the access it had, who screened and when it stopped. */
+  /**
+   * What the review cannot claim about how it was done, each from what its run recorded: its sources, the access it
+   * had, who screened, why it stopped and which searches were cut off.
+   */
   limits?: string[]
+  /** The caveats Canary recorded about the evidence the review found. */
+  caveats?: string[]
   /** The ledger claims the review contributed. */
   claimIds?: string[]
 }

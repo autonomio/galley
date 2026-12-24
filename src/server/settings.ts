@@ -53,7 +53,7 @@ async function install(options: SettingsHandlerOptions) {
   tools.push({
     name: 'Canary',
     version: canary ? canary.slice(0, 12) : null,
-    detail: canary ? 'The systematic review, at the commit of its main installed.' : existsSync(canaryPython()) ? 'Installed from somewhere other than its main; brought to its main when a review starts.' : 'Installed from its main when a review first needs it.',
+    detail: canary ? 'The literature review (targeted), at the commit of its main installed.' : existsSync(canaryPython()) ? 'Installed from somewhere other than its main; brought to its main when a review starts.' : 'Installed from its main when a review first needs it.',
   })
   const built = existsSync(options.engine) ? statSync(options.engine).mtime.toISOString() : null
   const commit = existsSync(join(options.root, '.git')) ? (await version('git', ['rev-parse', '--short=12', 'HEAD'], options.root)) : null

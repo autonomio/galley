@@ -3,6 +3,9 @@
 //
 //   galley write <seed.md> [dir]     start a paper from a seed and run it to the end
 //       --mode thesis --stance <extend|contest|reframe>   formulate a thesis instead, handed back as a brief
+//       --literature-review <yes|load-bearing>   add a literature review (targeted), in support or as the paper itself
+//         targeted: Canary screens the records that cover most of the question, reads at least the target number
+//         of full papers (50), and stops by a recorded rule. It does not screen every record its searches find.
 //   galley new <dir> <seed.md>       start a paper without running it
 //   galley run <dir> [--until id]    run (or resume) a paper; picks up notes you wrote in the editor
 //   galley status <dir>              where a paper stands
@@ -582,8 +585,11 @@ async function main(): Promise<void> {
     case 'doctor':
       await doctor()
       return
-    default:
-      console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'))
+    default: {
+      // The help is the comment at the top of this file, all of it, so a command listed there is never cut off.
+      const source = readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1)
+      console.log(source.slice(0, source.findIndex((l) => !l.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'))
+    }
   }
 }
 

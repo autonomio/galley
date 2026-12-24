@@ -362,7 +362,10 @@ function commit(paper: Paper, texts: Map<string, string>, before: Map<string, st
       const section: Section = { id, title: 'Limitations', purpose: 'The limits of the work, each stated once.', claimIds: [], words: words(text), figureIds: [], role: 'limitations' }
       s.outline!.sections.push(section)
       setPassage(paper, id, text, by, 'the limits of the work, stated in one place')
-    } else if (s.outline!.sections.some((sec) => sec.id === id)) setPassage(paper, id, text, by, `told: ${behavior.replace(/^story-/, '')}`)
+    } else if (s.outline!.sections.some((sec) => sec.id === id)) {
+      // An empty reply keeps the section's text: telling the paper again never takes a section's words away.
+      if (text.trim()) setPassage(paper, id, text, by, `told: ${behavior.replace(/^story-/, '')}`)
+    }
   }
 }
 
@@ -383,15 +386,23 @@ export const storyCaveats: Behavior = {
     const id = limitsId(paper)
     const parts = partsOf(paper, false)
     if (!parts.some((p) => p.id === id)) parts.push({ id, head: '# Limitations (not yet written)', text: '' })
-    const limits = (s.authorNotes ?? []).filter((n) => n.kind === 'limitation').map((n) => `- ${n.text}`)
+    // A paper that is the literature review already states the review's limits, which galley took from the review's
+    // record: limits of the review's method, so the step keeps them and never takes them for remarks on how it was made.
+    const review = paper.config.literatureReview === 'load-bearing'
+    const ofReview = (n: { seat: string }) => review && n.seat === 'galley'
+    const stated = (s.authorNotes ?? []).filter((n) => n.kind === 'limitation' && ofReview(n)).map((n) => `- ${n.text}`)
+    const limits = (s.authorNotes ?? []).filter((n) => n.kind === 'limitation' && !ofReview(n)).map((n) => `- ${n.text}`)
     await tell(paper, {
       behavior: 'story-caveats', what: 'gathering the caveats into the Limitations section', parts, anchor: id,
       editable: new Set(parts.map((p) => p.id).filter((p) => p !== id)),
       task: `Your task: the caveats. The paper states the limits of its work in one place, its Limitations section, and nowhere else.
 - A caveat says what the work does not show or how far its results may not reach: an assumption that may not hold in practice, a case or condition left untested, a comparison not made, a sample or setting that limits how far a result generalizes, a step taken on judgment. Find every caveat in the sections and figure captions, remove it from where it stands, and state it in the Limitations section. Move each caveat as it is written, changing only what it needs to read in its new place (a word like "this" replaced by what it refers to, a connecting word): its terms and its claim stay exactly as they were.
 - What a result is about is not a caveat: the quantity measured, the model it is computed in, the setting and conventions it holds under. That stays where the paper defines it (its method or setup), stated once. Where a sentence reporting a result repeats a condition the paper has already stated, remove the repetition; where a condition is stated nowhere else, keep it with the result.
-- limitations: the text of the Limitations section, without a heading. The limits of the work, each stated once, plainly and specifically, in the paper's own terms, with what each means for how far the results reach; include the limits listed below that hold for the text as it now reads, each in the paper's own terms. A paragraph for each limit or for a group of related limits; no bullet list. Limits of the work only: never how the paper was produced, drafted, reviewed or checked; no hedging and no apology.${s.outline!.sections.some((sec) => sec.id === id) ? ' The paper already has a Limitations section: return it whole, with what you add.' : ''} If the paper has no caveat at all, return limitations empty.`,
-      context: limits.length ? `LIMITS OF THE WORK THE AUTHORS WERE LEFT DURING WRITING AND REVIEW (not yet in the paper):\n${limits.join('\n')}` : '',
+- limitations: the text of the Limitations section, without a heading. The limits of the work, each stated once, plainly and specifically, in the paper's own terms, with what each means for how far the results reach; include the limits listed below that hold for the text as it now reads, each in the paper's own terms. A paragraph for each limit or for a group of related limits; no bullet list. Limits of the work only: never how the paper was produced, drafted, reviewed or checked; no hedging and no apology.${stated.length ? ' The limits of the literature review listed below as already stated are limits of the work: of the review\'s method (the sources it searched, the full texts it could read, one model screening the records and extracting the findings, how it chose its records and why it stopped, the searches it cut off), not remarks on how the paper was made. Keep each in the Limitations section, in its own words.' : ''}${s.outline!.sections.some((sec) => sec.id === id) ? ' The paper already has a Limitations section: return it whole, with what you add.' : ''}${stated.length ? '' : ' If the paper has no caveat at all, return limitations empty.'}`,
+      context: [
+        stated.length ? `LIMITS OF THE LITERATURE REVIEW, TAKEN FROM ITS RECORD AND ALREADY STATED WHERE THE PAPER STATES ITS LIMITS (keep each):\n${stated.join('\n')}` : '',
+        limits.length ? `LIMITS OF THE WORK THE AUTHORS WERE LEFT DURING WRITING AND REVIEW (not yet in the paper):\n${limits.join('\n')}` : '',
+      ].filter(Boolean).join('\n\n'),
       schema: { limitations: str() },
       extra: (reply, texts) => {
         const text = String(reply.limitations ?? '').trim().replace(/^#+\s*Limitations\s*\n+/i, '')
