@@ -3,7 +3,7 @@
 // the production record and a Resolvent evidence package.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { harness } from './analysis.js'
@@ -25,8 +25,13 @@ import { authorsNamed, authorYear, escapeUnknownCitations, squash } from './text
 import type { Annotation, AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
 import type { AuthorNote, Claim, Family, Finding, Section, Work } from './types.js'
 
-function exec(cmd: string, args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => error ? reject(new Error(`${cmd} ${args.slice(0, 3).join(' ')}: ${stderr || error.message}`)) : resolve(stdout)))
+function exec(cmd: string, args: string[], cwd: string, warnings?: Set<string>): Promise<string> {
+  return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error) return reject(new Error(`${cmd} ${args.slice(0, 3).join(' ')}: ${stderr || error.message}`))
+    // Pandoc warns, and still succeeds, when it prints a paper without something it holds (a figure it cannot find).
+    for (const line of stderr.split('\n')) if (line.startsWith('[WARNING]')) warnings?.add(line.slice('[WARNING]'.length).trim())
+    resolve(stdout)
+  }))
 }
 
 // ---------------------------------------------------------------- references
@@ -1234,9 +1239,10 @@ function claimClass(c: Claim): string {
   return 'observed_fact'
 }
 
-function exportEvidence(paper: Paper, record: Record_): void {
+/** The evidence package, in `out` (the folder a revision's outputs are written to). */
+export function exportEvidence(paper: Paper, record: Record_, out = paper.path('out')): void {
   const s = paper.state
-  const root = paper.path('out', 'evidence')
+  const root = join(out, 'evidence')
   rmSync(root, { recursive: true, force: true })
   for (const d of ['claims', 'evidence', 'sources']) mkdirSync(join(root, d), { recursive: true })
   if (paper.state.softwareEvaluation) writeFileSync(join(root, 'software-evaluation.json'), JSON.stringify(paper.state.softwareEvaluation, null, 2) + '\n')
@@ -1354,13 +1360,42 @@ export function contentHash(paper: Paper): string {
   })).digest('hex').slice(0, 16)
 }
 
+/** What typesetting makes, afresh for every revision. Anything else in out/ (a thesis brief) is left where it is. */
+const OUTPUTS = new Set(['paper.pdf', 'paper-review.pdf', 'paper.tex', 'paper.docx', 'paper.typ', 'refs.bib', 'refs.json', 'manuscript.md', 'signoff.md', 'production-journal.jsonl', 'submission.zip', 'evidence', 'figures', 'analysis', 'simulation'])
+
+/**
+ * A revision written whole in `next` takes the place of the one in `out` at once, so a download never mixes two
+ * revisions. What typesetting does not make moves across with it; what it makes is the new revision's alone.
+ */
+function swapIn(next: string, out: string): void {
+  if (existsSync(out)) for (const name of readdirSync(out)) if (!OUTPUTS.has(name) && !existsSync(join(next, name))) renameSync(join(out, name), join(next, name))
+  const old = join(dirname(next), 'out.old')
+  rmSync(old, { recursive: true, force: true })
+  if (existsSync(out)) renameSync(out, old)
+  renameSync(next, out)
+  rmSync(old, { recursive: true, force: true })
+}
+
 export async function typeset(paper: Paper): Promise<string[]> {
   const build = paper.path('build')
   const out = paper.path('out')
   mkdirSync(build, { recursive: true })
-  mkdirSync(out, { recursive: true })
+  // The paper as it stands: what a person changed in the editor is taken in before anything is built from it. The
+  // editor's copy is a convenience: a failure to write it is noted, never a reason the paper stops.
+  try { syncEditor(paper) } catch (error) { paper.note('typeset', `The editor copy of the manuscript was not written: ${(error as Error).message.slice(0, 200)}`) }
+  // The revision is written beside the one being served, and replaces it only once it is whole.
+  const next = join(build, 'out.next')
+  rmSync(next, { recursive: true, force: true })
+  mkdirSync(next, { recursive: true })
   // The review's flow figure is drawn from its counts by the system before the manuscript is built around it.
   const flowSource = paper.state.literature?.status === 'done' ? reviewFlowTypst(paper.state.literature) : null
+  const drawn = [...paper.state.figures.filter((f) => f.status === 'rendered' && f.file).map((f) => f.file!), ...(flowSource ? [REVIEW_FLOW] : [])]
+  // A paper whose figures were kept only with its outputs (build/ does not travel with a paper) is typeset with those.
+  for (const file of drawn) {
+    if (existsSync(join(build, file)) || !existsSync(join(out, file))) continue
+    mkdirSync(dirname(join(build, file)), { recursive: true })
+    copyFileSync(join(out, file), join(build, file))
+  }
   if (flowSource) {
     const figures = join(build, 'figures')
     mkdirSync(figures, { recursive: true })
@@ -1374,56 +1409,63 @@ export async function typeset(paper: Paper): Promise<string[]> {
   // Typst is written with pandoc's smart quotes off, so the quotes stay as printedQuotes wrote them.
   const typstOut = ['-t', 'typst-smart']
   const made: string[] = []
-  await exec('pandoc', [...common, ...typstOut, '-o', join(out, 'paper.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=10.5pt', '-V', 'section-numbering=1.1', '-V', `header-includes=${TYPST_HEADER}`], build)
+  const warnings = new Set<string>()
+  await exec('pandoc', [...common, ...typstOut, '-o', join(next, 'paper.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=10.5pt', '-V', 'section-numbering=1.1', '-V', `header-includes=${TYPST_HEADER}`], build, warnings)
   made.push('paper.pdf')
   // The version many journals ask for at submission: line-numbered, with room between lines.
   try {
-    await exec('pandoc', [...common, ...typstOut, '-o', join(out, 'paper-review.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=11pt', '-V', 'section-numbering=1.1',
-      '-V', `header-includes=${TYPST_HEADER}\n#set par.line(numbering: "1", numbering-scope: "page")\n#set par(leading: 1.1em)`], build)
+    await exec('pandoc', [...common, ...typstOut, '-o', join(next, 'paper-review.pdf'), '--pdf-engine=typst', '-V', 'papersize=a4', '-V', 'fontsize=11pt', '-V', 'section-numbering=1.1',
+      '-V', `header-includes=${TYPST_HEADER}\n#set par.line(numbering: "1", numbering-scope: "page")\n#set par(leading: 1.1em)`], build, warnings)
     made.push('paper-review.pdf')
   } catch (error) {
     paper.note('typeset', `paper-review.pdf was not produced: ${(error as Error).message.slice(0, 200)}`)
   }
+  // LaTeX and Word name the authors as the byline reads: pandoc's templates for them print an author's name only from
+  // plain text (an author with an affiliation printed as "true"), so each author is given to them that way.
+  const byline = paper.config.authors.flatMap((a) => ['-M', `author=${[a.name, a.affiliation].filter(Boolean).join(', ')}`])
   // Each source numbers its sections as the PDF does, so "Section 4" points somewhere in every format; the Typst source
   // is set exactly as the PDF was.
   const formats: [string, string, string[]][] = [
-    ['latex', 'paper.tex', ['--number-sections']],
-    ['docx', 'paper.docx', ['--number-sections']],
+    ['latex', 'paper.tex', ['--number-sections', ...byline]],
+    ['docx', 'paper.docx', ['--number-sections', ...byline]],
     ['typst-smart', 'paper.typ', ['-V', 'papersize=a4', '-V', 'fontsize=10.5pt', '-V', 'section-numbering=1.1', '-V', `header-includes=${TYPST_HEADER}`]],
   ]
   for (const [format, file, options] of formats) {
     try {
-      await exec('pandoc', [...common, '-s', '-t', format, ...options, '-o', join(out, file)], build)
+      await exec('pandoc', [...common, '-s', '-t', format, ...options, '-o', join(next, file)], build, warnings)
       made.push(file)
     } catch (error) {
       paper.note('typeset', `${file} was not produced: ${(error as Error).message.slice(0, 200)}`)
     }
   }
-  try { await exec('pandoc', ['refs.json', '-f', 'csljson', '-t', 'biblatex', '-s', '-o', join(out, 'refs.bib')], build); made.push('refs.bib') } catch { /* LaTeX users can still use the PDF */ }
-  copyFileSync(join(build, 'manuscript.md'), join(out, 'manuscript.md'))
-  if (existsSync(paper.path('journal.jsonl'))) copyFileSync(paper.path('journal.jsonl'), join(out, 'production-journal.jsonl'))
-  copyFileSync(join(build, 'refs.json'), join(out, 'refs.json'))
-  const figures = join(build, 'figures')
-  if (existsSync(figures)) {
-    mkdirSync(join(out, 'figures'), { recursive: true })
-    for (const fig of paper.state.figures.filter((f) => f.status === 'rendered' && f.file)) copyFileSync(join(build, fig.file!), join(out, fig.file!))
-    if (existsSync(join(build, REVIEW_FLOW))) copyFileSync(join(build, REVIEW_FLOW), join(out, REVIEW_FLOW))
+  try { await exec('pandoc', ['refs.json', '-f', 'csljson', '-t', 'biblatex', '-s', '-o', join(next, 'refs.bib')], build); made.push('refs.bib') } catch { /* LaTeX users can still use the PDF */ }
+  if (warnings.size) paper.note('typeset', `Pandoc made the paper with warnings: ${[...warnings].join('; ').slice(0, 600)}`)
+  copyFileSync(join(build, 'manuscript.md'), join(next, 'manuscript.md'))
+  copyFileSync(join(build, 'refs.json'), join(next, 'refs.json'))
+  // Every figure the paper prints goes with it.
+  for (const file of drawn.filter((f) => existsSync(join(build, f)))) {
+    mkdirSync(dirname(join(next, file)), { recursive: true })
+    copyFileSync(join(build, file), join(next, file))
   }
-  exportEvidence(paper, productionRecord(paper))
+  exportEvidence(paper, productionRecord(paper), next)
   // The analyses of the authors' data, as the code that ran them.
-  try { writeAnalysisPackage(paper, join(out, 'analysis')) } catch (error) { paper.note('typeset', `The analysis package was not written: ${(error as Error).message.slice(0, 200)}`) }
+  try { writeAnalysisPackage(paper, join(next, 'analysis')) } catch (error) { paper.note('typeset', `The analysis package was not written: ${(error as Error).message.slice(0, 200)}`) }
   // The runnable reproduction of the paper's simulations: a reader reruns them and checks every simulated number with Node or a browser.
   if (runsOf(paper).length) {
-    try { writeReproduction(join(out, 'simulation'), runsOf(paper), { title: paper.config.title || paper.state.frame?.title }) } catch (error) { paper.note('typeset', `The simulation reproduction package was not written: ${(error as Error).message.slice(0, 200)}`) }
+    try { writeReproduction(join(next, 'simulation'), runsOf(paper), { title: paper.config.title || paper.state.frame?.title }) } catch (error) { paper.note('typeset', `The simulation reproduction package was not written: ${(error as Error).message.slice(0, 200)}`) }
   }
-  writeFileSync(join(out, 'signoff.md'), signoff(paper, record))
-  // The editor's copy is a convenience: a failure to write it is noted, never a reason the paper stops.
-  try { syncEditor(paper) } catch (error) { paper.note('typeset', `The editor copy of the manuscript was not written: ${(error as Error).message.slice(0, 200)}`) }
+  writeFileSync(join(next, 'signoff.md'), signoff(paper, record))
+  // The journal goes into the package last, with this render recorded in it, so the package names the render it came from.
+  paper.journal({ event: 'typeset', hash: contentHash(paper), files: made })
+  if (existsSync(paper.path('journal.jsonl'))) copyFileSync(paper.path('journal.jsonl'), join(next, 'production-journal.jsonl'))
   try {
-    rmSync(join(out, 'submission.zip'), { force: true })
-    await exec('zip', ['-qr', 'submission.zip', ...made, 'manuscript.md', 'refs.json', 'evidence', 'production-journal.jsonl', ...(existsSync(join(out, 'figures')) ? ['figures'] : []), ...(existsSync(join(out, 'analysis')) ? ['analysis'] : []), ...(existsSync(join(out, 'simulation')) ? ['simulation'] : [])], out)
+    await exec('zip', ['-qr', 'submission.zip', ...made, 'manuscript.md', 'refs.json', 'signoff.md', 'evidence', ...['production-journal.jsonl', 'figures', 'analysis', 'simulation'].filter((name) => existsSync(join(next, name)))], next)
     made.push('submission.zip')
-  } catch { /* the folder itself is the package */ }
+  } catch (error) {
+    // The folder itself is the package.
+    paper.note('typeset', `submission.zip was not made: ${(error as Error).message.slice(0, 200)}`)
+  }
+  swapIn(next, out)
   return made
 }
 

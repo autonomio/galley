@@ -253,8 +253,8 @@ export const typeset: Behavior = {
     return [{
       key: `typeset:${hash}`, label: 'PDF, LaTeX, Word and the evidence package',
       run: async () => {
-        const made = await render(paper)
-        paper.journal({ event: 'typeset', hash, files: made })
+        // Rendering records itself in the journal, before the journal goes into the package it makes.
+        await render(paper)
         // Rendering can fill in references; the key stays the hash it was asked for.
         paper.settle(`typeset:${hash}`, 'done')
       },
