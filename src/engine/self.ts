@@ -55,9 +55,9 @@ export const DOES: Record<string, string> = {
   copyedit: "once the named works are cited, a family other than the author's reads the whole text once as a copyeditor, for what no single section shows: a definition, count or quantity stated two ways (a caption included), a statement a later passage contradicts, a symbol with two meanings or renamed partway, a passage given twice, a stranded sentence, a citation used as a noun, labels written two ways; the author fixes each with exact edits",
   reconcile: "once review is done, a family other than the author's reads the final text against every claim in the ledger: each is confirmed, narrowed to the text's wording, or dropped as no longer stated, so the ledger, the evidence package and the sign-off sheet say what the manuscript says",
   reprofile: 'scores the finished paper against the seven impact factors',
-  typeset: 'whenever the text changes, renders the PDF, a line-numbered review PDF, LaTeX, Word, the editor document, the evidence package and the sign-off sheet',
+  typeset: 'whenever the text changes, first takes in what a person changed in the editor, then builds one whole revision in a staging folder (the PDF, a line-numbered review PDF, LaTeX and Word with the byline, the Typst source, the editor document, the evidence package, the sign-off sheet and the production journal that records the render, packed together as the submission) and swaps it in at once, so no download mixes two revisions',
   proof: "once the paper is typeset, a family other than the author's reads every printed page, as an image where it can see one and as text in any case, with checks for what must never be printed (placeholders, raw labels, unresolved references, blanks); defects in the prose go back to the author, whose edits may use citations already in the sections or printed figure captions, and defects in a figure go back to the figure, then the paper is typeset and read again",
-  ready: 'ends the run after its checks, marking it ready for submission only when the final proof leaves no P0 or P1 defects',
+  ready: 'ends the run once its checks hold on one revision, marking that revision ready for submission only when the final proof leaves no P0 or P1 defects; a person\'s edit to a finished paper reopens it, and the new revision is typeset, read and marked again',
 }
 
 const RULES = [

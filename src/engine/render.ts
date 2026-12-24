@@ -17,13 +17,13 @@ import { worldModelOf } from './worldmodel.js'
 import { modelForPlace, type Place } from './model-catalog.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
 import { methodWords, runsOf, sizeOf } from './simulations.js'
-import { writeReproduction } from './simulation/index.js'
+import { citable, writeReproduction } from './simulation/index.js'
 import { PLACEHOLDERS } from './prompts.js'
 import { fillPlaceholders, productionRecord, type Record_ } from './record.js'
 import { software, sourceStatement } from './self.js'
 import { authorsNamed, authorYear, escapeUnknownCitations, squash } from './text.js'
 import type { Annotation, AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
-import type { AuthorNote, Claim, Family, Finding, Section, Work } from './types.js'
+import type { AuthorNote, Citation, Claim, Family, Finding, Section, Work } from './types.js'
 
 function exec(cmd: string, args: string[], cwd: string, warnings?: Set<string>): Promise<string> {
   return new Promise((resolve, reject) => execFile(cmd, args, { cwd, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
@@ -1278,6 +1278,29 @@ function claimClass(c: Claim): string {
   return 'observed_fact'
 }
 
+/**
+ * What a citation's passage was verified against, as the evidence package labels it: the kind of source, where in it
+ * the passage is, and what that leaves unchecked.
+ */
+function verifiedAgainst(cite: Citation, claim: Claim, work: Work, excerpts?: { source: string; text: string }[]): { kind: string; locator: string; limitation: string } {
+  // A finding of the systematic review was quoted from the full text and audited there; its locator names the
+  // paragraphs (one imported before locators were kept says only that it was the full text).
+  if (/^full text\b/i.test(cite.locator ?? '') || (!cite.locator && claim.origin === 'review')) {
+    return { kind: 'publication', locator: cite.locator ?? 'full text', limitation: 'Quoted from the full text and audited by the systematic review; galley\'s verifier did not check it again.' }
+  }
+  // A document from the web is verified against the passage copied from the copy galley fetched and kept; it is a
+  // publication only where the index turned out to hold it as one.
+  if (cite.workId.startsWith('web:')) {
+    return { kind: work.doi ? 'publication' : 'web', locator: cite.locator ?? 'fetched document', limitation: 'Verified against the passage copied from the document galley fetched and kept a copy of; the document may have changed since.' }
+  }
+  // A world model's source is verified against its excerpt there.
+  if (excerpts) {
+    const sources = excerpts.filter((e) => squash(e.text).includes(squash(cite.passage))).map((e) => e.source)
+    return { kind: 'publication', locator: cite.locator ?? (sources.length ? `world model source ${sources.join(', ')}` : 'world model excerpt'), limitation: 'Verified against the source\'s excerpt in the world model; the full text was not inspected.' }
+  }
+  return { kind: 'publication', locator: cite.locator ?? 'abstract', limitation: 'Verified against the abstract; the full text was not inspected.' }
+}
+
 /** The evidence package, in `out` (the folder a revision's outputs are written to). */
 export function exportEvidence(paper: Paper, record: Record_, out = paper.path('out')): void {
   const s = paper.state
@@ -1285,6 +1308,7 @@ export function exportEvidence(paper: Paper, record: Record_, out = paper.path('
   rmSync(root, { recursive: true, force: true })
   for (const d of ['claims', 'evidence', 'sources']) mkdirSync(join(root, d), { recursive: true })
   if (paper.state.softwareEvaluation) writeFileSync(join(root, 'software-evaluation.json'), JSON.stringify(paper.state.softwareEvaluation, null, 2) + '\n')
+  const model = worldModelOf(paper)
   for (const c of s.claims.filter((x) => x.status !== 'dropped')) {
     const cid = `C-${uuidish(`${s.slug}:${c.id}`)}`
     const evidenceIds: string[] = []
@@ -1293,13 +1317,19 @@ export function exportEvidence(paper: Paper, record: Record_, out = paper.path('
       const work = s.works[cite.workId]
       const sid = `S-${uuidish(`${s.slug}:${cite.workId}:${cite.passage}`)}`
       const eid = `E-${uuidish(`${s.slug}:${cite.id}`)}`
-      // A finding of the systematic review was quoted from the full text and audited there, and its locator names the
-      // paragraphs (one imported before locators were kept says only that it was the full text); every other passage was
-      // verified against the abstract.
-      const locator = cite.locator ?? (c.origin === 'review' ? 'full text' : 'abstract')
-      const fullText = /^full text\b/i.test(locator)
-      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'publication', title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator, excerpt: cite.passage, access: 'inspected' }))
-      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: [fullText ? 'Quoted from the full text and audited by the systematic review; galley\'s verifier did not check it again.' : 'Verified against the abstract; the full text was not inspected.'], premise_claim_ids: [], claim_ids: [cid] }))
+      const basis = verifiedAgainst(cite, c, work, model?.publications.get(cite.workId)?.excerpts)
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: basis.kind, title: work.title, uri: work.doi ? `https://doi.org/${work.doi}` : work.url, date: work.year ? String(work.year) : null, locator: basis.locator, excerpt: cite.passage, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'external', summary: `${cite.verdict?.outcome ?? 'supported'}: ${cite.verdict?.reason ?? ''}`.trim(), source_ids: [sid], independent: false, limitations: [basis.limitation], premise_claim_ids: [], claim_ids: [cid] }))
+      evidenceIds.push(eid)
+    }
+    // A claim that states simulated numbers rests on the run that produced them, kept in this package.
+    const simulated = [...c.text.matchAll(/\{\{\s*(sim\.[A-Za-z0-9_.]+?)\s*\}\}/g)].map((m) => m[1])
+    for (const run of runsOf(paper).filter((r) => simulated.some((key) => key.startsWith(`sim.${r.id}.`)))) {
+      const numbers = citable(run.result).filter((n) => simulated.includes(n.key)).map((n) => `${n.key} = ${n.value} (${n.meaning})`).join('; ')
+      const sid = `S-${uuidish(`${s.slug}:simulation:${run.id}`)}`
+      const eid = `E-${uuidish(`${s.slug}:simulation:${c.id}:${run.id}`)}`
+      writeFileSync(join(root, 'sources', `${sid}.yaml`), yaml({ id: sid, kind: 'simulation', title: `Simulation ${run.id}: ${run.title}`, uri: null, date: s.createdAt.slice(0, 10), locator: `simulations/${run.id}.json`, excerpt: numbers || run.title, access: 'inspected' }))
+      writeFileSync(join(root, 'evidence', `${eid}.yaml`), yaml({ id: eid, kind: 'simulation', summary: `Simulated by ${methodWords(run.result.method)} with ${sizeOf(run.result)}, seed ${run.result.provenance.seed}: ${numbers || run.title}`, source_ids: [sid], independent: false, limitations: ['A simulation shows what follows from the inputs its specification assumes, each with its basis; it observes nothing.'], premise_claim_ids: [], claim_ids: [cid] }))
       evidenceIds.push(eid)
     }
     // A claim that states numbers galley measured in the authors' data rests on those measurements, kept in this package.

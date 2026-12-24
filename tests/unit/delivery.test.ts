@@ -9,6 +9,7 @@ import { ready } from '../../src/engine/behaviors/close.js'
 import { Paper } from '../../src/engine/paper.js'
 import { availabilityBlock, buildManuscript, contentHash, exportEvidence, fitTables, importEditorEdits, printedSections, productionRecord, syncEditor, typeset } from '../../src/engine/render.js'
 import { simulate } from '../../src/engine/simulation/index.js'
+import type { SimulationRun } from '../../src/engine/simulations.js'
 import type { Citation, Claim, Finding, Work } from '../../src/engine/types.js'
 
 let dir = ''
@@ -20,6 +21,17 @@ const passage = (sectionId: string, text: string) => ({ sectionId, text, revisio
 const section = (id: string, title: string) => ({ id, title, purpose: '', claimIds: [], words: 100, figureIds: [] })
 /** A saved change, made a while ago: galley reads a file once the person has paused. */
 const saved = (path: string, text: string) => { writeFileSync(path, text); const past = new Date(Date.now() - 60_000); utimesSync(path, past, past) }
+const claim = (id: string, text: string, origin: Claim['origin']): Claim => ({ id, text, kind: 'background', seedQuote: '', origin, need: 'external', loadBearing: false, dependsOn: [], status: origin === 'review' ? 'supported' : 'internal', history: [] })
+/** The paper's evidence package, written afresh, as one text per folder (sources, evidence). */
+const evidence = (p: Paper) => {
+  exportEvidence(p, productionRecord(p), join(dir, 'package'))
+  return (kind: string) => readdirSync(join(dir, 'package', 'evidence', kind)).map((f) => readFileSync(join(dir, 'package', 'evidence', kind, f), 'utf8')).join('\n')
+}
+function profitRun(): SimulationRun {
+  const run = simulate({ id: 'S1', title: 'Profit', method: 'monte_carlo', seed: 7, draws: 5000, inputs: [{ name: 'price', dist: 'triangular(8, 10, 14)' }], model: [{ name: 'profit', expr: 'price - 9' }], outputs: ['profit'], events: [], correlations: [], sequential: null })
+  if (!run.ok) throw new Error('the spec did not run')
+  return { id: 'S1', title: 'Profit', purpose: 'p', assumptions: [], result: run.result }
+}
 
 function paper(): Paper {
   const p = Paper.create(join(dir, 'p'), 'seed', { authors: [{ name: 'Ada Lovelace', affiliation: 'Engines Co' }], editorDir: join(dir, 'docs') })
@@ -105,7 +117,6 @@ describe('what the paper prints', () => {
   it('links a measured claim to its measurement, and a review finding to the full text it was quoted from', () => {
     const p = paper()
     const s = p.state
-    const claim = (id: string, text: string, origin: Claim['origin']): Claim => ({ id, text, kind: 'background', seedQuote: '', origin, need: 'external', loadBearing: false, dependsOn: [], status: origin === 'review' ? 'supported' : 'internal', history: [] })
     s.claims = [claim('C1', 'The mean delay is {{data.A1}} s.', 'seed'), claim('C2', 'Delay grows with load.', 'review')]
     s.measurements = { A1: { id: 'A1', value: '2', summary: 'Mean of delay over 87 rows: 2 s.', n: 87 } }
     s.works = { W1: { id: 'W1', doi: null, title: 'Load and delay', authors: ['Bob Smith'], year: 2021, venue: null, abstract: '', citedBy: null, url: null } }
@@ -114,8 +125,7 @@ describe('what the paper prints', () => {
       // Imported before the review's locators were kept.
       { id: 'K2', claimId: 'C2', workId: 'W1', passage: 'Delay doubled at full load.', role: 'support', status: 'verified', chosenBy: 'auto' },
     ]
-    exportEvidence(p, productionRecord(p), join(dir, 'package'))
-    const read = (kind: string) => readdirSync(join(dir, 'package', 'evidence', kind)).map((f) => readFileSync(join(dir, 'package', 'evidence', kind, f), 'utf8')).join('\n')
+    const read = evidence(p)
     expect(read('sources')).toContain('locator: "measurements.json#/0"\nexcerpt: "Mean of delay over 87 rows: 2 s."')
     expect(read('sources')).toContain('locator: "full text: W1-p0004 (p. 4)"')
     expect(read('sources')).toContain('locator: "full text"')
@@ -123,11 +133,41 @@ describe('what the paper prints', () => {
     expect(read('evidence')).not.toContain('Verified against the abstract')
   })
 
+  it('links a simulated claim to the run that produced its numbers', () => {
+    const p = paper()
+    p.state.simulations = { S1: profitRun() }
+    p.state.claims = [claim('C1', 'In one year in twenty, profit tops {{sim.S1.profit.p95}}.', 'system')]
+    const read = evidence(p)
+    expect(read('sources')).toMatch(/kind: "simulation"\ntitle: "Simulation S1: Profit"\nuri: null\ndate: "[\d-]+"\nlocator: "simulations\/S1\.json"\nexcerpt: "sim\.S1\.profit\.p95 = [^"]+ \(95th percentile of profit\)"/)
+    expect(read('evidence')).toContain('kind: "simulation"')
+    expect(read('sources')).not.toContain('Argument plan')
+  })
+
+  it('labels a web source and a world model source by what each was verified against', () => {
+    const p = paper()
+    const s = p.state
+    mkdirSync(p.path('world-model'))
+    writeFileSync(p.path('world-model', 'world-model.json'), JSON.stringify({ name: 'grid', sha256: 'x', claims: [], evidence: [], graph: [], sources: [{ id: 'S-wm1', kind: 'publication', title: 'Reserve rules', uri: 'https://example.org/rules', excerpt: 'Frequency reserves must respond within two seconds of a deviation.' }] }))
+    p.config.worldModel = { name: 'grid', file: 'world-model/world-model.json', only: true, sha256: 'x', claims: 0, evidence: 0, sources: 1 }
+    s.claims = [claim('C1', 'Reserves respond within two seconds.', 'seed')]
+    const work = (id: string, url: string): Work => ({ id, doi: null, title: 'Reserve rules', authors: [], year: 2025, venue: null, abstract: '', citedBy: null, url })
+    s.works = { 'web:0123456789abcdef': work('web:0123456789abcdef', 'https://tso.example/rules'), 'S-wm1': work('S-wm1', 'https://example.org/rules') }
+    s.citations = [
+      { id: 'K1', claimId: 'C1', workId: 'web:0123456789abcdef', passage: 'Reserves respond within two seconds.', role: 'support', status: 'verified', chosenBy: 'auto' },
+      { id: 'K2', claimId: 'C1', workId: 'S-wm1', passage: 'must respond within two seconds', role: 'support', status: 'verified', chosenBy: 'auto' },
+    ]
+    const read = evidence(p)
+    expect(read('sources')).toContain('kind: "web"')
+    expect(read('sources')).toContain('locator: "fetched document"')
+    expect(read('sources')).toContain('locator: "world model source S-wm1"')
+    expect(read('evidence')).toContain('the document galley fetched')
+    expect(read('evidence')).toContain('excerpt in the world model')
+    expect(read('evidence')).not.toContain('Verified against the abstract')
+  })
+
   it('says its reproduction package checks each run against the numbers recorded at typesetting, not against the manuscript', () => {
     const p = paper()
-    const run = simulate({ id: 'S1', title: 'Profit', method: 'monte_carlo', seed: 7, draws: 5000, inputs: [{ name: 'price', dist: 'triangular(8, 10, 14)' }], model: [{ name: 'profit', expr: 'price - 9' }], outputs: ['profit'], events: [], correlations: [], sequential: null })
-    if (!run.ok) throw new Error('the spec did not run')
-    p.state.simulations = { S1: { id: 'S1', title: 'Profit', purpose: 'p', assumptions: [], result: run.result } }
+    p.state.simulations = { S1: profitRun() }
     expect(availabilityBlock(p).text).toContain('which checks every number of each run against the value recorded when this manuscript was typeset.')
   })
 })
