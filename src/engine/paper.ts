@@ -8,7 +8,7 @@ import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubj
 import { adjudicatorModel, modelForPlace, modelSpec, readModelCatalog, resolveRouting, restrictRouting, specIdentity, SLOTS, type CatalogModel, type Place } from './model-catalog.js'
 import { callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
 import type { Schema } from './schema.js'
-import type { Family, Note, PaperState, Seat } from './types.js'
+import type { Family, Note, Outcome, PaperState, Seat } from './types.js'
 
 const LIMITS: Record<Family, number> = { claude: 4, gpt: 4, gemini: 3 }
 const active: Record<Family, number> = { claude: 0, gpt: 0, gemini: 0 }
@@ -69,6 +69,16 @@ export interface InFlight {
 /** A line of the journal, as it is written. */
 export interface JournalLine { at: string, event: string, [key: string]: any }
 
+/** Where a run stands, in the seven states Poise gives every task, with one meaning each whichever backend runs it. */
+export type RunState = 'running' | 'needs_you' | 'waiting' | 'blocked' | 'idle' | 'done' | 'failed'
+
+// An outcome that ends the run without the manuscript or brief it was started for is a failed run. Typed over every
+// outcome, so a new one cannot go unmapped.
+const OUTCOME_STATE: Record<Outcome, 'done' | 'failed'> = {
+  ready_for_submission: 'done', finished_with_open_defects: 'done', thesis_ready: 'done',
+  no_subject: 'failed', no_contribution: 'failed', thesis_not_supported: 'failed',
+}
+
 /** The newest wait of one kind since the last call or settled step, with when it ends, while it lasts. */
 function lastWait(events: JournalLine[], kind: string, now: number): { e: JournalLine, until: string } | null {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -87,6 +97,26 @@ export function usageLimitWait(events: JournalLine[], now = Date.now()): { famil
   return wait && { family: wait.e.family, name: wait.e.identity ?? FAMILY_NAMES[wait.e.family as Family] ?? wait.e.family, until: wait.until }
 }
 
+/**
+ * Where a run stands, as its own process knows it, and what it is waiting out, in words with the time the wait ends.
+ * `events` is the run's journal, oldest first; its lines since the last call or settled step are enough. `stopped` is
+ * set once the run has stopped. A run is never `blocked`: a missing account, CLI or install reaches it only as a step
+ * that fails, which it cannot tell from any other failure.
+ */
+export function runState(s: Pick<PaperState, 'outcome' | 'choices' | 'proposals'>, events: JournalLine[], stopped: boolean, now = Date.now()): { state: RunState, waiting_on: string | null } {
+  if (s.outcome) return { state: OUTCOME_STATE[s.outcome] ?? 'done', waiting_on: null }
+  if (stopped) {
+    // Citations to choose and changes to accept wait for the person's decision, not for the run.
+    const yours = Object.values(s.choices ?? {}).some((c) => !c.answered) || (s.proposals ?? []).some((p) => p.state === 'pending')
+    return { state: yours ? 'needs_you' : 'idle', waiting_on: null }
+  }
+  const limit = usageLimitWait(events, now)
+  if (limit) return { state: 'waiting', waiting_on: `${limit.name}, at a usage limit or out of reach, until ${limit.until}` }
+  const index = lastWait(events, 'source_wait', now)
+  if (index) return { state: 'waiting', waiting_on: `the OpenAlex search index, until ${index.until}` }
+  return { state: 'running', waiting_on: null }
+}
+
 export class Paper {
   readonly dir: string
   state: PaperState
@@ -98,6 +128,10 @@ export class Paper {
   say: (line: string) => void = () => {}
   readonly inFlight = new Map<number, InFlight>()
   private flightSeq = 0
+  /** The waits this run journaled since its last call or settled step: what it may be waiting out right now. */
+  private waits: JournalLine[] = []
+  /** When a step last settled; until one settles in this run, the time the run before it left in progress.json. */
+  private lastProgressAt?: string | null
 
   /** Mark work as in flight until the returned function is called. */
   begin(entry: Omit<InFlight, 'started'>): () => void {
@@ -107,10 +141,13 @@ export class Paper {
     return () => { this.inFlight.delete(id); this.writeProgress() }
   }
 
-  /** progress.json: what is in flight right now and what settled last, for anyone watching. */
-  writeProgress(): void {
+  /** progress.json: what is in flight right now, what settled last and where the run stands, for anyone watching. */
+  writeProgress(stopped = false): void {
     const settled = Object.keys(this.state.settled)
     try {
+      if (this.lastProgressAt === undefined) {
+        try { this.lastProgressAt = JSON.parse(readFileSync(this.path('progress.json'), 'utf8')).last_progress_at ?? null } catch { this.lastProgressAt = null }
+      }
       writeJsonAtomic(this.path('progress.json'), {
         at: new Date().toISOString(),
         pid: process.pid,
@@ -118,6 +155,8 @@ export class Paper {
         inFlight: [...this.inFlight.values()].map((f) => ({ ...f, started: new Date(f.started).toISOString(), seconds: Math.round((Date.now() - f.started) / 1000) })),
         settled: settled.length,
         lastSettled: settled.slice(-5),
+        ...runState(this.state, this.waits, stopped),
+        last_progress_at: this.lastProgressAt,
       })
     } catch { /* progress is a courtesy; never fail a run over it */ }
   }
@@ -248,7 +287,12 @@ export class Paper {
   }
 
   journal(entry: Record<string, unknown>): void {
-    appendFileSync(this.path('journal.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n')
+    const line = { at: new Date().toISOString(), ...entry } as JournalLine
+    appendFileSync(this.path('journal.jsonl'), JSON.stringify(line) + '\n')
+    // A wait lasts until the run's next call or settled step, as the live view reads the journal; anyone watching
+    // learns of it at once, not at the next heartbeat.
+    if (line.event === 'call' || line.event === 'settled') this.waits = []
+    else if (line.event === 'provider_limit' || line.event === 'source_wait') { this.waits.push(line); this.writeProgress() }
   }
 
   note(behavior: string, text: string, forHuman = false): void {
@@ -264,6 +308,8 @@ export class Paper {
 
   settle(key: string, how: 'done' | 'skipped'): void {
     this.state.settled[key] = how
+    // Progress is a step settling, done or skipped; work starting moves `at` but is not progress.
+    this.lastProgressAt = new Date().toISOString()
     this.save()
   }
 
