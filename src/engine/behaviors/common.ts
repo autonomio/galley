@@ -1,7 +1,8 @@
 // What several behaviors need: readable views of the state for prompts, and
 // the few state changes that more than one behavior makes.
+import { asSent } from '../models.js'
 import type { Paper } from '../paper.js'
-import { fillPlaceholders, productionRecord } from '../record.js'
+import { fillPlaceholders, promptRecord } from '../record.js'
 import { systemBlock } from '../self.js'
 import { datasetSources, materialsBlock, measurementsBlock } from '../materials.js'
 import { simulationsBlock } from '../simulations.js'
@@ -164,8 +165,9 @@ export function manuscriptBlock(paper: Paper, withAbstract = true, withLedger = 
   const purpose = softwarePaperPurpose(paper.softwareRole)
   if (purpose) parts.push(`MANUSCRIPT PURPOSE: ${purpose}`)
   const { frame, outline } = paper.state
-  // Production numbers are shown as they stand now, never as raw placeholders.
-  const record = productionRecord(paper)
+  // Production numbers are shown as they stand now, never as raw placeholders; the run's own counts go as counters, so
+  // a replay that asks the same is keyed the same.
+  const record = promptRecord(paper)
   if (frame && withAbstract) parts.push(`TITLE: ${paper.config.title || frame.title}\n\nABSTRACT: ${fillPlaceholders(frame.abstract, record).text}`)
   for (const section of outline?.sections ?? []) {
     const n = printedNumber(paper, section.id)
@@ -192,9 +194,10 @@ export function ledgerAppendix(paper: Paper): string {
 
 /** For prompts that edit stored text: what each placeholder in it stands for right now. */
 export function placeholderLegend(paper: Paper, text: string): string {
-  const keys = [...new Set([...text.matchAll(/\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g)].map((m) => m[1]))]
+  // A number already filled in as a counter is no placeholder of the text: only the text as sent is read for them.
+  const keys = [...new Set([...asSent(text).matchAll(/\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g)].map((m) => m[1]))]
   if (!keys.length) return ''
-  const record = productionRecord(paper)
+  const record = promptRecord(paper)
   return `Text like {{run.calls}} is a placeholder for a number from this manuscript's own production record; it is filled in wherever the paper is shown and typeset. Keep placeholders as they are in edits. Current values: ${keys.map((k) => `{{${k}}} = ${record[k] ?? 'not recorded'}`).join('; ')}.`
 }
 

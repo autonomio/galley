@@ -8,7 +8,7 @@
 // either is undone, and the paper keeps the text it had.
 import type { Paper } from '../paper.js'
 import { HOUSE, STYLE } from '../prompts.js'
-import { fillPlaceholders, productionRecord, type Record_ } from '../record.js'
+import { fillPlaceholders, productionRecord, promptRecord, type Record_ } from '../record.js'
 import type { Behavior, Target } from '../scheduler.js'
 import { arr, bool, enm, num, obj, str, type Schema } from '../schema.js'
 import { compile, parse } from '../simulation/expression.js'
@@ -285,7 +285,7 @@ ${block(step.parts, before, null)}`
     const undone = new Map<string, string>()
     for (const [id, lost] of researchLost(before, texts, record)) undone.set(id, lost.join('; '))
     const changed = changedIn(texts).filter((id) => !undone.has(id))
-    for (const [id, what] of await objections(paper, step, before, texts, changed, record)) undone.set(id, what)
+    for (const [id, what] of await objections(paper, step, before, texts, changed, promptRecord(paper))) undone.set(id, what)
     return undone
   }
   let texts = result.texts
@@ -638,7 +638,7 @@ export const storyCharts: Behavior = {
       const canMark = [...astetik!.kinds.values()].some((options) => options.has('marks'))
       const reply = await paper.ask<any>({
         behavior: 'story-charts', target: 'plan', seat: 'author', family: seatFamily(paper, 'author'),
-        prompt: chartsPrompt(paper, kinds, data, parts, record, astetik!.panels, canMark),
+        prompt: chartsPrompt(paper, kinds, data, parts, promptRecord(paper), astetik!.panels, canMark),
         schema: obj({ charts: arr(obj({ section: str(), replaces: str(), purpose: str(), caption: str(), panels: arr(panelSchema), mention: obj({ old: str(), new: str() }) })) }),
       })
       const text = fillPlaceholders(parts.map((p) => p.text).join('\n'), record).text
@@ -749,7 +749,7 @@ export const storyRead: Behavior = {
     return [{
       key: `story:read:${n}`, label: `the paper read through, ${['once', 'a second time', 'a third time'][n - 1] ?? `time ${n}`}`,
       run: async () => {
-        const record = productionRecord(paper)
+        const record = promptRecord(paper)
         const parts = partsOf(paper, true)
         const texts = new Map(parts.map((p) => [p.id, p.text]))
         // Each reading by a different pair of eyes where the families allow: the checker, then the challenger, in turn.
