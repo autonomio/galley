@@ -1,9 +1,10 @@
 // The review as Canary recorded it: the appendix prints Canary's methods appendix
 // (each search as run, each automated step, the evaluation that covers it) and
 // says what an older record lacks (#100); the figure, the table and the text give
-// the record flow's rows as Canary gives them, and a draft flow is marked and
-// flagged (#104); and the paper calls its review systematic only when Canary's
-// draft title does (#106).
+// the record flow's rows as Canary gives them, as the recorded review
+// (tests/fixtures/canary-review) shows, and a draft flow is marked and flagged
+// (#104); and the paper calls its review systematic only when Canary's draft
+// title does (#106).
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,8 @@ import { importReview, literatureBlock, reviewAppendix, reviewFlowTypst, reviewR
 import { Paper } from '../../src/engine/paper.js'
 import { productionRecord } from '../../src/engine/record.js'
 import { exportEvidence, writeSignoff } from '../../src/engine/render.js'
+import { reviewedPaper } from '../fixtures/canary-review/paper.js'
+import { recorded, replayCanary } from '../fixtures/canary-review/replay.js'
 
 let dir = ''
 afterEach(() => { vi.unstubAllGlobals(); if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -121,20 +124,34 @@ describe('the review as Canary recorded it', () => {
     expect(reviewAppendix(reviewed(), (id) => `[@${id}]`, null)).toContain('Canary\'s methods appendix is not part of this review\'s record')
   })
 
-  it('gives every count of the figure, the table and the text as its record flow row, and marks a draft flow', () => {
+  it('gives every count of the figure, the table and the text as its record flow row', async () => {
+    dir ||= mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const replay = await replayCanary()
+    const paper = await reviewedPaper(join(dir, 'recorded')).finally(() => replay.close())
+    const lit = paper.state.literature!
+    const figure = reviewFlowTypst(lit)!
+    const appendix = reviewAppendix(paper, (id) => `[@${id}]`, 'figures/review-flow.png')
+    for (const r of recorded('/api/runs/{key}/prisma/methods').flow.table) {
+      expect(figure).toContain(`${r.label}: *${r.value}*`)
+      expect(appendix).toContain(`| ${r.side ? `*${r.label}*` : r.label} | ${r.value} |`)
+    }
+    // The text's numbers are the same rows as the figure prints them: none is the bundle's coverage total (21
+    // candidates assessed) or what the totals leave.
+    expect(lit.counts).toMatchObject({ discovered: '1,000', screened: 18, excludedScreening: 2, retrieved: 11, excludedFullText: 2, reviewed: 8 })
+    expect(productionRecord(paper)).toMatchObject({ 'lit.discovered': '1,000', 'lit.screened': 18, 'lit.excludedScreening': 2, 'lit.excludedFullText': 2 })
+    expect(lit.limits!.join(' ')).toContain('of the publications it sought in full, 5 could not be read')
+    expect(figure).not.toContain('Draft')
+  })
+
+  it('gives a partial count as its lower bound, and marks a draft flow', () => {
+    // The recorded review's flow is final and its counts exact, so these are Canary's rows stubbed.
     const paper = reviewed({ methods }, { literatureReview: 'load-bearing' })
     const lit = paper.state.literature!
     const figure = reviewFlowTypst(lit)!
     const appendix = reviewAppendix(paper, (id) => `[@${id}]`, 'figures/review-flow.png')
-    for (const r of flow.table) {
-      expect(figure).toContain(`${r.label}: *${r.value}*`)
-      expect(appendix).toContain(`| ${r.side ? `*${r.label}*` : r.label} | ${r.value} |`)
-    }
-    // The text's numbers are the same rows as the figure prints them, a partial count as its lower bound; none is what
-    // the totals leave.
+    expect(figure).toContain('Unique records: *at least 1,192*')
     expect(lit.counts).toMatchObject({ discovered: 'at least 1,192', screened: '1,040', excludedScreening: '1,013', retrieved: 25, excludedFullText: 23, reviewed: 2 })
-    expect(productionRecord(paper)).toMatchObject({ 'lit.discovered': 'at least 1,192', 'lit.screened': '1,040', 'lit.excludedScreening': '1,013', 'lit.excludedFullText': 23 })
-    expect(lit.limits!.join(' ')).toContain('of the publications it sought in full, 2 could not be read')
+    expect(productionRecord(paper)).toMatchObject({ 'lit.discovered': 'at least 1,192', 'lit.screened': '1,040' })
     // The stages disagree: the figure and its caption say it is a draft, and the sign-off sheet lists how.
     expect(figure).toContain('Draft: the stages of this record flow disagree, so it is not final.')
     expect(appendix).toContain('(a draft: its stages disagree)')
