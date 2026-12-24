@@ -6,7 +6,7 @@
 // with exact edits to the section or caption it is in.
 import type { Paper } from '../paper.js'
 import { HOUSE } from '../prompts.js'
-import { fillPlaceholders, productionRecord } from '../record.js'
+import { fillPlaceholders, promptRecord } from '../record.js'
 import type { Behavior } from '../scheduler.js'
 import { arr, obj, str } from '../schema.js'
 import { applyExact } from '../text.js'
@@ -28,7 +28,7 @@ export const copyedit: Behavior = {
     return [{
       key: 'copyedit:text', label: 'the whole text, read once for consistency',
       run: async () => {
-        const record = productionRecord(paper)
+        const record = promptRecord(paper)
         const sections = s.outline!.sections
         // The figures in the order they print, so each caption carries the number the text refers to it by.
         const figures = sections.flatMap((sec) => s.figures.filter((f) => f.sectionId === sec.id && f.status === 'rendered'))

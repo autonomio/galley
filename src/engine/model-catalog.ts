@@ -12,10 +12,10 @@ export const PLACES = {
   checker: ['Checker', 'Finds evidence, checks the draft against the claims, and reconciles the ledger.'],
   challenger: ['Challenger', 'Challenges the idea, proposes directions, and reassesses the thesis.'],
   verifier: ['Verifier', 'Judges the passages behind citations and runs the calibration.'],
-  methods: ['Methods referee', 'Reviews the argument, evidence, and limitations.'],
-  field: ['Field referee', 'Reviews the contribution from inside its field.'],
-  citations: ['Citations referee', 'Reviews citations, attribution, and prior art.'],
-  editor: ['Desk editor', 'Reviews clarity, structure, and readiness for review.'],
+  methods: ['Methods referee', 'Reads for numbers, methods, and claims the analysis records contradict, and for overclaims.'],
+  field: ['Field referee', "Reads for findings that contradict the field's established results."],
+  citations: ['Citations referee', 'Reads for sentences their cited passages do not support.'],
+  editor: ['Desk editor', 'Reads for parts a reader cannot use, and for headlines the paper does not support.'],
   adjudicator: ['Adjudicator', 'Settles disputed findings. Independent selects a third model, preferring a different provider.'],
 } as const
 export type Place = keyof typeof PLACES

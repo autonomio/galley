@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { applyFamilies, defaultConfig, FAMILY_NAMES, familiesOn, lightSpecFor, specFor, type PaperConfig } from './config.js'
+import { applyFamilies, defaultConfig, familiesOn, lightSpecFor, specFor, type PaperConfig } from './config.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject, type SoftwareRole } from '../core/software-subject.js'
 import { adjudicatorModel, modelForPlace, modelSpec, readModelCatalog, resolveRouting, restrictRouting, specIdentity, SLOTS, type CatalogModel, type Place } from './model-catalog.js'
 import { asSent, callModel, ModelFailure, RateLimited, resetHintMs, type CallResult } from './models.js'
@@ -95,10 +95,16 @@ function lastWait(events: JournalLine[], kind: string, now: number): { e: Journa
   return null
 }
 
+/**
+ * Each family by its word alone, as a status line or the AI statement names it where neither a call nor the routing
+ * names the model.
+ */
+export const FAMILY_WORDS: Record<Family, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
+
 /** A provider's usage limit being waited out, from the journal: it shows until the next call or step after it. */
 export function usageLimitWait(events: JournalLine[], now = Date.now()): { family: Family, name: string, until: string } | null {
   const wait = lastWait(events, 'provider_limit', now)
-  return wait && { family: wait.e.family, name: wait.e.identity ?? FAMILY_NAMES[wait.e.family as Family] ?? wait.e.family, until: wait.until }
+  return wait && { family: wait.e.family, name: wait.e.identity ?? FAMILY_WORDS[wait.e.family as Family] ?? wait.e.family, until: wait.until }
 }
 
 /**

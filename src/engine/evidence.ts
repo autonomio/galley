@@ -51,7 +51,9 @@ export async function canaryService(): Promise<any[] | 'none' | 'other' | 'unrea
   let response: Response
   let body: string
   try {
-    response = await fetch(`http://127.0.0.1:${canaryPort()}/api/runs`, { signal: AbortSignal.timeout(10_000) })
+    // Under load the service takes tens of seconds to list its runs (seen: 28 s for 168 runs at a load average near
+    // 400); a shorter wait reads a running service as unreadable, so a review could neither start nor upgrade Canary.
+    response = await fetch(`http://127.0.0.1:${canaryPort()}/api/runs`, { signal: AbortSignal.timeout(90_000) })
     body = await response.text()
   } catch (error) {
     return (error as { cause?: { code?: string } }).cause?.code === 'ECONNREFUSED' ? 'none' : 'unreadable'

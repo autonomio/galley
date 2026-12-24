@@ -1,6 +1,7 @@
 // The paper's state. Everything a behavior decides lands here, so a run can
 // stop anywhere and resume from what it already knows.
 import type { AnalysisResult, AnalysisTable, AssumptionCheck, MissingEstimate } from './analysis.js'
+import type { ReviewRecords } from './studies.js'
 
 export type Family = 'claude' | 'gpt' | 'gemini'
 
@@ -364,6 +365,8 @@ export interface LiteratureReview {
   claimIds?: string[]
   /** A paper that is the review: Canary's PRISMA 2020 checklist, completed with where the paper states each entry. */
   prisma?: PrismaChecklist
+  /** For a paper that is the review: what it prints of Canary's study table, syntheses and their judgements (studies.ts). */
+  records?: ReviewRecords
 }
 
 /** A status in Canary's PRISMA 2020 checklist, in Canary's words. */

@@ -12,6 +12,7 @@ import { canaryPort, canaryPython, canaryService, installedCanary, latestCanary,
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
 import { prismaPart } from './prisma.js'
+import { studiesBlock } from './studies.js'
 import type { Citation, Claim, LiteratureReview, Section, Work } from './types.js'
 
 export const REVIEW_SECTION = 'LR'
@@ -445,7 +446,7 @@ Appendix: the paper's appendix gives the full protocol, how the records were nar
 Where the studies disagree: ${lit.contradictions?.join(' | ') || 'none recorded'}
 What they leave open: ${lit.gaps?.join(' | ') || 'none recorded'}
 The review's numbers, written only as these placeholders:
-${Object.entries(LIT_PLACEHOLDERS).map(([key, meaning]) => `{{${key}}}: ${meaning}`).join('\n')}`
+${Object.entries(LIT_PLACEHOLDERS).map(([key, meaning]) => `{{${key}}}: ${meaning}`).join('\n')}${studiesBlock(paper)}`
 }
 
 /** How the review section is written, on top of the rules every section follows. */
