@@ -32,7 +32,7 @@ export const DOES: Record<string, string> = {
   reassess: 'when a load-bearing claim ends without evidence, decides whether the thesis stands, narrows or fails',
   calibrate: 'plants defective citations and unaltered controls among the verified ones and measures how many the verifier catches',
   draft: 'writes each section once its evidence is settled, citing only verified passages; the text states its claims plainly, and what the authors should know about a passage (a claim with no verified source, a limit, a doubt) goes beside it as a comment in the editor, never into the paper',
-  figure: 'draws each planned figure in Typst and compiles it',
+  figure: "draws each planned figure in Typst and compiles it; once it is drawn, a family other than the author's compares its caption, and every sentence of the text that refers to it, with what was drawn (its final specification and its source), and the author fixes what they state that the figure does not show with exact edits to the caption or the sentence, never to the figure",
   fidelity: 'checks every drafted section against its claims and fixes sentences that say more than their evidence by stating what it supports, never by adding a hedge',
   frame: 'writes the title, abstract and keywords once every section is checked, and again from the reviewed text after storytelling is settled, even when reconciliation is off',
   referee: 'referee seats for methods, the host field, citations and the desk editor review the whole manuscript and raise findings with a severity and the decision they ask for',
