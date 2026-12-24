@@ -362,6 +362,38 @@ export interface LiteratureReview {
   caveats?: string[]
   /** The ledger claims the review contributed. */
   claimIds?: string[]
+  /** A paper that is the review: Canary's PRISMA 2020 checklist, completed with where the paper states each entry. */
+  prisma?: PrismaChecklist
+}
+
+/** A status in Canary's PRISMA 2020 checklist, in Canary's words. */
+export type PrismaStatus = 'complete' | 'partial' | 'missing' | 'inapplicable'
+
+/** One entry of the PRISMA 2020 checklist a review paper ships: Canary's status, the paper's, and where paper.pdf states it. */
+export interface PrismaEntry {
+  id: string
+  title: string
+  heading: string
+  canary: PrismaStatus
+  /** Canary's status, or missing where no printed part states what Canary answers: never above Canary's. */
+  status: PrismaStatus
+  elements: { canary: PrismaStatus; status: PrismaStatus; places: string[] }[]
+}
+
+/** Canary's PRISMA 2020 checklist for a paper that is the review, as the paper last fetched and completed it. */
+export interface PrismaChecklist {
+  /** When it was last fetched; Canary's answer is kept in canary/prisma-checklist.json. */
+  fetchedAt?: string
+  /** Why it could not be fetched at the last attempt. */
+  unavailable?: string
+  /** Why the pages of the typeset paper could not be read back. */
+  unlocated?: string
+  /** The abstract's figures (prisma.*), in Canary's words. */
+  numbers?: Record<string, string>
+  /** The words of the abstract its author quoted for each entry it states in words. */
+  quotes?: Record<string, string>
+  /** Each entry as the last typeset paper answers it. */
+  entries?: PrismaEntry[]
 }
 
 /** One planned analysis of the authors' data: what it asks, how, with what uncertainty, and how its assumptions are checked. */

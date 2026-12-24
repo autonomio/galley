@@ -13,6 +13,7 @@ import { lightSpecFor, specFor } from './config.js'
 import { bareTitle, cleanCsl, completeByTitle, cslForDoi, cslFromWork, titleWords } from './evidence.js'
 import type { Paper } from './paper.js'
 import { LIT_PLACEHOLDERS, modelName, reviewAppendix, reviewFlowTypst, TARGETED } from './literature.js'
+import { abstractAnswers, checklistSignoff, completeChecklist, PRISMA_PLACEHOLDERS, prismaInline, prismaPart, refreshChecklist, sectionAnswers, titleAnswers } from './prisma.js'
 import { worldModelOf } from './worldmodel.js'
 import { availabilityStatement, datasetSources, describeData } from './materials.js'
 import { methodWords, runsOf, sizeOf } from './simulations.js'
@@ -645,11 +646,11 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
   const head = [
     '---',
-    `title: ${yamlString(plain(title))}`,
+    `title: ${yamlString(prismaInline(paper, titleAnswers(title), 'Title') + plain(title))}`,
     ...(authors.length ? ['author:'] : []),
     ...authors.map((a) => `  - name: ${yamlString(a.name)}${a.affiliation ? `\n    affiliation: ${yamlString(a.affiliation)}` : ''}${a.email ? `\n    email: ${yamlString(a.email)}` : ''}`),
     `date: ${yamlString(date)}`,
-    `abstract: ${yamlString(plain(fillPlaceholders(s.frame?.abstract ?? '', record).text))}`,
+    `abstract: ${yamlString(prismaInline(paper, abstractAnswers(paper, s.frame?.abstract ?? ''), 'Abstract') + plain(fillPlaceholders(s.frame?.abstract ?? '', record).text))}`,
     `keywords: [${(s.frame?.keywords ?? []).map((k) => yamlString(plain(k))).join(', ')}]`,
     'link-citations: true',
     'reference-section-title: References',
@@ -665,7 +666,7 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
     const filled = fillPlaceholders(numbered[i], record)
     unknown.push(...filled.unknown)
     // The Limitations section prints after the conclusion without a number, so no section's number moves.
-    body.push(`# ${section.title}${section.role === 'limitations' ? ' {.unnumbered}' : ''}\n\n${splitWideEquations(conventions(unindent(filled.text)))}`)
+    body.push(`# ${section.title}${section.role === 'limitations' ? ' {.unnumbered}' : ''}\n\n${sectionAnswers(paper, section, splitWideEquations(conventions(unindent(filled.text))))}`)
     for (const fig of s.figures.filter((f) => f.sectionId === section.id && f.status === 'rendered' && f.file)) {
       // A caption can state a measured or simulated number, so it is filled like the text it sits in.
       body.push(`![${conventions(fillPlaceholders(fig.caption, record).text).replace(/\n/g, ' ')}](${fig.file}){#fig-${fig.id} width=${FIGURE_WIDTHS[Math.min(FIGURE_WIDTHS.length - 1, s.layout?.figures?.[fig.id] ?? 0)]}}`)
@@ -688,12 +689,12 @@ export async function buildManuscript(paper: Paper): Promise<{ markdown: string;
   // The back matter's headings follow the case of the paper's own.
   const heading = (title: string) => inTitleCase(sections.map((sec) => sec.title)) ? titleCased(title) : title
   appendices.forEach(([title, text], i) => body.push(`# ${heading(`Appendix ${String.fromCharCode(65 + i)}: ${title}`)} {.unnumbered}\n\n${text}`))
-  body.push(`# ${heading('Use of AI and production record')} {.unnumbered}\n\n${disclosure(paper, record, tablesIn(body.join('\n\n')) + 1)}`)
+  body.push(`# ${heading('Use of AI and production record')} {.unnumbered}\n\n${prismaPart(paper, ['8:4', '9:3'], disclosure(paper, record, tablesIn(body.join('\n\n')) + 1))}`)
   // What accompanies the paper, unless the authors declared it themselves.
-  body.push(`# ${heading('Data and code availability')} {.unnumbered}\n\n${decl.availability || blockText(paper, availabilityBlock(paper))}`)
+  body.push(`# ${heading('Data and code availability')} {.unnumbered}\n\n${prismaPart(paper, ['27:1', '27:2'], decl.availability || blockText(paper, availabilityBlock(paper)))}`)
   // A declaration only the author can make is printed once they have made it; until then the sign-off asks for it.
-  if (decl.competing_interests?.trim()) body.push(`# ${heading('Competing interests')} {.unnumbered}\n\n${decl.competing_interests.trim()}`)
-  if (decl.funding?.trim()) body.push(`# Funding {.unnumbered}\n\n${decl.funding.trim()}`)
+  if (decl.competing_interests?.trim()) body.push(`# ${heading('Competing interests')} {.unnumbered}\n\n${prismaPart(paper, ['26:1'], decl.competing_interests.trim())}`)
+  if (decl.funding?.trim()) body.push(`# Funding {.unnumbered}\n\n${prismaPart(paper, ['25:1'], decl.funding.trim())}`)
   if (decl.acknowledgements?.trim()) body.push(`# Acknowledgements {.unnumbered}\n\n${decl.acknowledgements.trim()}`)
   body.push('# References {.unnumbered}\n\n::: {#refs}\n:::')
   if (unknown.length) paper.note('typeset', `Unknown placeholders left as "[not recorded]": ${[...new Set(unknown)].join(', ')}`)
@@ -1377,7 +1378,7 @@ Canary run ${lit.key}, searched ${lit.searchedOn}: ${lit.counts?.discovered} rec
 What it cannot claim about how it was done, as its run recorded it. ${paper.config.literatureReview === 'load-bearing' ? 'Check that the paper\'s Limitations section, or the Limitations subsection of its discussion, states each of these, with the limits of the evidence after them:' : 'galley left these beside the review\'s section as comments; the paper does not state them:'}
 ${list(lit.limits ?? [], 'None recorded.')}
 ${paper.config.literatureReview === 'load-bearing' ? `The limits of the evidence, as Canary recorded them:\n${list(lit.caveats ?? [], 'None recorded.')}\n` : ''}
-` : ''}${runsOf(paper).length ? `## Simulations: check what each one assumes
+` : ''}${checklistSignoff(paper)}${runsOf(paper).length ? `## Simulations: check what each one assumes
 ${runsOf(paper).map((r) => `${r.id} ${r.title} (${methodWords(r.result.method)}, ${sizeOf(r.result)}, seed ${r.result.provenance.seed}${r.result.provenance.ok ? '' : `; checks: ${r.result.provenance.checks.filter((c) => !c.ok).map((c) => c.detail).join('; ')}`})\n${r.result.spec.inputs.map((i) => `- ${i.name} ~ ${i.dist}: ${r.assumptions.find((a) => a.name === i.name)?.basis ?? 'no basis given'}`).join('\n')}`).join('\n\n')}
 
 ` : ''}${s.analysis?.plan.length ? `## The analysis of your data: check it is the one your field expects
@@ -1399,7 +1400,7 @@ ${paper.config.worldModel ? `
 ${Object.values(s.measurements ?? {}).length ? `\nMeasurements galley computed from your data (check each against your own analysis):\n${Object.values(s.measurements ?? {}).map((m) => `- ${m.id}: ${m.summary}`).join('\n')}\n` : ''}
 
 ## Production record
-${Object.entries(record).map(([k, v]) => `- ${PLACEHOLDERS[k] ?? LIT_PLACEHOLDERS[k] ?? k}: ${v}`).join('\n')}
+${Object.entries(record).map(([k, v]) => `- ${PLACEHOLDERS[k] ?? LIT_PLACEHOLDERS[k] ?? PRISMA_PLACEHOLDERS[k] ?? k}: ${v}`).join('\n')}
 `
 }
 
@@ -1596,7 +1597,7 @@ export function contentHash(paper: Paper): string {
 }
 
 /** What typesetting makes, afresh for every revision. Anything else in out/ (a thesis brief) is left where it is. */
-const OUTPUTS = new Set(['paper.pdf', 'paper-review.pdf', 'paper.tex', 'paper.docx', 'paper.typ', 'refs.bib', 'refs.json', 'manuscript.md', 'signoff.md', 'production-journal.jsonl', 'submission.zip', 'evidence', 'figures', 'analysis', 'simulation'])
+const OUTPUTS = new Set(['paper.pdf', 'paper-review.pdf', 'paper.tex', 'paper.docx', 'paper.typ', 'refs.bib', 'refs.json', 'manuscript.md', 'signoff.md', 'production-journal.jsonl', 'submission.zip', 'evidence', 'figures', 'analysis', 'simulation', 'prisma-checklist.md'])
 
 /**
  * A revision written whole in `next` takes the place of the one in `out` at once, so a download never mixes two
@@ -1637,6 +1638,8 @@ export async function typeset(paper: Paper): Promise<string[]> {
     writeFileSync(join(figures, 'review-flow.typ'), flowSource)
     try { await exec('typst', ['compile', 'review-flow.typ', 'review-flow.png', '--ppi', '600'], figures) } catch (error) { paper.note('typeset', `The literature review's flow figure was not drawn: ${(error as Error).message.slice(0, 200)}`) }
   }
+  // A paper that is the literature review fetches Canary's PRISMA 2020 checklist afresh: its abstract's figures come from it.
+  await refreshChecklist(paper)
   const { markdown, refs, record } = await buildManuscript(paper)
   writeFileSync(join(build, 'manuscript.md'), markdown)
   writeFileSync(join(build, 'refs.json'), JSON.stringify(refs, null, 2))
@@ -1682,6 +1685,8 @@ export async function typeset(paper: Paper): Promise<string[]> {
     mkdirSync(dirname(join(next, file)), { recursive: true })
     copyFileSync(join(build, file), join(next, file))
   }
+  // Its checklist, with where paper.pdf states each entry, read back from the Typst source set exactly as the PDF.
+  if (await completeChecklist(paper, next)) made.push('prisma-checklist.md')
   exportEvidence(paper, productionRecord(paper), next)
   // The analyses of the authors' data, as the code that ran them.
   try { writeAnalysisPackage(paper, join(next, 'analysis')) } catch (error) { paper.note('typeset', `The analysis package was not written: ${(error as Error).message.slice(0, 200)}`) }

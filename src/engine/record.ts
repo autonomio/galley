@@ -92,6 +92,8 @@ export function productionRecord(paper: Paper): Record_ {
     'run.claims_review': active.filter((c) => c.origin === 'review').length,
     // The literature review's own numbers, as Canary reported them.
     ...Object.fromEntries(Object.entries(s.literature?.counts ?? {}).map(([key, value]) => [`lit.${key}`, value])),
+    // A review paper's abstract figures, in Canary's words for its entries of PRISMA 2020 for Abstracts.
+    ...s.literature?.prisma?.numbers,
     // Every simulated number, at the precision its Monte Carlo error supports.
     ...simulationPlaceholders(paper),
     ...softwareNumbers(s.softwareEvaluation),

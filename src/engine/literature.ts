@@ -11,6 +11,7 @@ import { blockText, type PrintedBlock } from './blocks.js'
 import { canaryPort, canaryPython, canaryService, installedCanary, latestCanary, openalexKey, withCanaryLock } from './evidence.js'
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
+import { prismaPart } from './prisma.js'
 import type { Citation, Claim, LiteratureReview, Section, Work } from './types.js'
 
 export const REVIEW_SECTION = 'LR'
@@ -512,20 +513,21 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   const order = (role: string) => role === 'core' ? 0 : 1
   // Each publication with its role. The screening's reasons are its working notes, written for the review, and stay out.
   const rows = [...included].sort((a, b) => order(a.role) - order(b.role)).map((i) => `| ${cite(i.workId)} | ${i.role} |`)
+  // Each part says which PRISMA 2020 entries it answers, for the checklist a review paper ships (prisma.ts).
   return [
     // What the review is, plainly: it screens the records that cover most of its question, so it is not a systematic
     // review in the formal sense, however much the paper rests on it.
-    `The literature review reported in this paper searched OpenAlex on ${lit.searchedOn}. It is a targeted review, not a systematic review in the formal sense: it screened the records that covered most of its question rather than every record its searches found${lit.stopping ? ', and stopped by the rule given below' : ''}. This appendix gives its protocol, how its records were narrowed, every query it ran and every publication it included, so that it can be checked and repeated.`,
-    part('review-question'),
-    `**Source.** OpenAlex: titles, abstracts and indexed full text, limited to publications with an open-access full text.`,
-    part('review-eligibility'),
-    `**Screening, reading and audit.** Records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on. ${auditor(lit).replace(/^\w/, (c) => c.toUpperCase())} audited every finding against those passages.`,
-    part('review-stopping'),
+    prismaPart(paper, ['6:1'], `The literature review reported in this paper searched OpenAlex on ${lit.searchedOn}. It is a targeted review, not a systematic review in the formal sense: it screened the records that covered most of its question rather than every record its searches found${lit.stopping ? ', and stopped by the rule given below' : ''}. This appendix gives its protocol, how its records were narrowed, every query it ran and every publication it included, so that it can be checked and repeated.`),
+    prismaPart(paper, ['4:1'], part('review-question')),
+    prismaPart(paper, ['6:2', '7:2'], `**Source.** OpenAlex: titles, abstracts and indexed full text, limited to publications with an open-access full text.`),
+    prismaPart(paper, ['5:1'], part('review-eligibility')),
+    prismaPart(paper, ['8:1', '8:4', '8:7', '9:1', '9:3'], `**Screening, reading and audit.** Records were chosen for screening by how much of the question each would cover, screened by title and abstract and read in full by one model, which extracted each finding with the verbatim passages it rests on. ${auditor(lit).replace(/^\w/, (c) => c.toUpperCase())} audited every finding against those passages.`),
+    prismaPart(paper, ['8:7'], part('review-stopping')),
     // Each figure and table is referred to by the number it prints with.
     `**How the records were narrowed.** ${flowFigure ? `Figure ${numbers.figure} shows the flow of records, and Table ${numbers.table}` : `Table ${numbers.table}`} gives the count at each stage.`,
-    flowFigure ? `![How the review narrowed its records: ${thousands(c.discovered)} found, ${thousands(c.screened)} screened, ${thousands(c.retrieved)} read in full, ${thousands(c.reviewed)} included.](${flowFigure}){#fig-review-flow width=85%}` : '',
-    `| Stage | Records |\n|:---|---:|\n| Found by the searches | ${thousands(c.discovered)} |\n| Chosen and screened by title and abstract | ${thousands(c.screened)} |\n| Excluded on title and abstract | ${thousands(c.excludedScreening ?? Math.max(0, c.screened - c.retrieved))} |\n| Open-access full texts retrieved and read | ${thousands(c.retrieved)} |\n| Excluded after reading the full text | ${thousands(c.excludedFullText ?? Math.max(0, c.retrieved - c.reviewed))} |\n| Included | ${thousands(c.reviewed)} (${c.core} core, ${c.supporting} supporting) |\n\n: Records at each stage of the review.`,
-    `**The ${lit.protocol.queries.length} queries.**\n\n${lit.protocol.queries.map((q, i) => `${i + 1}. ${q}`).join('\n')}`,
-    rows.length ? `**The ${rows.length} included publications.** Table ${numbers.table + 1} lists them. Core studies answer the question directly; supporting studies inform it.\n\n| Publication | Role |\n|:-----------------------|:---------|\n${rows.join('\n')}\n\n: The publications the review included.` : '',
+    flowFigure ? prismaPart(paper, ['16a:1'], `![How the review narrowed its records: ${thousands(c.discovered)} found, ${thousands(c.screened)} screened, ${thousands(c.retrieved)} read in full, ${thousands(c.reviewed)} included.](${flowFigure}){#fig-review-flow width=85%}`) : '',
+    prismaPart(paper, ['16a:1'], `| Stage | Records |\n|:---|---:|\n| Found by the searches | ${thousands(c.discovered)} |\n| Chosen and screened by title and abstract | ${thousands(c.screened)} |\n| Excluded on title and abstract | ${thousands(c.excludedScreening ?? Math.max(0, c.screened - c.retrieved))} |\n| Open-access full texts retrieved and read | ${thousands(c.retrieved)} |\n| Excluded after reading the full text | ${thousands(c.excludedFullText ?? Math.max(0, c.retrieved - c.reviewed))} |\n| Included | ${thousands(c.reviewed)} (${c.core} core, ${c.supporting} supporting) |\n\n: Records at each stage of the review.`),
+    prismaPart(paper, ['7:1'], `**The ${lit.protocol.queries.length} queries.**\n\n${lit.protocol.queries.map((q, i) => `${i + 1}. ${q}`).join('\n')}`),
+    rows.length ? prismaPart(paper, ['17:1'], `**The ${rows.length} included publications.** Table ${numbers.table + 1} lists them. Core studies answer the question directly; supporting studies inform it.\n\n| Publication | Role |\n|:-----------------------|:---------|\n${rows.join('\n')}\n\n: The publications the review included.`) : '',
   ].filter(Boolean).join('\n\n')
 }

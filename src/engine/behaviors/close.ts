@@ -2,6 +2,7 @@
 // paper against the standard, typeset it, and mark it ready for submission.
 import { breaking } from '../findings.js'
 import type { Paper } from '../paper.js'
+import { keepQuotes, refreshChecklist, reviewAbstract } from '../prisma.js'
 import { BLUEPRINT, HOUSE, placeholderGuide, STYLE } from '../prompts.js'
 import { contentHash, typeset as render } from '../render.js'
 import type { Behavior, Target } from '../scheduler.js'
@@ -244,6 +245,9 @@ export function finalFrame(paper: Paper): Target[] {
       run: async () => {
         const frame = s.frame!
         const limits = limitationsPlace(paper)
+        // A paper that is the literature review writes its abstract to PRISMA 2020 for Abstracts, from Canary's checklist.
+        await refreshChecklist(paper)
+        const review = reviewAbstract(paper)
         const reply = await paper.ask<any>({
           behavior: 'frame', target: 'final', seat: 'author', family: seatFamily(paper, 'author'),
           prompt: `${HOUSE}
@@ -252,18 +256,19 @@ ${STYLE}
 
 The manuscript below has been through review, and its sections changed. Rewrite its frame so it states exactly what the manuscript now states.
 - title: keep the current title ("${frame.title}") unless it no longer fits the text. A reader in the field understands it without reading the paper: it says what the paper finds or provides, in words the field already uses, and a term the paper itself coins appears in it only where the title's own words make it clear. At most 15 words.
-- abstract: 150 to 250 words, one paragraph, no citations. Its opening sentences state the paper's main findings, plainly and with their key numbers, in words a reader in the field knows before reading the paper; then the problem they answer, how they are supported, and what they open. The current abstract below is for reference only: where it does not open with the findings, its opening is rewritten. State only what the manuscript states, plainly: no hedges, limitations or caveats${limits ? ` (those are stated in ${limits})` : ''}, and no remark on how the work was produced or reviewed. ${FRAME_NUMBERS}
-- keywords: 5 to 7.
+- abstract: ${review ? `${review.rule} The current abstract below is for reference only.` : `150 to 250 words, one paragraph, no citations. Its opening sentences state the paper's main findings, plainly and with their key numbers, in words a reader in the field knows before reading the paper; then the problem they answer, how they are supported, and what they open. The current abstract below is for reference only: where it does not open with the findings, its opening is rewritten. State only what the manuscript states, plainly: no hedges, limitations or caveats${limits ? ` (those are stated in ${limits})` : ''}, and no remark on how the work was produced or reviewed. ${FRAME_NUMBERS}`}
+- keywords: 5 to 7.${review ? `\n- items: ${review.items}` : ''}
 
-${placeholderGuide()}
+${placeholderGuide()}${review ? `\n\n${review.record}` : ''}
 
 Current abstract, for reference: ${frame.abstract}
 
 MANUSCRIPT:
 ${manuscriptBlock(paper, false)}`,
-          schema: obj({ title: str(), abstract: str(), keywords: arr(str()) }),
+          schema: obj({ title: str(), abstract: str(), keywords: arr(str()), ...(review ? { items: review.schema } : {}) }),
         })
         s.frame = { ...frame, title: reply.title || frame.title, abstract: reply.abstract || frame.abstract, keywords: reply.keywords?.length ? reply.keywords : frame.keywords }
+        if (review && reply.abstract) keepQuotes(paper, reply.items)
         paper.save()
       },
       // An improvement pass: if it cannot run, the first frame stands.
