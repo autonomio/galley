@@ -2,7 +2,7 @@
 // it cost. Manuscripts state these numbers as placeholders, filled in wherever
 // the text is shown (to referees, to the author, in the typeset paper), so
 // they are always the run's own.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import type { Paper } from './paper.js'
 import { resolved } from './findings.js'
 import { simulationPlaceholders } from './simulations.js'
@@ -13,10 +13,39 @@ export interface Record_ {
   [key: string]: string | number
 }
 
+/** A model call as the journal records it: when it answered, the behavior that asked, the seat it asked, and the model and effort that answered. */
+export interface Call {
+  at: string
+  behavior: string
+  target: string
+  seat: string
+  family: Family
+  model: string
+  effort: string
+}
+
+function journalEvents(paper: Paper): any[] {
+  const lines = existsSync(paper.path('journal.jsonl')) ? readFileSync(paper.path('journal.jsonl'), 'utf8').split('\n').filter(Boolean) : []
+  return lines.map((line) => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
+}
+
+// The journal only grows, so its calls are read again only once it has: every comment in the editor names its model.
+const read = new WeakMap<Paper, { size: number; calls: Call[] }>()
+
+/** Every model call the run made, replays included: the cache is keyed by model and effort, so a replay names the model that answered. */
+export function modelCalls(paper: Paper): Call[] {
+  const path = paper.path('journal.jsonl')
+  const size = existsSync(path) ? statSync(path).size : 0
+  const known = read.get(paper)
+  if (known?.size === size) return known.calls
+  const calls = journalEvents(paper).filter((e) => e.event === 'call')
+  read.set(paper, { size, calls })
+  return calls
+}
+
 /** The production record, from the journal: what ran, who answered, what it cost. */
 export function productionRecord(paper: Paper): Record_ {
-  const lines = existsSync(paper.path('journal.jsonl')) ? readFileSync(paper.path('journal.jsonl'), 'utf8').split('\n').filter(Boolean) : []
-  const events = lines.map((line) => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean) as any[]
+  const events = journalEvents(paper)
   const calls = events.filter((e) => e.event === 'call' && !e.cached)
   const byFamily = (f: Family) => calls.filter((e) => e.family === f).length
   const sum = (field: 'input' | 'output') => calls.reduce((n, e) => n + (e.usage?.[field] || 0), 0)
@@ -46,7 +75,8 @@ export function productionRecord(paper: Paper): Record_ {
     'run.findings': s.findings.length,
     'run.findings_material': material.length,
     'run.findings_resolved': material.filter(resolved).length,
-    'run.findings_adjudicated': s.findings.filter((f) => f.status === 'adjudicated').length,
+    // A finding adjudication could not settle is marked adjudicated too, but the author's fallback settled it, not adjudication.
+    'run.findings_adjudicated': s.findings.filter((f) => f.status === 'adjudicated' && !f.adjudication?.fallback).length,
     // How each material finding was settled; together they account for every one.
     'run.findings_fixed': material.filter((f) => agreed(f, 'fixed')).length,
     'run.findings_rebutted': material.filter((f) => agreed(f, 'rebutted')).length,

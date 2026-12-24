@@ -2,8 +2,8 @@
 // reading asks (is this breaking?), the model that confirms a finding before
 // anything is changed for it, and when a referee finding counts as settled, for
 // the review loop and for the production record alike.
-import { lightName } from './config.js'
 import { adjudicationAssignment, modelForPlace, modelSpec, type CatalogModel, type Place } from './model-catalog.js'
+import { modelName } from './literature.js'
 import type { Paper } from './paper.js'
 import { HOUSE } from './prompts.js'
 import { arr, bool, int, obj, str } from './schema.js'
@@ -69,7 +69,7 @@ export async function confirmBreaking<T extends Claimed>(paper: Paper, at: { beh
   if (!found.length) return found
   const what = at.paper ?? 'the finished paper'
   const listed = (items: { d: T; reason?: string }[]) => items.map(({ d, reason }) => `"${clip(d.quote)}": ${clip(d.problem)}${reason ? ` (${clip(reason)})` : ''}`).join('; ')
-  const finder = lightName(paper.modelFor(at.finder))
+  const finder = modelName(paper.modelFor(at.finder).model)
   const by = confirmerOf(paper, at.finder)
   if (!by) {
     paper.note(at.behavior, `${finder} reported these, and no model other than it and the author's was available to confirm them, so each stands unconfirmed: ${listed(found.map((d) => ({ d })))}`)
@@ -92,7 +92,7 @@ ${found.map((d, i) => `${i + 1}. [${d.category ? `${d.category}, ${CATEGORIES[d.
   const verdicts = new Map<number, { holds: boolean; reason: string }>((reply.verdicts ?? []).map((v: any) => [Number(v.n), { holds: v.holds === true, reason: String(v.reason ?? '') }]))
   const judged = found.map((d, i) => ({ d, holds: !!verdicts.get(i + 1)?.holds, reason: verdicts.get(i + 1)?.reason || 'not judged' }))
   const dropped = judged.filter((x) => !x.holds)
-  if (dropped.length) paper.note(at.behavior, `${lightName(paper.modelFor(by))} did not confirm these, of what ${finder} reported, so each was dropped and nothing was changed for it: ${listed(dropped)}`)
+  if (dropped.length) paper.note(at.behavior, `${modelName(paper.modelFor(by).model)} did not confirm these, of what ${finder} reported, so each was dropped and nothing was changed for it: ${listed(dropped)}`)
   return judged.filter((x) => x.holds).map((x) => x.d)
 }
 

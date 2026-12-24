@@ -175,8 +175,19 @@ export async function awaitReview(key: string, onPoll: (covered: number | null) 
 
 const tidy = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-/** gpt-6.1-sol as a reader expects it: GPT-6.1 Sol. */
-export const modelName = (id = '') => id.split('-').map((part, i) => i === 0 ? part.toUpperCase() : /^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)).join(' ').replace(/^(\w+) (\d[\d.]*)/, '$1-$2')
+/**
+ * A model id as a reader expects it: gpt-6.1-sol is GPT-6.1 Sol, claude-opus-5-5 is Claude Opus 5.5, and
+ * gemini-4-carbon-high is Gemini 4 Carbon, since a Gemini id ends in its effort, which is not part of its name.
+ */
+export function modelName(id = ''): string {
+  const words: string[] = []
+  for (const part of id.replace(/^(gemini-.+)-(?:low|medium|high|xhigh|max)$/, '$1').split('-')) {
+    // A version written in parts is one number: Opus 5.5, not Opus 5 5.
+    if (/^\d{1,2}$/.test(part) && /^\d+$/.test(words.at(-1) ?? '')) words[words.length - 1] += `.${part}`
+    else words.push(part === 'gpt' ? 'GPT' : part.charAt(0).toUpperCase() + part.slice(1))
+  }
+  return words.join(' ').replace(/^GPT (\d)/, 'GPT-$1')
+}
 
 /** A passage short enough to read in a prompt and a ledger: the quote's opening, cut at a word. */
 export function excerpt(quote: string, max = 500): string {
