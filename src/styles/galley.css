@@ -33,6 +33,8 @@
   border-bottom: var(--galley-line-hair) solid var(--galley-line);
   background: var(--galley-canvas);
   transition: border-color var(--galley-dur-feedback) ease-out;
+  /* How the row's controls fit follows the row's own room, not the window's (the narrow rule at the end). */
+  container: galley-bar / inline-size;
 }
 .galley-bar-left { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
 /* The title gives way before the actions: it has only the room left over, so a full row shortens it rather than running the actions into it. */
@@ -697,10 +699,16 @@
 
 @media (max-width: 600px) {
   .galley-bar { padding: var(--galley-sp-1) var(--galley-sp-2); gap: var(--galley-sp-1); }
-  /* One row still: the actions scroll sideways in their own room, the title gives way first. */
+  .galley-main { padding: 0 var(--galley-sp-3); }
+}
+
+/* One row still: the actions scroll sideways in their own room, the title
+   gives way first. Measured by the row itself, so an editor in a narrow
+   pane of a wide window gets this row too; by the window, the host's
+   controls and the toolbar ran under the document picker there. */
+@container galley-bar (max-width: 600px) {
   .galley-bar-left { flex: 1 1 auto; min-width: calc(var(--galley-size-button) * 3); overflow-x: auto; scrollbar-width: none; }
   .galley-bar-left::-webkit-scrollbar { display: none; }
   .galley-bar-right { flex: 0 1 auto; }
-  .galley-main { padding: 0 var(--galley-sp-3); }
-  .galley-picker-trigger { max-width: 32vw; }
+  .galley-picker-trigger { max-width: 32cqi; }
 }
