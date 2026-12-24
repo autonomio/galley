@@ -40,7 +40,9 @@ Return question.`,
         }
         const lit = s.literature
         if (!lit.key) {
-          lit.key = await submitReview(lit.question, `galley: ${s.plan?.workingTitle || s.slug}`)
+          const { key, note } = await submitReview(lit.question, `galley: ${s.plan?.workingTitle || s.slug}`)
+          if (note) paper.note('literature-review', note, true)
+          lit.key = key
           lit.submittedAt = now()
           paper.journal({ event: 'literature_submitted', key: lit.key, question: lit.question })
           paper.say(`… literature-review: Canary run ${lit.key} started: ${lit.question}`)

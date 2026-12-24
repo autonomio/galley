@@ -21,7 +21,7 @@ import { LADDER } from './behaviors/index.js'
 import { answerChoice } from './behaviors/truth.js'
 import { isSoftwareRole, SOFTWARE_ROLE_HINT, SOFTWARE_SUBJECT_HINT, softwareSubject } from '../core/software-subject.js'
 import { defaultConfig, FAMILIES, familiesOn, FAMILY_NAMES } from './config.js'
-import { budgetLine, canaryPython, canarySearch, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
+import { budgetLine, canaryPython, canarySearch, latestCanary, openalexBudget, openalexKeyed, SEARCH_CREDITS } from './evidence.js'
 import { activeModelFamilies, catalogRevision, modelForPlace, modelSpec, providerNames, readModelCatalog, resolveRouting, restrictRouting, SLOTS, type ModelRouting, type Place } from './model-catalog.js'
 import { codexBin, resetHintMs, testModel } from './models.js'
 import { readPaperDefaults } from './settings.js'
@@ -276,7 +276,12 @@ async function doctor(): Promise<void> {
   await check('codex binary', async () => `${codexBin()} (${execFileSync(codexBin(), ['--version']).toString().trim()})`)
   await check('pandoc', async () => execFileSync('pandoc', ['--version']).toString().split('\n')[0])
   await check('typst', async () => execFileSync('typst', ['--version']).toString().trim())
-  await check('canary runtime', async () => existsSync(canaryPython()) ? canaryPython() : Promise.reject(new Error('not installed')))
+  // Canary is brought to the tip of its main here, as before every use, so a fresh setup installs it rather than failing.
+  await check('canary runtime', async () => {
+    const commit = await latestCanary()
+    if (!existsSync(canaryPython())) throw new Error('not installed')
+    return `${canaryPython()}${commit ? ` at ${commit.slice(0, 7)}` : ''}`
+  })
   await check('openalex budget', async () => {
     if (openalexKeyed()) return 'API key configured'
     const budget = await openalexBudget()

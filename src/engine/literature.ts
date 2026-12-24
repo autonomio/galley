@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { blockText, type PrintedBlock } from './blocks.js'
-import { canaryBusy, canaryPort, canaryPython, installedCanary, latestCanary, openalexKey } from './evidence.js'
+import { canaryPort, canaryPython, canaryService, installedCanary, latestCanary, openalexKey, withCanaryLock } from './evidence.js'
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
 import type { Citation, Claim, LiteratureReview, Section, Work } from './types.js'
@@ -42,39 +42,62 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
   return data
 }
 
-async function answering(): Promise<boolean> {
-  try { await fetch(`http://127.0.0.1:${canaryPort()}/api/runs/galley-ping`, { signal: AbortSignal.timeout(10_000) }); return true } catch { return false }
-}
+/** Whether Canary's own service answers on its port. */
+const answering = async () => Array.isArray(await canaryService())
 
-/** The service galley started last, and the commit of Canary it runs. */
-const served = () => join(homedir(), '.galley', 'canary-service.json')
-function servedBy(): { pid: number; commit: string } | null {
+/** The record of the service galley started on Canary's port, one per port, and the commit of Canary it runs. */
+const served = () => join(homedir(), '.galley', `canary-service-${canaryPort()}.json`)
+function record(): { pid: number; commit: string } | null {
   try {
     const { pid, commit } = JSON.parse(readFileSync(served(), 'utf8'))
-    process.kill(pid, 0)
-    return { pid, commit: String(commit) }
+    return { pid: Number(pid), commit: String(commit) }
+  } catch { return null }
+}
+/** The service galley started on Canary's port, while it still runs. */
+function servedBy(): { pid: number; commit: string } | null {
+  const started = record()
+  try {
+    if (started) process.kill(started.pid, 0)
+    return started
   } catch { return null }
 }
 
 /**
  * Canary's local service, on the tip of Canary's main: Canary is brought there
  * first, a service still running an older copy is restarted once no review runs
- * on it, and one is started if none is running.
+ * on it, and one is started if none is running. Returns what the person should
+ * know about the service, or ''.
  */
-export async function ensureCanary(): Promise<void> {
-  const commit = await latestCanary()
-  if (commit && await answering() && servedBy()?.commit !== commit && !(await canaryBusy())) await stopCanary()
-  await startCanary(commit)
+export async function ensureCanary(): Promise<string> {
+  const latest = await latestCanary()
+  return withCanaryLock(() => serve(latest))
 }
 
-/** Stops the service on Canary's port, so that it starts again on the installed copy. */
-async function stopCanary(): Promise<void> {
+/** The service on the copy installed now: another process may have upgraded Canary since `latest` was returned. */
+async function serve(latest: string): Promise<string> {
+  const commit = latest && installedCanary()
+  const service = await canaryService()
+  if (commit && Array.isArray(service) && servedBy()?.commit !== commit && !service.some((run: any) => run?.live) && !(await stopCanary())) {
+    return `Canary's service on port ${canaryPort()} may run an older copy of Canary, and galley cannot stop it: it did not start it, and lsof cannot find it. The review runs on that copy; restart the service to bring it to the tip of Canary's main.`
+  }
+  await startCanary(commit)
+  return ''
+}
+
+/**
+ * Stops Canary's service on its port, so that it starts again on the installed copy. Only called once Canary itself has
+ * answered there, so whatever listens on the port is its service. False when no process can be found to stop: without
+ * lsof, a service galley did not start is left running rather than failing the review.
+ */
+async function stopCanary(): Promise<boolean> {
   const listening = await new Promise<number[]>((resolve) => execFile('lsof', ['-t', `-iTCP:${canaryPort()}`, '-sTCP:LISTEN'], (error, out) => resolve(error ? [] : out.split('\n').map(Number).filter(Boolean))))
-  for (const pid of listening.length ? listening : [servedBy()?.pid ?? 0].filter(Boolean)) {
+  const pids = listening.length ? listening : [servedBy()?.pid ?? 0].filter(Boolean)
+  if (!pids.length) return false
+  for (const pid of pids) {
     try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
   }
   for (let i = 0; i < 15; i++) {
-    if (!(await answering())) return
+    if (!(await answering())) return true
     await sleep(1000)
   }
   throw new Error(`Canary's service on port ${canaryPort()} runs an older copy of Canary and did not stop`)
@@ -82,7 +105,10 @@ async function stopCanary(): Promise<void> {
 
 /** Starts Canary's service if it is not running, with the OpenAlex key when there is one, and records the commit it runs. */
 async function startCanary(commit: string): Promise<void> {
-  if (await answering()) return
+  const service = await canaryService()
+  if (Array.isArray(service)) return
+  // Another program on the port is never stopped, and Canary cannot start beside it; nor beside one that cannot be told.
+  if (service !== 'none') throw new Error(`Canary's port ${canaryPort()} is held by a program that does not answer as Canary's service; set CANARY_RUNS_PORT to a free port`)
   const key = openalexKey()
   const child = spawn(canaryPython(), ['-m', 'canary.cli', 'runs', 'serve', '--port', String(canaryPort())], { detached: true, stdio: 'ignore', env: key ? { ...process.env, OPENALEX_API_KEY: key } : process.env })
   child.unref()
@@ -99,11 +125,18 @@ async function startCanary(commit: string): Promise<void> {
   throw new Error(`Canary's service did not start on port ${canaryPort()}`)
 }
 
-export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS): Promise<string> {
-  await ensureCanary()
-  const started = await call('/api/runs', { method: 'POST', body: JSON.stringify({ yaml: declaration(question, targetPapers), name, brief: question }) })
-  if (!started?.key) throw new Error('Canary did not return a run key')
-  return String(started.key)
+/**
+ * A review submitted to Canary's service as ensureCanary leaves it, while no other galley process changes Canary: its
+ * run key, and what the person should know about the service, or ''.
+ */
+export async function submitReview(question: string, name: string, targetPapers = TARGET_PAPERS): Promise<{ key: string; note: string }> {
+  const latest = await latestCanary()
+  return withCanaryLock(async () => {
+    const note = await serve(latest)
+    const started = await call('/api/runs', { method: 'POST', body: JSON.stringify({ yaml: declaration(question, targetPapers), name, brief: question }) })
+    if (!started?.key) throw new Error('Canary did not return a run key')
+    return { key: String(started.key), note }
+  })
 }
 
 /**
@@ -131,8 +164,10 @@ export async function awaitReview(key: string, onPoll: (covered: number | null) 
       if (run.ended) return { status: run.status, answered: run.answered }
     } catch (error) {
       if (++errors > 30) throw error
-      // The review runs on the installed copy, so the service comes back on that copy, never an upgrade.
-      await startCanary(installedCanary()).catch(() => {})
+      // The service comes back only on the copy galley's record says it ran, while that is still the copy installed: a
+      // review that started on a service galley did not start, or on an older copy, never finds other code under it.
+      const ran = record()?.commit
+      if (ran && ran === installedCanary()) await withCanaryLock(() => startCanary(ran)).catch(() => {})
     }
     await sleep(60_000)
   }
