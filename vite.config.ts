@@ -230,8 +230,12 @@ function papersPlugin(): Plugin {
             execFile(process.execPath, [cli, 'world-model', zip, '--out', join(uploads, `${token}.json`), ...(name ? ['--name', name] : [])], { timeout: 900_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
               rmSync(zip, { force: true })
               if (error) { res.statusCode = 422; res.end(String(stderr || error.message).split('\n').filter(Boolean).at(-1) ?? 'the world model could not be read'); return }
+              // What the engine printed is read here, in a callback no request handler guards: output that is not JSON is
+              // answered, never thrown.
+              let read: Record<string, unknown>
+              try { read = JSON.parse(stdout) } catch { res.statusCode = 500; res.end('the world model could not be read'); return }
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ token, ...JSON.parse(stdout) }))
+              res.end(JSON.stringify({ token, ...read }))
             })
           })
           return
@@ -290,7 +294,8 @@ function papersPlugin(): Plugin {
               // An answer the engine refuses is answered too: a throw here, after the request, would take the server down.
               let out: string
               try { out = execFileSync(process.execPath, [cli, 'choose', paperDir, String(claimId), answer]).toString() } catch { res.statusCode = 500; res.end('the choice could not be recorded'); return }
-              const state = JSON.parse(readFileSync(statePath, 'utf8'))
+              let state: { choices?: Record<string, { answered?: unknown }> }
+              try { state = JSON.parse(readFileSync(statePath, 'utf8')) } catch { res.statusCode = 500; res.end('the paper could not be read after the choice'); return }
               const open = Object.values(state.choices ?? {}).filter((c: any) => !c.answered).length
               let running = false
               try { process.kill(JSON.parse(readFileSync(join(paperDir, 'progress.json'), 'utf8')).pid, 0); running = true } catch { /* not running */ }
