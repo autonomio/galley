@@ -147,9 +147,17 @@ interface DragSource {
   endLine: HTMLElement
   startOffset: number
   endOffset: number
+  /** The source picked up, markers included. */
+  text: string
 }
 
 type BoundaryDelete = false | 'moved' | 'edited'
+
+/** A place in the document: a line, and an offset into its source. */
+interface SourcePoint {
+  line: number
+  offset: number
+}
 
 // Wrap `s` in `**…**`, keeping any whitespace at its edges OUTSIDE the
 // markers. CommonMark's flanking rules say a `**` run preceded by
@@ -162,6 +170,32 @@ export function wrapBoldPreservingEdgeSpace(s: string): string {
   const trail = /\s*$/.exec(s.slice(lead.length))![0]
   const core = s.slice(lead.length, s.length - trail.length)
   return core ? `${lead}**${core}**${trail}` : s
+}
+
+let graphemes: Intl.Segmenter | null = null
+
+// How many UTF-16 code units the first character a reader sees in `text`
+// takes: an emoji, or a letter with a combining mark, is more than one.
+export function firstGraphemeLength(text: string): number {
+  if (!text) return 0
+  if (typeof Intl.Segmenter !== 'function') return String.fromCodePoint(text.codePointAt(0)!).length
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  for (const { segment } of graphemes.segment(text)) return segment.length
+  return 0
+}
+
+// Where `offset` into a line's old text is in its new text, for a line
+// changed elsewhere: before the change it stays, after it it moves with the
+// text, and inside the change it goes to where the change starts.
+export function shiftOffset(before: string, after: string, offset: number): number {
+  const most = Math.min(before.length, after.length)
+  let head = 0
+  while (head < most && before[head] === after[head]) head++
+  let tail = 0
+  while (tail < most - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++
+  if (offset <= head) return offset
+  if (offset >= before.length - tail) return offset + after.length - before.length
+  return head
 }
 
 export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}): Surface {
@@ -207,10 +241,10 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
   function patchText(text: string, measure = false): TextPatch {
     const next = text === '' ? [''] : text.split('\n')
     const old = Array.from(docEl.children) as HTMLElement[]
-    const hunks = lineHunks(old.map((line) => line.textContent || ''), next)
+    const before = old.map((line) => line.textContent || '')
+    const hunks = lineHunks(before, next)
     if (!hunks.length) return { changed: false, inserted: [], revised: [], removed: [], map: (line) => line }
-    const caret = document.activeElement === docEl ? caretSourcePosition() : null
-    const caretEl = caret ? old[caret.line] ?? null : null
+    const ends = document.activeElement === docEl ? selectionEnds() : null
     const map = new Int32Array(old.length)
     const els: (HTMLElement | null)[] = new Array(next.length).fill(null)
     const revised: TextPatch['revised'] = []
@@ -244,7 +278,26 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     }
     keep(old.length)
 
-    const caretLine = caret ? Math.min(map[caret.line], next.length - 1) : -1
+    // Where each end of the writer's selection goes: with its line, moved
+    // along a change to that line's text. A line the diff counts as gone
+    // that comes back unchanged elsewhere (a paragraph moved, A/B/C → A/C/B)
+    // takes the selection with it; left to the line now in its place, the
+    // writer's next keystroke edited another paragraph. A blank line has
+    // nothing to be followed by.
+    const follow = ({ line, offset }: SourcePoint): SourcePoint => {
+      const k = Math.min(map[line], next.length - 1)
+      if (els[k] === old[line]) return { line: k, offset: shiftOffset(before[line], next[k], offset) }
+      let moved = -1
+      if (before[line].trim()) {
+        for (let n = 0; n < next.length; n++) {
+          if (els[n] === null && next[n] === before[line] && (moved < 0 || Math.abs(n - k) < Math.abs(moved - k))) moved = n
+        }
+      }
+      return moved >= 0 ? { line: moved, offset } : { line: k, offset: Math.min(offset, next[k].length) }
+    }
+    const to = ends ? { anchor: follow(ends.anchor), focus: follow(ends.focus) } : null
+
+    const caretLine = to ? to.anchor.line : -1
     const kinds = classifyLines(next, caretLine)
     const redrawn = new Set(revised.map((r) => r.line))
     const inserted: TextPatch['inserted'] = []
@@ -271,10 +324,11 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     for (const run of removed) run.next = els[run.index] ?? null
     applyTableLayout(docEl)
     updateEmptyState()
-    // A caret on a line that was redrawn or removed goes back to that line's place.
-    if (caret && caretEl && (redrawn.has(caretEl) || !caretEl.isConnected)) {
-      const line = docEl.children[caretLine] as HTMLElement | undefined
-      if (line) setCursorOffsetInLine(line, Math.min(caret.offset, (line.textContent || '').length))
+    // A selection with an end on a line that was redrawn, moved or removed
+    // goes back onto its text, both ends: the redraw dropped such an end to
+    // its line's start, which cut the selection short or collapsed it.
+    if (ends && to && [ends.anchor, ends.focus].some(({ line }) => redrawn.has(old[line]) || !old[line].isConnected)) {
+      restoreSelection(to.anchor, to.focus)
     }
     return {
       changed: true,
@@ -348,6 +402,32 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     return { line: idx, offset: offsetInLineFor(line, range.startContainer, range.startOffset) }
   }
 
+  // Both ends of the selection inside the document, in source coordinates.
+  function selectionEnds(): { anchor: SourcePoint, focus: SourcePoint } | null {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null
+    const point = (node: Node, offset: number): SourcePoint | null => {
+      const line = lineElOf(node)
+      if (!line || line.parentElement !== docEl) return null
+      return { line: Array.prototype.indexOf.call(docEl.children, line), offset: offsetInLineFor(line, node, offset) }
+    }
+    const anchor = point(sel.anchorNode, sel.anchorOffset)
+    const focus = point(sel.focusNode, sel.focusOffset)
+    return anchor && focus ? { anchor, focus } : null
+  }
+
+  // Select from `anchor` to `focus`; where they meet, a caret placed by the
+  // marker rules of setCursorOffsetInLine.
+  function restoreSelection(anchor: SourcePoint, focus: SourcePoint): void {
+    const a = docEl.children[anchor.line] as HTMLElement | undefined
+    const f = docEl.children[focus.line] as HTMLElement | undefined
+    if (!a || !f) return
+    if (a === f && anchor.offset === focus.offset) { setCursorOffsetInLine(a, anchor.offset); return }
+    const s = textNodeAtOffset(a, anchor.offset) ?? { node: a, offset: 0 }
+    const e = textNodeAtOffset(f, focus.offset) ?? { node: f, offset: 0 }
+    try { window.getSelection()?.setBaseAndExtent(s.node, s.offset, e.node, e.offset) } catch { /* leave the selection */ }
+  }
+
   function captureHistoryEntry(): HistoryEntry {
     const pos = caretSourcePosition()
     return { text: serializeDoc(), line: pos?.line ?? 0, offset: pos?.offset ?? 0 }
@@ -368,9 +448,13 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
 
   // Called from beforeinput — snapshots the document as it stands *before*
   // the edit lands, so one undo restores it. Cheap when a batch is already
-  // open (the common case while typing a word).
-  function noteHistoryPre(): void {
-    if (historySuppress || historyBatchOpen) return
+  // open (the common case while typing a word). A structural edit (`fresh`:
+  // Enter, a delete, a paste) starts a step of its own; folded into the
+  // typing still open before it, one undo took that typing away too.
+  function noteHistoryPre(fresh = false): void {
+    if (historySuppress) return
+    if (fresh && historyBatchOpen) closeHistoryBatch()
+    if (historyBatchOpen) return
     historyPre = captureHistoryEntry()
   }
 
@@ -497,14 +581,21 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
 
     // Walk the caret's source offset back into (line, offset). Rebuilds
     // mutate line elements in place, so `built` references stay valid.
-    let remaining = caretOffset
-    let idx = 0
-    while (idx < parts.length - 1 && remaining > parts[idx].length) {
-      remaining -= parts[idx].length + 1
-      idx++
+    const at = offsetAcross(parts, caretOffset)
+    const target = built[at.index]
+    if (target) setCursorOffsetInLine(target, Math.max(0, Math.min(at.offset, (target.textContent || '').length)))
+  }
+
+  // Where a source offset into text that is now several lines falls: the
+  // line, and the offset into it.
+  function offsetAcross(parts: string[], offset: number): { index: number, offset: number } {
+    let remaining = offset
+    let index = 0
+    while (index < parts.length - 1 && remaining > parts[index].length) {
+      remaining -= parts[index].length + 1
+      index++
     }
-    const target = built[idx]
-    if (target) setCursorOffsetInLine(target, Math.max(0, Math.min(remaining, (target.textContent || '').length)))
+    return { index, offset: remaining }
   }
 
   // Join `line` onto the line above it. The surviving line keeps its own
@@ -609,8 +700,26 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
         else if (!el.classList.contains(LINE)) docEl.replaceChild(buildLineEl(el.textContent || '', 'body'), node)
       }
     }
-    const lines = Array.from(docEl.children) as HTMLElement[]
-    const texts = lines.map((l) => l.textContent || '')
+    let lines = Array.from(docEl.children) as HTMLElement[]
+    let texts = lines.map((l) => l.textContent || '')
+    // A line holds one line of source. A line break the browser writes into
+    // a line (Shift+Enter under white-space: pre-wrap puts a "\n" in its
+    // text) was saved as two lines but drawn as one, so the second half kept
+    // the first half's kind until a reload. Split it here, caret kept.
+    if (texts.some((t) => t.includes('\n'))) {
+      lines.forEach((line, i) => {
+        if (!texts[i].includes('\n')) return
+        const caret = getCursorOffsetInLine(line)
+        const parts = texts[i].split('\n')
+        const built = parts.map((part) => buildLineEl(part, 'body'))
+        line.replaceWith(...built)
+        if (caret === null) return
+        const at = offsetAcross(parts, caret)
+        setCursorOffsetInLine(built[at.index], at.offset)
+      })
+      lines = Array.from(docEl.children) as HTMLElement[]
+      texts = lines.map((l) => l.textContent || '')
+    }
     // The line holding the caret gets two things no other line does:
     // classifyLines returns it as `source` if it would otherwise be markup
     // from end to end, and buildLineEl shows the source of any link on it.
@@ -724,6 +833,21 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
       return
     }
 
+    // Bold over several lines bolds each line's part on its own, as it does
+    // on one line: emphasis cannot run across a line break, and the
+    // browser's replacement of a multi-line selection dropped the hidden
+    // markers of the text it joined.
+    const startLine = lineElOf(range.startContainer)
+    const endLine = lineElOf(range.endContainer)
+    if (startLine && endLine && startLine !== endLine && startLine.parentElement === docEl && endLine.parentElement === docEl) {
+      const from = offsetInLineFor(startLine, range.startContainer, range.startOffset)
+      const to = offsetInLineFor(endLine, range.endContainer, range.endOffset)
+      recordHistoryPoint()
+      replaceSourceRange(startLine, from, endLine, to, boldedLines(startLine, from, endLine, to))
+      changed()
+      return
+    }
+
     asOneStep(() => {
       if (range.collapsed) {
         document.execCommand('insertText', false, '****')
@@ -747,6 +871,44 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     recordHistoryPoint()
     historySuppress = true
     try { run() } finally { historySuppress = false }
+  }
+
+  // The source from (startLine, from) to (endLine, to), each line's visible
+  // part in a bold run of its own, as Bold makes of a selection on one line.
+  // Block markers stay outside the run; lines that hold no prose (table
+  // rows, code, fences) are left as they are.
+  function boldedLines(startLine: HTMLElement, from: number, endLine: HTMLElement, to: number): string {
+    const out: string[] = []
+    for (let line: HTMLElement | null = startLine; line; line = line.nextElementSibling as HTMLElement | null) {
+      const text = line.textContent || ''
+      const start = line === startLine ? from : 0
+      const end = line === endLine ? to : text.length
+      const kind = kindOf(line)
+      if (kind === 'body' || hasStrippableMarker(kind)) {
+        const marker = Math.max(start, Math.min(end, blockMarkerLength(kind, text)))
+        out.push(text.slice(start, marker) + wrapBoldPreservingEdgeSpace(visibleText(line, marker, end)))
+      } else {
+        out.push(text.slice(start, end))
+      }
+      if (line === endLine) break
+    }
+    return out.join('\n')
+  }
+
+  // What the writer sees of [from, to) in a line: its source without the
+  // hidden markers, as a selection's toString() gives it on one line.
+  function visibleText(line: HTMLElement, from: number, to: number): string {
+    let out = ''
+    let acc = 0
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent || ''
+      const s = Math.max(from, acc)
+      const e = Math.min(to, acc + text.length)
+      if (e > s && !isMarker(node.parentNode)) out += text.slice(s - acc, e - acc)
+      acc += text.length
+    }
+    return out
   }
 
   // ── Table editing ─────────────────────────────────────────────────
@@ -824,7 +986,10 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
 
   // Tab / Shift+Tab walk the cells. Inside a table the key never reaches
   // the browser's focus handling — losing the caret to the next control
-  // mid-table would be far worse than a swallowed Tab.
+  // mid-table would be far worse than a swallowed Tab. The way out stays
+  // open: Shift+Tab from the table's first cell leaves it, and after Escape
+  // the next Tab leaves (keydown), or a document that is only a table would
+  // hold the keyboard's focus for good.
   function handleTableTab(back: boolean): boolean {
     const range = selectionIn(docEl)
     if (!range) return false
@@ -843,7 +1008,8 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     if (back) {
       if (index > 0) { placeCaretInTableCell(line, index - 1, 'end'); return true }
       const prev = prevTableRowLine(line)
-      if (prev) placeCaretInTableCell(prev, tableCellSpans(prev.textContent || '').length - 1, 'end')
+      if (!prev) return false
+      placeCaretInTableCell(prev, tableCellSpans(prev.textContent || '').length - 1, 'end')
       return true
     }
     if (index < spans.length - 1) { placeCaretInTableCell(line, index + 1, 'end'); return true }
@@ -1026,6 +1192,10 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
   }
 
   let dragSource: DragSource | null = null
+  // An IME composition is under way (compositionstart to compositionend).
+  let composing = false
+  // Escape was pressed: the next Tab leaves a table instead of walking it.
+  let tabLeaves = false
 
   listen(docEl, 'beforeinput', (e: InputEvent) => {
     const t = e.inputType
@@ -1038,25 +1208,26 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     }
 
     // Snapshot the pre-edit document for undo before anything mutates.
-    noteHistoryPre()
+    // Typing coalesces; anything else is a step of its own.
+    noteHistoryPre(!(t === 'insertText' || t === 'insertCompositionText'))
 
     // Any edit that crosses a line boundary has to be done in source
     // coordinates — see replaceSourceRange for why.
-    const isDelete = t === 'deleteContentBackward' || t === 'deleteContentForward'
-      || t === 'deleteByCut' || t === 'deleteByDrag'
-      || t === 'deleteWordBackward' || t === 'deleteWordForward'
+    const isDelete = t.startsWith('delete')
     const isPlainInsert = t === 'insertText' || t === 'insertReplacementText'
       || t === 'insertFromPaste' || t === 'insertFromDrop'
     // Enter over a multi-line selection both deletes across a boundary and
     // splits a line; the native path re-serialises the moved paragraph
-    // without the hidden markers.
+    // without the hidden markers. A line break (Shift+Enter) always makes
+    // two lines here: left to the browser it writes a "\n" into the line's
+    // text, saved as two lines and drawn as one.
     const isBreak = t === 'insertParagraph' || t === 'insertLineBreak'
     if (isDelete || isPlainInsert || isBreak) {
       const range = selectionIn(docEl)
       if (range) {
         const startLine = lineElOf(range.startContainer)
         const endLine = lineElOf(range.endContainer)
-        if (startLine && endLine && startLine !== endLine) {
+        if (startLine && endLine && (startLine !== endLine || t === 'insertLineBreak')) {
           const insert = isDelete ? ''
             : isBreak ? '\n'
             : (e.dataTransfer?.getData('text/plain') ?? e.data ?? '')
@@ -1075,8 +1246,14 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
 
     // Collapsed caret on a line boundary. Backward at the start of a line
     // strips its block marker if it has one, else joins it onto the line
-    // above; forward at the end of a line pulls the next line up.
-    if (t === 'deleteContentBackward' || t === 'deleteContentForward') {
+    // above; forward at the end of a line pulls the next line up. A word or
+    // a line deleted from there (⌥⌫, ⌘⌫, ⌥⌦) reaches the same boundary, and
+    // the browser's own join of the two lines drops the hidden markers.
+    const backward = t === 'deleteContentBackward' || t === 'deleteWordBackward'
+      || t === 'deleteSoftLineBackward' || t === 'deleteHardLineBackward'
+    const forward = t === 'deleteContentForward' || t === 'deleteWordForward'
+      || t === 'deleteSoftLineForward' || t === 'deleteHardLineForward'
+    if (backward || forward) {
       const range = selectionIn(docEl)
       if (range && range.collapsed) {
         const line = lineElOf(range.startContainer)
@@ -1087,28 +1264,28 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
           const off = offsetInLineFor(line, range.startContainer, range.startOffset)
           const hasBlockMarker = markerLen > 0 && hasStrippableMarker(kind)
           const boundary = isTableRowKind(kind)
-            ? handleTableBoundaryDelete(line, t === 'deleteContentForward', off)
+            ? handleTableBoundaryDelete(line, forward, off)
             : false
           if (boundary) {
             e.preventDefault()
             if (boundary === 'edited') commitHistoryBatch(true)
             return
           }
-          if (t === 'deleteContentBackward' && off <= markerLen && hasBlockMarker) {
+          if (backward && off <= markerLen && hasBlockMarker) {
             e.preventDefault()
             stripBlockMarker(line)
             changed()
             commitHistoryBatch(true)
             return
           }
-          if (t === 'deleteContentBackward' && off === 0 && line.previousElementSibling) {
+          if (backward && off === 0 && line.previousElementSibling) {
             e.preventDefault()
             mergeLineBackward(line)
             changed()
             commitHistoryBatch(true)
             return
           }
-          if (t === 'deleteContentForward' && off === text.length && line.nextElementSibling) {
+          if (forward && off === text.length && line.nextElementSibling) {
             e.preventDefault()
             mergeLineBackward(line.nextElementSibling as HTMLElement)
             changed()
@@ -1146,7 +1323,10 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
 
     // Typing at the trailing edge of a bold or code run: put the text in a
     // fresh sibling node so it comes out plain (see inlineWrapAtCaretEdge).
-    if ((t === 'insertText' || t === 'insertCompositionText') && typeof e.data === 'string') {
+    // Not a composition: its beforeinput cannot be cancelled, so the text
+    // went in twice and the IME's first preedit stayed behind (`n你`); it
+    // composes inside the run instead.
+    if (t === 'insertText' && typeof e.data === 'string') {
       const sel = window.getSelection()
       const range = selectionIn(docEl)
       if (!sel || !range || !range.collapsed) return
@@ -1174,19 +1354,22 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     // the visible character on its other side (`# H|eading` + Backspace →
     // `eading`). Delete just the one visible character and leave the
     // marker, so the line keeps its kind. Inline markers (`**`, `` ` ``)
-    // get the same treatment.
+    // get the same treatment. One character is what the writer sees as one:
+    // an emoji is two code units or more, and deleting one of them left
+    // half a character behind.
     if (t === 'deleteContentForward' || t === 'deleteContentBackward') {
       const sel = window.getSelection()
       const range = selectionIn(docEl)
       if (!sel || !range || !range.collapsed) return
       const a = range.startContainer
       if (a.nodeType !== Node.TEXT_NODE) return
-      if (range.startOffset !== (t === 'deleteContentForward' ? 0 : 1)) return
-      if (!isMarker(a.previousSibling)) return
       const txt = a as Text
-      if ((txt.data || '').length === 0) return
+      const first = firstGraphemeLength(txt.data || '')
+      if (first === 0) return
+      if (range.startOffset !== (t === 'deleteContentForward' ? 0 : first)) return
+      if (!isMarker(a.previousSibling)) return
       e.preventDefault()
-      txt.deleteData(0, 1)
+      txt.deleteData(0, first)
       const r = document.createRange()
       r.setStart(txt, 0)
       r.collapse(true)
@@ -1198,68 +1381,98 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     }
   })
 
-  // Plain-text paste only: HTML would inject styles and tags to scrub.
+  // Plain-text paste only: HTML would inject styles and tags to scrub. It
+  // goes in through source coordinates, as typing over a selection across
+  // lines does: the browser's own insertion re-serialised the lines it
+  // joined without their hidden markers, and drew a pasted newline into one
+  // line instead of making lines of it.
   listen(docEl, 'paste', (e: ClipboardEvent) => {
     e.preventDefault()
-    const text = e.clipboardData?.getData('text/plain') || ''
-    // execCommand called from a paste handler does not reliably deliver a
-    // beforeinput of its own, so snapshot here; if one does fire, it takes
-    // the same pre-state and the extra commit is a no-op.
-    noteHistoryPre()
-    document.execCommand('insertText', false, text)
+    const text = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n')
+    // Nothing to paste (a clipboard holding only an image) changes nothing;
+    // replacing the selection with it deleted the selected text.
+    if (!text) return
+    const range = selectionIn(docEl)
+    const startLine = range ? lineElOf(range.startContainer) : null
+    const endLine = range ? lineElOf(range.endContainer) : null
+    if (!range || !startLine || !endLine || startLine.parentElement !== docEl || endLine.parentElement !== docEl) return
+    noteHistoryPre(true)
+    replaceSourceRange(
+      startLine, offsetInLineFor(startLine, range.startContainer, range.startOffset),
+      endLine, offsetInLineFor(endLine, range.endContainer, range.endOffset),
+      text,
+    )
+    changed()
     commitHistoryBatch(true)
   })
 
   // Remember what was picked up, so an in-document drag can move rather
   // than copy: the drop handler cancels the default that would have
-  // removed the source.
-  listen(docEl, 'dragstart', () => {
+  // removed the source. What is picked up is what copy would take, markers
+  // included, so the moved text keeps its formatting and exactly that
+  // leaves the place it came from.
+  listen(docEl, 'dragstart', (e: DragEvent) => {
+    dragSource = null
     const range = selectionIn(docEl)
-    if (!range || range.collapsed) { dragSource = null; return }
-    const startLine = lineElOf(range.startContainer)
-    const endLine = lineElOf(range.endContainer)
-    if (!startLine || !endLine) { dragSource = null; return }
+    if (!range || range.collapsed) return
+    const spans = selectedSpans(docEl, range)
+    if (!spans.length) return
+    const first = spans[0]
+    const last = spans[spans.length - 1]
     dragSource = {
-      startLine, endLine,
-      startOffset: offsetInLineFor(startLine, range.startContainer, range.startOffset),
-      endOffset: offsetInLineFor(endLine, range.endContainer, range.endOffset),
+      startLine: first.line,
+      endLine: last.line,
+      startOffset: first.start,
+      endOffset: first.line === last.line ? Math.max(first.start, last.end) : last.end,
+      text: reconstructMarkdownFromRange(docEl, range),
     }
+    e.dataTransfer?.setData('text/plain', dragSource.text)
   })
   listen(docEl, 'dragend', () => { dragSource = null })
 
   listen(docEl, 'drop', (e: DragEvent) => {
     e.preventDefault()
-    const text = e.dataTransfer?.getData('text/plain') || ''
-    const source = dragSource
+    const source = dragSource && dragSource.startLine.isConnected && dragSource.endLine.isConnected ? dragSource : null
     dragSource = null
+    const text = source ? source.text : (e.dataTransfer?.getData('text/plain') || '').replace(/\r\n?/g, '\n')
     if (!text) return
-    noteHistoryPre()
 
     // Insert where the pointer is, not where the selection happens to be.
     const at = caretRangeFromPoint(e.clientX, e.clientY)
     const dropLine = at ? lineElOf(at.startContainer) : null
     if (!at || !dropLine || dropLine.parentElement !== docEl) return
-    const dropOffset = offsetInLineFor(dropLine, at.startContainer, at.startOffset)
-    const dropIndex = Array.prototype.indexOf.call(docEl.children, dropLine)
+    // Measured in the document's text, so taking the source out first (which
+    // can join lines) cannot move the drop to another paragraph.
+    const lineStart = (line: HTMLElement) => snapshot().lineStarts[Array.prototype.indexOf.call(docEl.children, line)]
+    const drop = lineStart(dropLine) + offsetInLineFor(dropLine, at.startContainer, at.startOffset)
 
     if (source) {
       // In-document move: remove the original first, then insert at the
-      // drop point. When the removal was earlier on the same line, the drop
-      // offset shifts left by however much came out.
-      const sameLine = source.startLine === dropLine
-      const removed = sameLine && source.endOffset <= dropOffset ? source.endOffset - source.startOffset : 0
+      // drop point, which shifts left by whatever came out before it. A
+      // drop inside what was picked up moves nothing.
+      const from = lineStart(source.startLine) + source.startOffset
+      const to = lineStart(source.endLine) + source.endOffset
+      if (drop > from && drop < to) return
+      noteHistoryPre(true)
       replaceSourceRange(source.startLine, source.startOffset, source.endLine, source.endOffset, '')
-      const target = (docEl.children[Math.min(dropIndex, docEl.children.length - 1)] as HTMLElement | undefined) || null
-      if (target) {
-        const offset = Math.max(0, Math.min(dropOffset - removed, (target.textContent || '').length))
-        replaceSourceRange(target, offset, target, offset, text)
-      }
+      insertAt(drop >= to ? drop - (to - from) : drop, text)
     } else {
-      replaceSourceRange(dropLine, dropOffset, dropLine, dropOffset, text)
+      noteHistoryPre(true)
+      insertAt(drop, text)
     }
     changed()
     commitHistoryBatch(true)
   })
+
+  // Insert `text` at a character offset into the document's text.
+  function insertAt(offset: number, text: string): void {
+    const snap = snapshot()
+    const index = locateLine(snap.lineStarts, offset)
+    const line = docEl.children[index] as HTMLElement | undefined
+    if (!line) return
+    const at = Math.max(0, Math.min(offset - snap.lineStarts[index], (line.textContent || '').length))
+    replaceSourceRange(line, at, line, at, text)
+  }
 
   listen(docEl, 'copy', (e: ClipboardEvent) => {
     const range = selectionIn(docEl)
@@ -1286,9 +1499,39 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
     changed()
   })
 
-  listen(docEl, 'input', (e: Event) => {
+  // While an IME composes, the text node it writes into is its own: a line
+  // rebuilt under it cut the composition loose, and the IME then kept its
+  // preedit text beside what it committed (`ni` + `你` → `ni你`). The line
+  // is drawn again, and the edit reported, once the composition ends.
+  listen(docEl, 'compositionstart', () => {
+    composing = true
+    // A composition over a selection across lines replaces it natively, and
+    // that join drops the hidden markers: take the selection out in source
+    // coordinates first, in the same undo step as what is composed.
+    const range = frozen ? null : selectionIn(docEl)
+    const startLine = range ? lineElOf(range.startContainer) : null
+    const endLine = range ? lineElOf(range.endContainer) : null
+    if (!range || !startLine || !endLine || startLine === endLine) return
+    noteHistoryPre(true)
+    replaceSourceRange(
+      startLine, offsetInLineFor(startLine, range.startContainer, range.startOffset),
+      endLine, offsetInLineFor(endLine, range.endContainer, range.endOffset),
+      '',
+    )
+    changed()
+    commitHistoryBatch(false)
+  })
+  listen(docEl, 'compositionend', () => {
+    composing = false
     reclassifyLines()
     changed()
+  })
+
+  listen(docEl, 'input', (e: Event) => {
+    if (!composing) {
+      reclassifyLines()
+      changed()
+    }
     // Plain typing coalesces into one undo step; anything structural
     // (Enter, delete, paste) ends the step where it happened.
     const t = (e as InputEvent).inputType || ''
@@ -1297,6 +1540,8 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
 
   listen(docEl, 'keydown', (e: KeyboardEvent) => {
     const mod = e.metaKey || e.ctrlKey
+    if (e.key === 'Escape') { tabLeaves = true; return }
+    if (e.key !== 'Tab' && e.key !== 'Shift') tabLeaves = false
     if (mod && (e.key === 's' || e.key === 'S')) {
       e.preventDefault()
       options.onCommand?.('save', e)
@@ -1352,9 +1597,12 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
       }
     }
     // Tab walks table cells and does nothing anywhere else: outside a table
-    // the key keeps its "move focus on" meaning.
+    // the key keeps its "move focus on" meaning, and so does the Tab after
+    // an Escape.
     if (e.key === 'Tab' && !mod && !e.altKey) {
-      if (handleTableTab(e.shiftKey)) {
+      const leave = tabLeaves
+      tabLeaves = false
+      if (!leave && handleTableTab(e.shiftKey)) {
         e.preventDefault()
         return
       }
@@ -1373,7 +1621,8 @@ export function createSurface(docEl: HTMLElement, options: SurfaceOptions = {}):
       options.onSelectionChange?.(false)
       return
     }
-    refreshCaretLineReveal()
+    // Revealing a line rebuilds it, which a composition must not see.
+    if (!composing) refreshCaretLineReveal()
     options.onSelectionChange?.(true)
   }
   document.addEventListener('selectionchange', onSelectionChange)
