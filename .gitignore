@@ -14,4 +14,6 @@ papers/*/canary/
 papers/*/build/
 papers/*/run.log
 papers/*/progress.json
+papers/*/run.lock
+papers/*/answers/
 papers/*/out/submission.zip
