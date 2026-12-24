@@ -6,7 +6,8 @@
 import { writeFileSync } from 'node:fs'
 import { canaryPort } from './evidence.js'
 import type { Paper } from './paper.js'
-import { PARTLY, prismaPart } from './prisma.js'
+import { prismaPart } from './prisma.js'
+import { PARTLY } from './prisma-marks.js'
 
 /** Canary's read-only routes for a run's study records, read in this order. */
 const ROUTES = ['studies', 'syntheses', 'analyses', 'assessments', 'missing-results', 'certainty'] as const
@@ -473,7 +474,10 @@ const judgedItem = (head: string, j: Judged) => [
  * investigations a synthesis lists in its own record are printed, but they are not the ones Canary answers from.
  */
 const ANSWERS = {
-  studies: ['17:1', '17:2'],
+  // The table gives each study's characteristics, which Canary also counts for the variables sought (10b:1, with the
+  // protocol's other variables, printed in the methods appendix), but not the setup Canary records with each of its
+  // results, from which it answers 17:2.
+  studies: ['17:1', `17:2${PARTLY}`, `10b:1${PARTLY}`],
   results: ['19:1', '19:2', '19:3', '19:5', '12:1', '20b:7'],
   syntheses: ['20a:2', '13a:1', '13d:11', '12:1'],
   bias: ['11:1', '11:2', '11:3', '11:6', '11:8', '18:1', '18:2'],

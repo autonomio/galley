@@ -109,7 +109,8 @@ function reviewPaper(): Paper {
     stopping: 'The last records screened added no concept the included papers did not cover.',
     // Canary's methods appendix and record flow (GET .../prisma/methods), and its records of the studies.
     methods: { missing: [], sections: [
-      { title: 'Searches', entries: [{ label: 'Q1 · openalex · Round 1', text: 'street tree survival soil volume\nRecords retrieved: 200\nFirst search: 2026-12-23T00:01:00+00:00\nLast search: 2026-12-23T00:01:00+00:00' }] },
+      { title: 'Searches', entries: [{ label: 'Q1 · openalex · Round 1', text: 'street tree survival soil volume\nRecords retrieved: 200\nFirst search: 2026-12-23T00:01:00+00:00\nLast search: 2026-12-23T00:01:00+00:00' },
+        { label: 'Recorded limitation', text: 'Only 90 of 4200 discovered publications were assessed.' }] },
       { title: 'Record flow', entries: [{ label: 'Selection method', text: 'Requested: coverage-guided selection' }] },
     ] },
     flow: { template: '', update: null, final: true, differences: [], table: [
@@ -172,8 +173,10 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
   })
 
   it('places what the methods and studies appendices state, and an entry printed only in part as partial', () => {
-    // Canary answers 6:1 from its searches, which the methods appendix prints.
+    // Canary answers 6:1 from its searches, which the methods appendix prints, and 23c:1 from the limitations of the
+    // selection the run recorded, which it prints with them as well as in the Limitations section.
     expect(entry(p, '6').elements[0].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/)])
+    expect(entry(p, '23c').elements[0].places).toEqual([expect.stringMatching(/^Limitations, p\. \d+$/), expect.stringMatching(/^Appendix A, p\. \d+$/)])
     // Who excluded the records is in the record flow's figure and count table.
     expect(entry(p, '16a').elements[2]).toMatchObject({ status: 'complete', places: [expect.stringMatching(/^Appendix A, p\. \d+$/)] })
     // The missing-results tool's answers to its questions are not printed: at most partial, and its place says so.
@@ -208,7 +211,7 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
 
   it('ships the completed checklist in out/ and in submission.zip, and its open entries on the sign-off sheet', () => {
     const shipped = readFileSync(p.path('out', 'prisma-checklist.md'), 'utf8')
-    expect(shipped).toContain(`| Discussion | 23c | Limitations of the review methods | partial | ${entry(p, '23c').elements[0].places[0]} |`)
+    expect(shipped).toContain(`| Discussion | 23c | Limitations of the review methods | partial | ${entry(p, '23c').elements[0].places.join(' and ')} |`)
     expect(shipped).toContain('| Registration and protocol | 24c | Amendments | missing (Canary: complete) | not found in the paper (Canary: complete) |')
     expect(execFileSync('unzip', ['-Z1', p.path('out', 'submission.zip')]).toString().split('\n')).toContain('prisma-checklist.md')
     expect(readFileSync(p.path('out', 'signoff.md'), 'utf8')).toContain('- 24c Amendments: missing (Canary: complete; not found in the paper)')
@@ -216,6 +219,8 @@ describe('the PRISMA 2020 checklist a review paper ships', () => {
 
   it('turns an entry back to missing once the passage behind it is no longer printed', async () => {
     p.state.passages.S3.text = ''
+    const searches = p.state.literature!.methods!.sections[0]
+    searches.entries = searches.entries.filter((e) => e.label !== 'Recorded limitation')
     p.state.frame!.abstract = ABSTRACT.replace(`${LIMITED} `, '')
     await typeset(p)
     expect(entry(p, '23c')).toMatchObject({ canary: 'partial', status: 'missing' })

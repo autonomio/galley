@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import { canaryPort } from './evidence.js'
 import { ensureCanary, LIT_PLACEHOLDERS, reviewName, systematicReview } from './literature.js'
 import type { Paper } from './paper.js'
+import { PARTLY } from './prisma-marks.js'
 import { arr, enm, obj, str, type Schema } from './schema.js'
 import type { PrismaEntry, PrismaStatus, Section } from './types.js'
 
@@ -86,9 +87,6 @@ export async function refreshChecklist(paper: Paper): Promise<void> {
 const mark = (items: string[], where = '') => `#metadata((items: "${items.join(',')}", where: "${where}")) <galley-prisma>`
 const inlineMark = (items: string[], where = '') => `\`${mark(items, where)}\`{=typst}`
 const blockMark = (items: string[]) => `\`\`\`{=typst}\n${mark(items)}\n\`\`\``
-
-/** The suffix of an entry a part states only in part, such as '21:2~partial': the entry is then at most partial. */
-export const PARTLY = '~partial'
 
 /**
  * A printed part, with the PRISMA 2020 entries it answers: items ('17') or their elements ('17:1'), numbered as in

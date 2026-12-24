@@ -12,6 +12,7 @@ import { canaryPort, canaryPython, canaryService, installedCanary, latestCanary,
 import { CANARY_MODEL } from './model-catalog.js'
 import type { Paper } from './paper.js'
 import { prismaPart } from './prisma.js'
+import { PARTLY } from './prisma-marks.js'
 import { studiesBlock } from './studies.js'
 import type { Citation, Claim, FlowCount, LiteratureReview, MethodsSection, RecordFlow, Section, Work } from './types.js'
 
@@ -501,6 +502,8 @@ export const CANARY_RECORD = {
   search: {
     round: ' · Round ', noTerms: 'Search terms were not recorded.', proposed: 'Proposed in ', filters: 'Filters: ', submitted: 'Submitted as: ',
     first: 'First search: ', last: 'Last search: ',
+    /** An entry of the searches that is not a round: a limitation of how the records were selected, as the run recorded it. */
+    limitation: 'Recorded limitation',
   },
 } as const
 const FLOW_COUNTS = CANARY_RECORD.flowCounts
@@ -538,22 +541,28 @@ const ELSEWHERE = new Set<string>(CANARY_RECORD.elsewhere)
 /**
  * The PRISMA 2020 elements each part of Canary's methods appendix states. Canary 0.36.5's checklist answers 6:1, 6:3,
  * 8:1, 8:5, 9:1, 9:3, 16a:1, 16a:3 and 16b:1 from these same parts (prisma_records.py: its evidence for them is under
- * /methods); the rest it answers from the run or the authors' declarations (prisma.py, disclosures.py,
- * prisma_questions.py), and the part prints what they record: each search with its source, its query as run, its
- * filters and any citation search (6:2, 7:1, 7:2, 6:8); how the research session's software selected the studies
- * (8:4, with the selection method of the record flow); the protocol's outcomes with their units, time points and
- * effect measures (10a:1, 12:1) and the protocol itself (24b:1); its registration (24a:1); and each amendment (24c:1).
+ * /methods); the rest it answers from the run's records the part prints (prisma.py, disclosures.py): each search with
+ * its query as run, and any citation search (7:1, 6:8); the run's recorded limitations of how it selected the records,
+ * printed with the searches (23c:1); how the research session's software selected the studies (8:4, with the
+ * selection method of the record flow); the protocol's outcomes with their units, time points and effect measures
+ * (10a:1, 12:1); its registration (24a:1); and each amendment (24c:1). Some it prints only in part: each search names
+ * its database, not the fields Canary searched in it (6:2), and the protocol names its other variables, which the
+ * table of studies does not report study by study (10b:1). Where the protocol can be read (24b:1) is the authors'
+ * declaration, printed with the paper's declarations.
  */
 const METHODS_ANSWERS: Record<string, string[]> = {
-  [CANARY_RECORD.parts.searches]: ['6:1', '6:2', '6:3', '6:8', '7:1', '7:2'],
+  [CANARY_RECORD.parts.searches]: ['6:1', `6:2${PARTLY}`, '6:3', '6:8', '7:1'],
   [CANARY_RECORD.parts.outcomes]: ['16a:3', '16b:1'],
   [CANARY_RECORD.parts.roles]: ['8:1', '9:1'],
   [CANARY_RECORD.parts.automation]: ['8:4', '8:5', '9:3'],
-  [CANARY_RECORD.parts.protocol]: ['10a:1', '12:1', '24b:1'],
-  [CANARY_RECORD.parts.retained]: ['10a:1', '12:1', '24b:1'],
+  [CANARY_RECORD.parts.protocol]: ['10a:1', `10b:1${PARTLY}`, '12:1'],
+  [CANARY_RECORD.parts.retained]: ['10a:1', `10b:1${PARTLY}`, '12:1'],
   [CANARY_RECORD.parts.registration]: ['24a:1'],
 }
-const methodsAnswers = (title: string): string[] => METHODS_ANSWERS[title] ?? (title.startsWith(`${CANARY_RECORD.parts.amendment} `) ? ['24c:1'] : [])
+const methodsAnswers = (section: MethodsSection): string[] => [
+  ...METHODS_ANSWERS[section.title] ?? (section.title.startsWith(`${CANARY_RECORD.parts.amendment} `) ? ['24c:1'] : []),
+  ...(section.title === CANARY_RECORD.parts.searches && section.entries.some((e) => e.label === CANARY_RECORD.search.limitation) ? ['23c:1'] : []),
+]
 /** The record flow's figure and count table: its counts (16a:1), with an update's split (16a:2) and who excluded (16a:3). */
 const FLOW_ANSWERS = ['16a:1', '16a:2', '16a:3']
 /** Canary's part of its appendix that counts the records, which the paper draws as the figure and its table. */
@@ -917,7 +926,7 @@ export function reviewAppendix(paper: Paper, cite: (workId: string) => string, f
   // Canary's whole record, each request as submitted included, goes with the paper in its evidence package.
   const kept = lit.methods.file && existsSync(paper.path(lit.methods.file)) ? lit.methods.file : undefined
   // Each part says which PRISMA 2020 entries it states, for the checklist a paper that is the review ships (prisma.ts).
-  const printed = (section: MethodsSection) => prismaPart(paper, methodsAnswers(section.title), section.title === CANARY_RECORD.parts.searches ? searchesPart(section, kept) : methodsPart(section))
+  const printed = (section: MethodsSection) => prismaPart(paper, methodsAnswers(section), section.title === CANARY_RECORD.parts.searches ? searchesPart(section, kept) : methodsPart(section))
   return [
     `The literature review reported in this paper was carried out with Canary${lit.searchedOn ? `, which began its searches on ${lit.searchedOn}` : ''}. ${kind} This appendix gives its question and eligibility, then its methods as Canary recorded them, in Canary's words, and every publication it included, so that it can be checked and repeated.`,
     unfinished,
