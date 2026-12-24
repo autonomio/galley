@@ -305,12 +305,24 @@ export function printedDeclarations(paper: Paper): { registration: string; fundi
   const part = (field: DeclarationField) => { const d = by.get(field); return d ? prismaPart(paper, ANSWERS[field] ?? [], `**${FIELDS[d.field].subject}.** ${printedStatement(d)}`) : '' }
   const join = (...parts: string[]) => parts.filter(Boolean).join('\n\n')
   return {
-    registration: join(part('registration'), part('protocol'), part('amendments')),
+    // Amendments the authors did not declare: Canary's own record of the protocol answers where it holds none (24c:1).
+    registration: join(part('registration'), part('protocol'), part('amendments') || unamended(paper)),
     funding: part('sponsor_roles'),
     interests: part('interest_management'),
     // The one availability statement is printed once, as the paper's own.
     materials: join(...MATERIALS.filter((m) => own[m]?.trim()).map((m) => part(`materials:${m}`))),
   }
+}
+
+/** That the review's protocol was not amended, where Canary's record of its protocol history says so and the authors declared nothing of it. */
+function unamended(paper: Paper): string {
+  const file = paper.state.literature?.methods?.file
+  if (!file) return ''
+  let appendix: any
+  try { appendix = JSON.parse(readFileSync(paper.path(file), 'utf8')) } catch { return '' }
+  const held = Array.isArray(appendix?.disclosures) ? appendix.disclosures.find((d: any) => d?.field === 'amendments') : null
+  const none = held?.status === 'answered' && Array.isArray(held.statements) && held.statements.some((s: any) => s?.judgement === 'none' && s?.source === 'declaration')
+  return none ? prismaPart(paper, ANSWERS.amendments ?? [], `**${FIELDS.amendments.subject}.** None: the review's protocol history, as Canary records it, holds no amendment.`) : ''
 }
 
 /** Which of the review's declarations are made and which are still to make, by Canary's names for them, as a project's settings show them. */

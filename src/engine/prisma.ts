@@ -21,7 +21,7 @@ interface Report {
   counts?: { label: string; value: number | null }[]
   items: { id: string; title: string; heading: string; status: PrismaStatus; elements: Element[] }[]
 }
-interface Element { requirement: string; status: PrismaStatus; passages?: { text: string }[] }
+interface Element { requirement: string; status: PrismaStatus; passages?: { text: string; evidence?: unknown[]; supplier?: string }[] }
 
 /** Whether the paper ships a PRISMA 2020 checklist: it is the literature review, and the review is done. */
 export const checklistApplies = (paper: Paper): boolean =>
@@ -131,9 +131,20 @@ const certainties = (text: string) => new Set([...text.matchAll(CERTAINTY)].map(
  */
 export function sectionAnswers(paper: Paper, section: Section, text: string, written = text): string {
   if (!checklistApplies(paper)) return text
-  const items = [...(section.role ? BY_ROLE[section.role] ?? [] : []), ...(certainties(written).size ? ['22:3'] : [])]
+  const items = [...(section.role ? BY_ROLE[section.role] ?? [] : []), ...(certainties(written).size ? ['22:3'] : []), ...authorPlaced(paper, section.title)]
   const marked = prismaPart(paper, items, text)
   return section.role && BY_ROLE[section.role] ? marked : marked.replace(LIMITATIONS, (heading) => `${heading}\n\n${blockMark(BY_ROLE.limitations)}`)
+}
+
+/**
+ * The elements the authors answered in Canary by naming a section of the paper, as a decision's evidence names where
+ * the paper states it (the Discussion, say, for 23a): placed where that section prints, as the authors said.
+ */
+function authorPlaced(paper: Paper, title: string): string[] {
+  const report = savedChecklist(paper)
+  const want = plainWords(title)
+  if (!report || !want) return []
+  return report.items.flatMap((item) => item.elements.flatMap((e, i) => (e.passages ?? []).some((p) => p.supplier === 'author' && (p.evidence ?? []).some((ev) => typeof ev === 'string' && plainWords(ev) === want)) ? [`${item.id}:${i + 1}`] : []))
 }
 
 /** The figures of PRISMA 2020 for Abstracts, each stated by its placeholder: where one is printed, its entry is. */
@@ -266,6 +277,9 @@ function figures(report: Report, own: { funding?: string; registration?: string 
     { key: 'prisma.registration', meaning: PRISMA_PLACEHOLDERS['prisma.registration'], value: disclosed(element('abstract-12', 1), own.registration) },
   ]
 }
+
+/** The abstract's figures as galley reads them from a checklist, by placeholder: what the contract test compares. */
+export const checklistFigures = (report: unknown): Record<string, string> => Object.fromEntries(figures(report as Report).map((f) => [f.key, f.value]))
 
 /** The entries whose figures the placeholders give: their passages are not shown to the author, so none is copied. */
 const BY_PLACEHOLDER = new Set(['abstract-4:1', 'abstract-4:2', 'abstract-7:1', 'abstract-7:2', 'abstract-8:2', 'abstract-8:3', 'abstract-11:1', 'abstract-12:1', 'abstract-12:2'])

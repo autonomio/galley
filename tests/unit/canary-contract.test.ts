@@ -6,12 +6,14 @@
 import { describe, expect, it } from 'vitest'
 import { canaryPort } from '../../src/engine/evidence.js'
 import { CANARY_RECORD } from '../../src/engine/literature.js'
+import { checklistFigures } from '../../src/engine/prisma.js'
 import { labels, present, READS } from '../fixtures/canary-review/reads.js'
 import { recorded, recording } from '../fixtures/canary-review/replay.js'
 
 const { key, routes } = recording()
 const url = (route: string) => `http://127.0.0.1:${canaryPort()}${route.replace('{key}', encodeURIComponent(key))}`
 const METHODS = `/api/runs/{key}/${CANARY_RECORD.routes.methods}`
+const CHECKLIST = `/api/runs/{key}/${CANARY_RECORD.routes.checklist}`
 
 /** Why there is nothing to check against, or '' when a live Canary holds the recorded run, finished. */
 async function unavailable(): Promise<string> {
@@ -43,6 +45,11 @@ describe.skipIf(!!skip)(`Canary still returns what galley reads${skip ? ` (skipp
       for (const path of READS[route] ?? []) if (present(kept, path) && !present(live, path)) gone.push(`${route}: ${path}`)
       // A part, entry or flow row galley looks for by name, renamed, is gone as a field is.
       if (route === METHODS) for (const name of labels(kept)) if (!labels(live).includes(name)) gone.push(`${route}: ${name}`)
+      // The abstract's figures are read from the wording of Canary's answers: one read otherwise is a name gone too.
+      if (route === CHECKLIST) {
+        const was = checklistFigures(kept), now = checklistFigures(live)
+        for (const [figure, value] of Object.entries(was)) if (now[figure] !== value) gone.push(`${route}: galley reads {{${figure}}} as "${now[figure] ?? 'nothing'}", not "${value}"`)
+      }
     }
     expect(gone, `Canary no longer returns these fields and names galley reads; adapt galley, then re-record with npm run record:canary`).toEqual([])
   })

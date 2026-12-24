@@ -218,10 +218,11 @@ describe('the PRISMA 2020 checklist the recorded review ships', () => {
         }
       })
     }
-    // What galley's own printing does not carry: 23a:1, the authors' word to Canary that the Discussion interprets the
-    // results, which no part galley prints answers; and 24c:1, Canary's answer from its protocol history, where galley
-    // prints amendments only as the authors declare them.
-    expect(unplaced).toEqual(['23a:1', '24c:1'])
+    expect(unplaced).toEqual([])
+    // The authors' word to Canary that the Discussion interprets the results is placed at the Discussion, and Canary's
+    // answer from its protocol history where the paper states the protocol was not amended.
+    expect(entry(p, '23a').elements[0].places).toEqual([expect.stringMatching(/^Section 2 Discussion, p\. \d+$/)])
+    expect(entry(p, '24c').elements[0].places).toEqual([expect.stringMatching(/, p\. \d+$/)])
     // Each result's source report and the questions the review leaves open are placed where the run answers them.
     expect(entry(p, '19').elements[3].places).toEqual([expect.stringMatching(/^Appendix B, p\. \d+$/)])
     expect(entry(p, '23d').elements[1].places).toEqual([expect.stringMatching(/^Appendix A, p\. \d+$/)])
@@ -277,8 +278,8 @@ describe('the PRISMA 2020 checklist the recorded review ships', () => {
     // The Limitations section answers 23b, which Canary has not answered: it stays missing.
     expect(entry(p, '23b')).toMatchObject({ canary: 'missing', status: 'missing' })
     expect(entry(p, '4')).toMatchObject({ canary: 'partial', status: 'partial' })
-    // Canary answers 24c, which no printed part states: missing, with Canary's status beside it.
-    expect(entry(p, '24c')).toMatchObject({ canary: 'complete', status: 'missing' })
+    // Canary answers 24c from its protocol history, which the paper states: complete, and never above Canary's.
+    expect(entry(p, '24c')).toMatchObject({ canary: 'complete', status: 'complete' })
     for (const e of p.state.literature!.prisma!.entries! as PrismaEntry[]) {
       expect(RANK[e.status], e.id).toBeLessThanOrEqual(RANK[e.canary])
       e.elements.forEach((el) => expect(RANK[el.status], e.id).toBeLessThanOrEqual(RANK[el.canary]))
@@ -288,8 +289,11 @@ describe('the PRISMA 2020 checklist the recorded review ships', () => {
   it('ships the completed checklist with where each entry is, and its open entries on the sign-off sheet', () => {
     const shipped = readFileSync(p.path('out', 'prisma-checklist.md'), 'utf8')
     expect(shipped).toContain(`| Discussion | 23c | Limitations of the review methods | partial | ${entry(p, '23c').elements[0].places.join(' and ')} |`)
-    expect(shipped).toContain('| Registration and protocol | 24c | Amendments | missing (Canary: complete) | not found in the paper (Canary: complete) |')
-    expect(readFileSync(p.path('out', 'signoff.md'), 'utf8')).toContain('- 24c Amendments: missing (Canary: complete; not found in the paper)')
+    expect(shipped).toContain(`| Registration and protocol | 24c | Amendments | complete | ${entry(p, '24c').elements[0].places.join(' and ')} |`)
+    // An entry still partial is on the sign-off sheet, one complete is not.
+    const signoff = readFileSync(p.path('out', 'signoff.md'), 'utf8')
+    expect(signoff).toContain('- 23c Limitations of the review methods: partial')
+    expect(signoff).not.toContain('- 24c Amendments:')
   })
 
   it('turns an entry back to missing once the passage behind it is no longer printed', async () => {
