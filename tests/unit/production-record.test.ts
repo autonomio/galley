@@ -1,7 +1,7 @@
 // The AI statement says only what the run's call records show: which model did what, who checked whom, and a
 // safeguard only where it held. A two-family run, like the atomic-inference pilot, gave four statements its records
 // contradicted. The sign-off sheet and the editor name the models that did the work the same way.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,7 +10,7 @@ import { Paper } from '../../src/engine/paper.js'
 import { productionRecord } from '../../src/engine/record.js'
 import { disclosure, signoff, syncEditor } from '../../src/engine/render.js'
 import type { Annotation } from '../../src/types.js'
-import type { Finding } from '../../src/engine/types.js'
+import type { Finding, ProofDefect } from '../../src/engine/types.js'
 
 let dir = ''
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -63,5 +63,48 @@ describe('the AI statement and production record', () => {
     const thread = (JSON.parse(readFileSync(join(dir, 'docs', 'p.annotations.json'), 'utf8')).annotations as Annotation[]).find((a) => a.id === 'galley-F1-editor-1')!
     expect(thread.author?.detail).toBe('Gemini 4 Hydrogen')
     expect(thread.replies?.find((r) => r.id === 'galley-F1-editor-1-adj')?.author.detail).toBe('Gemini 4 Carbon')
+  })
+
+  it('names the model that confirmed the referee findings apart from the referees, and counts what it dropped', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'Seed.', { routing })
+    mkdirSync(paper.path('calls'), { recursive: true })
+    const call = (behavior: string, target: string, seat: string, family: string, model: string, output?: unknown) => {
+      if (output) writeFileSync(paper.path('calls', `${behavior}.json`), JSON.stringify({ output }))
+      paper.journal({ event: 'call', behavior, target, seat, family, model, effort: 'high', cached: false, ...(output ? { call: `${behavior}.json` } : {}) })
+    }
+    call('draft', 'S1', 'author', 'gpt', 'gpt-6.2-sol')
+    // Gemini 4 Carbon reported three findings; Gemini 4 Hydrogen, of its family, confirmed two.
+    call('referee', 'r1:methods', 'referee:methods', 'gemini', 'gemini-4-carbon-high', { findings: [{}, {}, {}] })
+    call('referee', 'r1:methods:confirm', 'challenger', 'gemini', 'gemini-4-hydrogen-medium')
+    paper.state.round = 1
+    paper.state.findings = [1, 2].map((n) => ({ ...finding(`F1-methods-${n}`, 'gemini-4-carbon-high', undefined), category: 1 as const, status: 'open' as const, dispositions: [] }))
+    const text = disclosure(paper, productionRecord(paper))
+    // Every finding the review keeps breaks the paper, so none is counted apart as material.
+    expect(text).toContain('| Referee findings | 2 over 1 round: 2 still open |')
+    expect(text).toContain('Referee reports came from Gemini 4 Carbon, never from the family that drafted the text.')
+    expect(text).toContain('Before it was answered, each referee finding was confirmed by a model other than the one that raised it (Gemini 4 Hydrogen); 1 more that the referees reported was dropped unconfirmed.')
+    expect(text).toContain('Some checks were made by the family whose work they judged: Gemini 4 Hydrogen confirmed what its own family found.')
+  })
+})
+
+describe('the sign-off sheet', () => {
+  it('lists each defect left in the printed paper by how it breaks, and one an earlier engine recorded by its severity', () => {
+    dir = mkdtempSync(join(tmpdir(), 'galley-test-'))
+    const paper = Paper.create(join(dir, 'p'), 'Seed.', {})
+    const sheet = (left: ProofDefect[]) => {
+      paper.state.outcome = 'finished_with_open_defects'
+      paper.state.proof = { rounds: 3, hash: 'h', defects: left, fixed: 0, left }
+      return signoff(paper, productionRecord(paper))
+    }
+    const defect = { page: 3, where: 'section text' as const, quote: 'It rose by 4%.', problem: 'Table 2 gives 5%.', fix: 'Say 5%.', by: 'reader' as const }
+    const now = sheet([{ ...defect, category: 1, severity: 'P0' }, { ...defect, quote: 'We are unsure.', by: 'check', severity: 'P2' }])
+    expect(now).toContain('each with how it breaks.')
+    expect(now).toContain('- false, page 3, section text: "It rose by 4%."')
+    expect(now).toContain('- breaks nothing, page 3, section text: "We are unsure."')
+    expect(now).not.toContain('P0')
+    const earlier = sheet([{ ...defect, severity: 'P1' }])
+    expect(earlier).toContain('each with its severity.')
+    expect(earlier).toContain('- P1, page 3, section text: "It rose by 4%."')
   })
 })

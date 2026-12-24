@@ -23,6 +23,8 @@ export interface Call {
   family: Family
   model: string
   effort: string
+  /** Its record in the calls folder: the prompt as sent and the answer. */
+  call?: string
 }
 
 function journalEvents(paper: Paper): any[] {
