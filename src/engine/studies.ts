@@ -176,8 +176,9 @@ export async function readStudies(paper: Paper): Promise<void> {
   const lit = paper.state.literature
   if (paper.config.literatureReview !== 'load-bearing' || lit?.status !== 'done' || !lit.key) return
   try {
-    const answers = {} as Record<Route, Answer>
-    for (const route of ROUTES) answers[route] = await read(lit.key, route)
+    // The routes are asked at once: under load each took minutes, and none depends on another.
+    const key = lit.key
+    const answers = Object.fromEntries(await Promise.all(ROUTES.map(async (route) => [route, await read(key, route)] as const))) as Record<Route, Answer>
     try { writeFileSync(paper.path('canary', 'review-records.json'), JSON.stringify(answers)) } catch { /* the paper keeps what it prints */ }
     lit.records = recordsFrom(answers)
   } catch (error) {
