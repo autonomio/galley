@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { ConflictError } from '../../src/core/errors.js'
-import { createMemoryStore } from '../../src/stores/memory.js'
+import { createLocalStore, createMemoryStore } from '../../src/stores/memory.js'
 import { createFileStore } from '../../src/server/file-store.js'
 import type { Annotation, WriteContext } from '../../src/types.js'
 
@@ -24,6 +24,10 @@ afterAll(async () => { await Promise.all(dirs.map((dir) => rm(dir, { recursive: 
 
 const STORES: [string, () => Promise<ContractStore>][] = [
   ['memory store', async () => createMemoryStore()],
+  ['local store', async () => {
+    const items = new Map<string, string>()
+    return createLocalStore({ storage: { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => { items.set(key, value) } } })
+  }],
   ['file store', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'galley-contract-'))
     dirs.push(dir)
@@ -111,6 +115,16 @@ describe.each(STORES)('%s', (_name, make) => {
       .rejects.toBeInstanceOf(ConflictError)
     await store.remove(slug)
     expect((await store.list()).map((d) => d.slug)).not.toContain(slug)
+    expect((await store.readAnnotations(slug)).annotations).toEqual([])
+  })
+
+  it('refuses notes for a document deleted since they were read', async () => {
+    const store = await make()
+    const { slug } = await store.create()
+    const empty = await store.readAnnotations(slug)
+    await store.remove(slug)
+    await expect(store.writeAnnotations(slug, [note('n1')], { clientId: 'a', revision: 1, baseVersion: empty.version }))
+      .rejects.toBeInstanceOf(ConflictError)
     expect((await store.readAnnotations(slug)).annotations).toEqual([])
   })
 })

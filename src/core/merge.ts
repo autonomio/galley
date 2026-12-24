@@ -5,7 +5,7 @@
 // side stands and the overlap is counted, so a person's words are never lost
 // to a write they did not see.
 import type { Annotation, AnnotationReply } from '../types.js'
-import { matchLines } from './diff.js'
+import { lineHunks, matchLines } from './diff.js'
 
 export interface MergeResult {
   text: string
@@ -41,11 +41,40 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
         else if (tc[k] === bc[k] || tc[k] === oc[k]) out.push(oc[k])
         else { out.push(oc[k]); conflicts++ }
       }
-    } else { out.push(...oc); conflicts++ }
+    } else {
+      const both = apart(bc, oc, tc)
+      if (both) out.push(...both)
+      else { out.push(...oc); conflicts++ }
+    }
     if (!end) out.push(B[i])
     b = i + 1; o = oEnd + 1; t = tEnd + 1
   }
   return { text: out.join('\n'), conflicts }
+}
+
+/**
+ * Both sides' changes to one run of base lines, when none overlaps another:
+ * a line inserted on one side right before a line the other side changed is
+ * two changes, not one, and both stand. Null when any of them overlap.
+ */
+function apart(base: string[], ours: string[], theirs: string[]): string[] | null {
+  // In base order; at one place an insertion goes before a change of lines.
+  const changes = [
+    ...lineHunks(base, ours).map((h) => ({ ...h, lines: ours })),
+    ...lineHunks(base, theirs).map((h) => ({ ...h, lines: theirs })),
+  ].sort((x, y) => x.a - y.a || (x.aEnd - x.a) - (y.aEnd - y.a))
+  const out: string[] = []
+  let at = 0
+  let inserted = -1
+  for (const c of changes) {
+    // Lines both changed, or two insertions at one place, cannot both stand.
+    if (c.a < at || (c.a === c.aEnd && c.a === inserted)) return null
+    out.push(...base.slice(at, c.a), ...c.lines.slice(c.b, c.bEnd))
+    at = c.aEnd
+    if (c.a === c.aEnd) inserted = c.a
+  }
+  out.push(...base.slice(at))
+  return out
 }
 
 const same = (x: unknown, y: unknown) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null)

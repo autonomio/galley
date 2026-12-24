@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { reAnchor, rangeText } from '../../src/core/anchoring.js'
-import { applyEdit, findEditRange } from '../../src/core/edits.js'
+import { applyEdit, findEditRange, withdrawEdit } from '../../src/core/edits.js'
 import type { Annotation, AnnotationRange } from '../../src/types.js'
 
 const note = (id: string, range: AnnotationRange, snippet: string): Annotation =>
@@ -37,6 +37,11 @@ describe('reAnchor', () => {
     expect(rangeText(lines, reAnchor(a, lines, [a])!)).toBe('two\nthr')
   })
 
+  it('stays on its own occurrence when text is typed before it on its line', () => {
+    const a = note('a', at(0, 10, 13), 'cat') // the second cat in 'cat one / cat two'
+    expect(reAnchor(a, ['new cat one / cat two'], [a])).toEqual(at(0, 14, 17))
+  })
+
   it('orphans a note whose passage is gone, and survives an empty snippet', () => {
     expect(reAnchor(note('a', at(0, 0, 4), 'gone'), ['nothing here'], [])).toBeNull()
     expect(reAnchor(note('a', at(9, 0, 0), ''), ['text'], [])).toBeNull()
@@ -57,5 +62,22 @@ describe('edits', () => {
   it('inserts after its anchor and never blind', () => {
     expect(applyEdit('Hello world', { old: '', new: ',', context_before: 'Hello' })?.text).toBe('Hello, world')
     expect(findEditRange('Hello', { old: '', new: 'x' })).toBeNull()
+  })
+
+  it('refuses a lone occurrence that every context given disagrees with', () => {
+    const edit = { old: 'cat', new: 'dog', context_before: 'my ', context_after: ' sat' }
+    expect(findEditRange('your cat ran', edit)).toBeNull()
+    expect(findEditRange('my cat ran', edit)).toEqual({ start: 3, end: 6 })
+  })
+
+  it('withdraws an edit where it was made, keeping typing since', () => {
+    const deletion = { old: 'Draft: ', new: '' } // at the start: its inverse has nothing before it to anchor on
+    const deleted = applyEdit('Draft: one two', deletion)!
+    expect(withdrawEdit(deleted.text, deleted, deletion)).toBe('Draft: one two')
+    expect(withdrawEdit('one two three', deleted, deletion)).toBe('Draft: one two three')
+    const replacement = { old: 'two', new: 'TWO' }
+    const replaced = applyEdit('one two', replacement)!
+    expect(withdrawEdit('zero one TWO', replaced, replacement)).toBe('zero one two')
+    expect(withdrawEdit('one TWxO', replaced, replacement)).toBeNull()
   })
 })
