@@ -382,7 +382,7 @@ function papersPlugin(): Plugin {
           // A paper that is the review: how far Canary screens, and the declarations its PRISMA checklist asks for.
           if (s.mode !== 'thesis' && s.literatureReview === true && s.reviewRole === 'load-bearing') {
             if (s.screenAll === true) args.push('--screen-all', 'yes')
-            for (const [name, key] of [['registration', 'registration'], ['protocol', 'protocol'], ['amendments', 'amendments'], ['funder-role', 'funderRole'], ['interest-management', 'interestManagement'], ['data-collection-forms', 'forms'], ['extracted-data', 'extractedData'], ['analysis-data', 'analysisData'], ['analytic-code', 'analyticCode'], ['other-materials', 'otherMaterials']]) add(name, s[key], (v) => v.length <= 2000)
+            for (const [name, key] of [['review-description', 'reviewDescription'], ['registration', 'registration'], ['protocol', 'protocol'], ['amendments', 'amendments'], ['funder-role', 'funderRole'], ['interest-management', 'interestManagement'], ['data-collection-forms', 'forms'], ['extracted-data', 'extractedData'], ['analysis-data', 'analysisData'], ['analytic-code', 'analyticCode'], ['other-materials', 'otherMaterials']]) add(name, s[key], (v) => v.length <= 2000)
           }
           if (s.mode !== 'thesis' && s.simulation === true) args.push('--simulation', s.simulationRole === 'load-bearing' ? 'load-bearing' : 'yes')
           // Primary sources from the web are on unless the person turned them off.

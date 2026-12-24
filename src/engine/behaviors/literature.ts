@@ -93,8 +93,9 @@ Return question${described ? ' and description' : ''}.`,
 
 /**
  * A paper that is the review records its declarations in Canary, as review decisions in the first author's name: once
- * its review is submitted, and again whenever the authors change one. It runs in the background and never holds up the
- * paper; what Canary refuses, or what could not be sent, is the authors' to see on the sign-off sheet.
+ * its review is submitted, again whenever the authors change one, and once more when the review has finished, to read
+ * Canary's flags on them. It runs in the background and never holds up the paper; what Canary refuses or flags, or what
+ * could not be sent, is the authors' to see on the sign-off sheet.
  */
 export const reviewDeclarations: Behavior = {
   id: 'review-declarations', stage: 'substance', modes: ['paper'], improver: true, title: 'Review declarations', attempts: 2,
@@ -102,7 +103,8 @@ export const reviewDeclarations: Behavior = {
     const lit = paper.state.literature
     if (paper.config.literatureReview !== 'load-bearing' || !live(paper) || !lit?.key || lit.status === 'failed') return []
     const fingerprint = declarationsFingerprint(paper)
-    if (lit.declared?.fingerprint === fingerprint) return []
+    // Canary gives its flags once the review has finished: declarations recorded before then are read again.
+    if (lit.declared?.fingerprint === fingerprint && (lit.declared.finished || lit.status !== 'done')) return []
     const key = lit.key
     return [{
       // Keyed by the last recording too: a declaration changed back to what it was is a new recording, not one settled.
@@ -113,7 +115,7 @@ export const reviewDeclarations: Behavior = {
         writeSignoff(paper)
       },
       skip: () => {
-        if (lit.key === key) lit.declared = { key, fingerprint, at: now(), recorded: [], refused: [], unrecorded: 'galley could not reach Canary to record them; it records them again once a declaration changes.' }
+        if (lit.key === key) lit.declared = { key, fingerprint, at: now(), recorded: [], refused: [], finished: lit.status === 'done', unrecorded: 'galley could not reach Canary to record them; it records them again once a declaration changes.' }
         paper.note('review-declarations', 'The review\'s declarations could not be recorded in Canary: the paper prints them, and the sign-off sheet lists them.', true)
       },
     }]

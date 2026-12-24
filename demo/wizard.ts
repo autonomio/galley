@@ -74,8 +74,9 @@ const STANCES: [string, string, string, string][] = [
 const DATASET = /\.(csv|tsv|json|xlsx)$/i
 
 /** What a paper that is the review declares for its PRISMA checklist, each with the hint its field gives. */
-type ReviewDeclaration = 'registration' | 'protocol' | 'amendments' | 'funderRole' | 'interestManagement' | 'forms' | 'extractedData' | 'analysisData' | 'analyticCode' | 'otherMaterials'
+type ReviewDeclaration = 'reviewDescription' | 'registration' | 'protocol' | 'amendments' | 'funderRole' | 'interestManagement' | 'forms' | 'extractedData' | 'analysisData' | 'analyticCode' | 'otherMaterials'
 const REVIEW_DECLARATIONS: [ReviewDeclaration, string][] = [
+  ['reviewDescription', 'Review description: its subject in one line, as in a title'],
   ['registration', 'Registration: registry and number, or not registered'],
   ['protocol', 'Protocol: link, or not prepared'],
   ['amendments', 'Amendments to the registration or protocol and why, or none'],
@@ -601,7 +602,7 @@ export function openPaperWizard(options: { slug: string; title: string; text: st
       field('Also include', h('div', { class: 'gw-choices' }, onlyModel ? h('p', { class: 'gw-help', text: 'No literature review: the paper\'s sources are only its world model\'s.' }) : toggle('literatureReview', 'Literature review (targeted)', `Canary screens the records that cover most of the question, reads at least ${context?.review?.papers ?? 50} full papers, and stops by a recorded rule. It does not screen every record its searches find. It searches OpenAlex, and every finding is audited in a separate session against the passages it rests on.`, 'A review section after the introduction, beside the paper\'s own contribution; it runs alongside the other steps.', 'The paper is the literature review: its thesis and contribution are what the review establishes, it states the review\'s limits, and the plan waits for the review to finish.'), toggle('simulation', 'Monte Carlo simulation', 'The author designs the simulation the argument needs (plain, correlated or sequential Monte Carlo) and galley runs it on this machine; every simulated number in the paper is filled in from the run.', 'Its results support the paper\'s own contribution where they help.', 'The paper\'s thesis rests on what the simulation shows: its contribution claims are claims about the results, and the paper is built around the model.'))),
       ...(reviewPaper ? [
         field('Screening', h('div', { class: 'gw-choices' }, screenAll)),
-        field('Review declarations', h('div', { class: 'gw-stack' }, ...REVIEW_DECLARATIONS.map(([key, placeholder]) => reviewLine(key, placeholder))), 'What the PRISMA checklist asks of a review. Each is printed in the paper as you write it and recorded in Canary as the first author\'s statement; left empty, it stays on the sign-off sheet.'),
+        field('Review declarations', h('div', { class: 'gw-stack' }, ...REVIEW_DECLARATIONS.map(([key, placeholder]) => reviewLine(key, placeholder))), 'What the PRISMA checklist asks of a review. Each is recorded in Canary as the first author\'s statement and printed in the paper as you write it; Canary drafts the review\'s title from the description. Left empty, it stays on the sign-off sheet, and galley\'s draft of the description is only its proposal.'),
       ] : []),
       field('Review', segmented([['1 round', 1], ['2 rounds', 2]], settings.rounds, (v) => { settings.rounds = v; render() }, 'Referee rounds'), `Four referee seats a round: ${context?.referees.join(', ') ?? 'methods, field, citations, editor'}, from the families that did not write the text. About 50 min a round.`),
       field('Your part', choice('dial', [

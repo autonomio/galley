@@ -74,8 +74,8 @@ export interface PaperConfig {
      * A paper that is the review also declares what PRISMA asks of a review (review-declarations.ts): its registration
      * (registry and number, or "not registered"), its protocol (a link, or "not prepared"), the amendments to it, the
      * role of the funders and sponsors, how competing interests were managed, and for each material whether it is
-     * public (an HTTPS link), available on request (a contact email or request form) or not available. The review's
-     * one-line description, which galley drafts with the review question, is the authors' to replace.
+     * public (an HTTPS link), available on request (a contact email or request form) or not available, and its
+     * one-line description. Until the authors give one, galley's draft of it is recorded only as galley's proposal.
      */
     registration?: string; protocol?: string; amendments?: string; sponsor_roles?: string; interest_management?: string
     materials?: Partial<Record<ReviewMaterial, string>>

@@ -2,6 +2,8 @@
 // registration, protocol, amendments, support, competing interests and materials. Each one is recorded in Canary as a
 // review decision, as the first author's own statement, so that Canary's PRISMA checklist answers items 24 to 27 (and
 // abstract items 11 and 12) from the statements the paper prints, and drafts the review's title from its description.
+// The description galley drafts with the review question is not the authors' statement: Canary holds it as galley's
+// proposal, which no person has decided, until the authors give one.
 import { createHash } from 'node:crypto'
 import type { ReviewMaterial } from './config.js'
 import { canaryPort } from './evidence.js'
@@ -14,7 +16,7 @@ export type DeclarationField = 'description' | 'registration' | 'protocol' | 'am
 
 /** Each declaration by Canary's subject for it (disclosures.py), where the authors give it, and what it asks of them. */
 const FIELDS: Record<DeclarationField, { subject: string; key: string; flag?: string; asks: string }> = {
-  description: { subject: 'Review description', key: 'description', asks: 'the review\'s subject in one line, as a title names it; Canary drafts the review\'s title from it' },
+  description: { subject: 'Review description', key: 'description', flag: 'review-description', asks: 'the review\'s subject in one line, as a title names it; Canary drafts the review\'s title from it' },
   registration: { subject: 'Registration', key: 'registration', flag: 'registration', asks: 'the registry and the registration number, or "not registered"' },
   protocol: { subject: 'Protocol location', key: 'protocol', flag: 'protocol', asks: 'where the protocol can be read, or "not prepared"' },
   amendments: { subject: 'Amendments and their reasons', key: 'amendments', flag: 'amendments', asks: 'each amendment to the registration or protocol and why it was made, or "none"' },
@@ -98,7 +100,10 @@ export function reviewDeclarations(paper: Paper): Declaration[] {
     : [])
 }
 
-/** Canary's flag on a declaration, in its words (disclosures.py): a public answer with no public link, an on-request answer with no contact. */
+/**
+ * The flag Canary raises on a declaration it does not hold yet, by its rule in disclosures.py: a public answer with no
+ * public link, an on-request answer with no contact. Once Canary holds the declaration, its own flag is shown instead.
+ */
 export function flagOf(d: Declaration): string | null {
   const open = d.links.filter(publicLink)
   if (['public', 'available', 'registered'].includes(d.judgement) && !open.length) return 'No public link was supplied. A local path or description does not show that readers can open it.'
@@ -108,15 +113,32 @@ export function flagOf(d: Declaration): string | null {
 
 const authorOf = (paper: Paper) => paper.config.authors.find((a) => a.name?.trim())?.name.trim()
 
-/** The review decision Canary records for a declaration: the authors' statement as the reason, its links as the evidence. */
-function decisionOf(d: Declaration, author: string, replaces?: string) {
+/**
+ * galley's drafted description as Canary records a draft (review_decisions.py): software's proposal, with no one
+ * deciding it, so Canary's checklist and title do not count it as the authors' statement.
+ */
+function proposalOf(d: Declaration, question: string) {
+  return {
+    subject: FIELDS[d.field].subject, subject_id: `disclosure:${d.field}`, judgement: d.judgement, status: 'proposed', reason: d.statement,
+    evidence: [question.trim() ? `The review question: ${question.trim()}` : 'The review question'],
+    proposed_by: { kind: 'software', name: 'galley', model_version: d.drafted, prompt_reference: 'galley literature-review: the review question and its description' },
+    decided_by: null, checked_by: null,
+  }
+}
+
+/**
+ * The authors' decision on a declaration: their statement as the reason, its links as the evidence. Replacing galley's
+ * proposal, it decides it: accepted, still galley's proposal, when they gave the description galley drafted.
+ */
+function decisionOf(d: Declaration, author: string, before?: Entry) {
+  const proposal = before?.decision?.status === 'proposed' ? before.decision : undefined
+  const taken = proposal?.judgement === d.judgement && proposal?.reason === d.statement
   return {
     subject: FIELDS[d.field].subject, subject_id: `disclosure:${d.field}`, judgement: d.judgement,
     // A changed declaration corrects the one galley recorded, so Canary keeps one standing answer, not two that disagree.
-    status: replaces ? 'modified' : 'accepted', reason: d.statement,
+    status: before && !taken ? 'modified' : 'accepted', reason: d.statement,
     evidence: d.links.length ? d.links : ['Author statement'],
-    // What galley drafted is recorded as software's suggestion, decided in the author's name.
-    proposed_by: d.drafted ? { kind: 'software', name: 'galley', model_version: d.drafted, prompt_reference: 'galley literature-review: the review question and its description' } : null,
+    proposed_by: taken ? proposal.proposed_by : null,
     decided_by: { kind: 'person', name: author, role: 'author', identity: 'self_declared' },
     checked_by: null,
   }
@@ -164,38 +186,64 @@ async function editionOf(key: string): Promise<Edition> {
 }
 
 /**
- * galley's standing decision on a field: its latest one nothing has replaced, as Canary lets a decision be corrected
- * only once. Decisions others record in Canary stay theirs.
+ * galley's standing entry on a field, its proposal included: its latest one nothing has replaced, as Canary lets an
+ * entry be replaced only once. Decisions others record in Canary stay theirs.
  */
 function standing(edition: Edition, field: DeclarationField): Entry | undefined {
   const replaced = new Set(edition.entries.map((e) => e.replaces).filter(Boolean))
-  return edition.entries.filter((e) => e.subject_id === `disclosure:${field}` && String(e.request_id).startsWith('galley-') && !replaced.has(e.id) && !['proposed', 'rejected'].includes(e.decision?.status)).at(-1)
+  return edition.entries.filter((e) => e.subject_id === `disclosure:${field}` && String(e.request_id).startsWith('galley-') && !replaced.has(e.id) && e.decision?.status !== 'rejected').at(-1)
 }
-const same = (a: any, b: any) => a?.judgement === b.judgement && a?.reason === b.reason && JSON.stringify(a?.evidence) === JSON.stringify(b.evidence) && a?.decided_by?.name === b.decided_by.name
+const same = (a: any, b: any) => !!a && (a.status === 'proposed') === (b.status === 'proposed') && a.judgement === b.judgement && a.reason === b.reason && JSON.stringify(a.evidence) === JSON.stringify(b.evidence) && a.decided_by?.name === b.decided_by?.name
 const requestId = (...parts: unknown[]) => `galley-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 40)}`
 
 /**
+ * Canary's own flags on the declarations galley recorded, from the methods appendix it gives once the review has
+ * finished: the warning disclosures.py raised on each entry. None while Canary has no appendix to give.
+ */
+async function canaryFlags(key: string, entries: Record<string, string>): Promise<Record<string, string> | undefined> {
+  try {
+    const reply = await canary(`/api/runs/${encodeURIComponent(key)}/prisma/methods`)
+    if (!reply.ok || !Array.isArray(reply.data?.disclosures)) return undefined
+    const fieldOf = new Map(Object.entries(entries).map(([field, entry]) => [entry, field]))
+    const flags: Record<string, string> = {}
+    for (const disclosure of reply.data.disclosures) {
+      for (const s of disclosure?.statements ?? []) if (fieldOf.has(s?.entry) && s.warning) flags[fieldOf.get(s.entry)!] = String(s.warning)
+    }
+    return flags
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Records each declaration in Canary run `key` as a review decision in the first author's name, each one Canary does not
- * hold already. A refusal is the authors' to see, as a note and on the sign-off sheet, and the others are still sent.
+ * hold already, and galley's drafted description as its proposal. A refusal is the authors' to see, as a note and on
+ * the sign-off sheet, and the others are still sent. Once the review has finished, it reads Canary's flags on them.
  */
 export async function recordDeclarations(paper: Paper, key: string, fingerprint: string): Promise<void> {
   const wanted = reviewDeclarations(paper)
   const author = authorOf(paper)
-  const declared: NonNullable<LiteratureReview['declared']> = { key, fingerprint, at: new Date().toISOString(), recorded: [], refused: [] }
+  const lit = paper.state.literature
+  const declared: NonNullable<LiteratureReview['declared']> = { key, fingerprint, at: new Date().toISOString(), recorded: [], entries: {}, refused: [], finished: lit?.status === 'done' }
   const path = `/api/runs/${encodeURIComponent(key)}/review-decisions`
+  const held = (field: DeclarationField, entry: string) => { declared.recorded.push(field); declared.entries![field] = entry }
   if (wanted.length && !author) declared.unrecorded = 'No author is named in paper.json, and Canary records a declaration only as a person\'s own statement.'
   else if (wanted.length) {
     let edition = await editionOf(key)
     for (const d of wanted) {
       for (let tries = 0; ; tries++) {
         const before = standing(edition, d.field)
-        if (same(before?.decision, decisionOf(d, author!))) { declared.recorded.push(d.field); break }
-        const decision = decisionOf(d, author!, before?.id)
-        const body = { request_id: requestId(key, decision, before?.id ?? null, edition.last_entry), expected_last_entry: edition.last_entry, decision, ...(before ? { replaces: before.id } : {}) }
+        // A draft is only ever galley's proposal, made once on a description Canary holds nothing on: whatever is
+        // recorded on it since (the authors' description, or a person's decision on the proposal) is a person's.
+        const decision = d.drafted ? proposalOf(d, lit?.question ?? '') : decisionOf(d, author!, before)
+        if (same(before?.decision, decision)) { held(d.field, before!.id); break }
+        if (d.drafted && edition.entries.some((e) => e.subject_id === decision.subject_id)) break
+        const replaces = d.drafted ? undefined : before?.id
+        const body = { request_id: requestId(key, decision, replaces ?? null, edition.last_entry), expected_last_entry: edition.last_entry, decision, ...(replaces ? { replaces } : {}) }
         const reply = await canary(path, { method: 'POST', body: JSON.stringify(body) })
         if (reply.ok) {
-          edition = { last_entry: reply.data.last_entry, entries: [...edition.entries, { id: reply.data.last_entry, request_id: body.request_id, replaces: before?.id ?? null, subject_id: decision.subject_id, decision }] }
-          declared.recorded.push(d.field)
+          edition = { last_entry: reply.data.last_entry, entries: [...edition.entries, { id: reply.data.last_entry, request_id: body.request_id, replaces: replaces ?? null, subject_id: decision.subject_id, decision }] }
+          held(d.field, reply.data.last_entry)
           break
         }
         // A decision was recorded since the edition was read: read it again and decide afresh.
@@ -207,10 +255,11 @@ export async function recordDeclarations(paper: Paper, key: string, fingerprint:
       }
     }
   }
-  const lit = paper.state.literature
+  // Canary flags what it holds in its own words, once its review has finished and it gives its methods appendix.
+  if (declared.finished && declared.recorded.length) declared.flags = await canaryFlags(key, declared.entries!)
   // A review submitted again since has declarations of its own to record.
   if (lit?.key === key) lit.declared = declared
-  paper.journal({ event: 'review_declarations', key, recorded: declared.recorded, refused: declared.refused.map((r) => r.field), unrecorded: declared.unrecorded ?? null })
+  paper.journal({ event: 'review_declarations', key, recorded: declared.recorded, refused: declared.refused.map((r) => r.field), unrecorded: declared.unrecorded ?? null, flagged: declared.flags ? Object.keys(declared.flags) : null })
   paper.save()
 }
 
@@ -240,7 +289,8 @@ export function printedDeclarations(paper: Paper): { registration: string; fundi
 
 /** Which of the review's declarations are made and which are still to make, by Canary's names for them, as a project's settings show them. */
 export function declarationsMade(paper: Paper): { made: string[]; missing: string[] } {
-  const made = new Set(reviewDeclarations(paper).map((d) => d.field))
+  // galley's draft of the description is not one the authors made.
+  const made = new Set(reviewDeclarations(paper).filter((d) => !d.drafted).map((d) => d.field))
   const fields = Object.keys(FIELDS) as DeclarationField[]
   return { made: fields.filter((f) => made.has(f)).map((f) => FIELDS[f].subject), missing: fields.filter((f) => !made.has(f)).map((f) => FIELDS[f].subject) }
 }
@@ -256,19 +306,23 @@ export function declarationsSheet(paper: Paper): string {
   const lines = (Object.keys(FIELDS) as DeclarationField[]).map((field) => {
     const { subject, key, flag, asks } = FIELDS[field]
     const d = by.get(field)
-    const where = `paper.json "declarations.${key}"${flag ? ` or --${flag}` : ''}`
-    if (!d) return `${subject}: to declare, in ${where}: ${asks || MATERIAL_ASKS}.`
+    const held = record?.recorded.includes(field)
+    const toDeclare = `${subject}: to declare, in paper.json "declarations.${key}"${flag ? ` or --${flag}` : ''}: ${asks || MATERIAL_ASKS}.`
+    if (!d) return toDeclare
+    // galley's draft is the authors' to declare, as it stands or in their own words.
+    if (d.drafted) return `${toDeclare} galley drafted "${plain(d.statement)}" from the review question (${modelName(d.drafted)})${held ? '; Canary holds it as galley\'s proposal, which counts once you declare a description, this one or your own' : ''}.`
     const refused = record?.refused.find((r) => r.field === field)
-    const raised = flagOf(d)
-    const said = d.drafted ? `"${d.statement}", drafted by galley with the review question (${modelName(d.drafted)}); replace it in ${where} if it is not yours.` : `"${d.statement}"${/[.!?]$/.test(d.statement) ? '' : '.'}`
+    // Canary's own flag on what it holds, once it has given its flags; galley's reading of its rule on what it does not hold.
+    const raised = held ? record?.flags?.[field] : flagOf(d)
     return [
-      `${subject}: ${WORDS[d.judgement]}: ${said}`,
-      refused ? ` Canary ${refused.status === 400 ? 'refused' : 'did not record'} it (HTTP ${refused.status}): ${refused.error}` : record?.recorded.includes(field) || record?.unrecorded ? '' : ' Not recorded in Canary yet.',
-      raised ? ` Canary flags it: ${raised}` : '',
+      `${subject}: ${WORDS[d.judgement]}: "${d.statement}"${/[.!?]$/.test(d.statement) ? '' : '.'}`,
+      refused ? ` Canary ${refused.status === 400 ? 'refused' : 'did not record'} it (HTTP ${refused.status}): ${refused.error}` : held || record?.unrecorded ? '' : ' Not recorded in Canary yet.',
+      raised ? (held ? ` Canary flags it: ${raised}` : ` Canary will flag it once it holds it: ${raised}`) : '',
     ].join('')
   })
-  return `## The review's declarations, for its PRISMA checklist (${given.length} of ${lines.length} made)
-Canary answers PRISMA items 24 to 27 and abstract items 11 and 12 from these, each recorded${lit?.key ? ` in Canary run ${lit.key}` : ''} as ${authorOf(paper) ?? 'the first author'}'s own statement, and the paper prints them. Each one left to declare is missing from Canary's checklist.
+  const unflagged = record && !record.flags && given.some((d) => !d.drafted && record.recorded.includes(d.field))
+  return `## The review's declarations, for its PRISMA checklist (${given.filter((d) => !d.drafted).length} of ${lines.length} made)
+Canary answers PRISMA items 24 to 27 and abstract items 11 and 12 from these, each recorded${lit?.key ? ` in Canary run ${lit.key}` : ''} as ${authorOf(paper) ?? 'the first author'}'s own statement, and the paper prints them. Each one left to declare is missing from Canary's checklist.${unflagged ? ' Canary flags what it holds once its review has finished.' : ''}
 ${record?.unrecorded ? `None is recorded in Canary: ${record.unrecorded}\n` : ''}${lines.map((l) => `- ${l}`).join('\n')}
 
 `

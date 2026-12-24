@@ -10,6 +10,7 @@
 //         5 pages of 200 records per query in each search round, and reads every one it includes in full: several
 //         hours instead of about one, and several times the model use. galley resumes it when model use runs out.
 //       a paper that is the review declares what its PRISMA checklist asks, printed and recorded in Canary:
+//         --review-description <the review's subject in one line>   (galley's draft is only its proposal until then)
 //         --registration <registry and number | "not registered">   --protocol <link | "not prepared">
 //         --amendments <text | none>   --funder-role <text | none>   --interest-management <text | none>
 //         --data-collection-forms, --extracted-data, --analysis-data, --analytic-code, --other-materials:
@@ -74,7 +75,7 @@ function reviewDeclarationFlags(): NonNullable<PaperConfig['declarations']> {
   const given = (name: string) => flag(name)?.trim() || undefined
   const named = [['forms', 'data-collection-forms'], ['extracted_data', 'extracted-data'], ['analysis_data', 'analysis-data'], ['code', 'analytic-code'], ['other', 'other-materials']] as const
   const materials = Object.fromEntries(named.flatMap(([key, name]) => given(name) ? [[key, given(name)!]] : []))
-  const declared = { registration: given('registration'), protocol: given('protocol'), amendments: given('amendments'), sponsor_roles: given('funder-role'), interest_management: given('interest-management') }
+  const declared = { description: given('review-description'), registration: given('registration'), protocol: given('protocol'), amendments: given('amendments'), sponsor_roles: given('funder-role'), interest_management: given('interest-management') }
   return { ...Object.fromEntries(Object.entries(declared).filter(([, v]) => v)), ...(Object.keys(materials).length ? { materials } : {}) }
 }
 

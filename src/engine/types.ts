@@ -367,8 +367,16 @@ export interface LiteratureReview {
   descriptionBy?: string
   /** How the review chose the records it screened, as its run recorded it: by coverage, or every record its searches retrieved. */
   selection?: 'coverage' | 'screen_all'
-  /** The review's declarations as galley last recorded them in Canary: what Canary took, refused, or could not be sent. */
-  declared?: { key: string; fingerprint: string; at: string; recorded: string[]; refused: { field: string; status: number; error: string }[]; unrecorded?: string }
+  /**
+   * The review's declarations as galley last recorded them in Canary: what Canary took (each with its entry), refused,
+   * or could not be sent; whether the review had finished, when Canary gives its methods appendix; and the flags that
+   * appendix raised on each one it holds.
+   */
+  declared?: {
+    key: string; fingerprint: string; at: string; recorded: string[]; entries?: Record<string, string>
+    refused: { field: string; status: number; error: string }[]; unrecorded?: string
+    finished?: boolean; flags?: Record<string, string>
+  }
 }
 
 /** One planned analysis of the authors' data: what it asks, how, with what uncertainty, and how its assumptions are checked. */

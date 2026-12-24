@@ -1,7 +1,8 @@
 // A paper that is the review records its declarations in Canary as review decisions, in
-// the first author's name, prints them where it prints its declarations, and keeps on its
-// sign-off sheet what Canary flags or refuses and what is still to declare. Canary is a
-// stub of its review-decisions route; nothing reaches a running service.
+// the first author's name, and the description galley drafted only as galley's proposal;
+// it prints them where it prints its declarations, and keeps on its sign-off sheet what
+// Canary flags or refuses and what is still to declare. Canary is a stub of its
+// review-decisions route and its methods appendix; nothing reaches a running service.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reviewDeclarations as recording } from '../../src/engine/behaviors/literature.js'
 import { Paper } from '../../src/engine/paper.js'
 import { buildManuscript, writeSignoff } from '../../src/engine/render.js'
-import { declarationsFingerprint, recordDeclarations, reviewDeclarations } from '../../src/engine/review-declarations.js'
+import { declarationsFingerprint, declarationsMade, recordDeclarations, reviewDeclarations } from '../../src/engine/review-declarations.js'
 
 let dir = ''
 beforeEach(() => {
@@ -22,12 +23,24 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-/** Canary's review-decisions route as dashboard.py answers it: the edition to read, and each decision recorded, or refused with a 400. */
-function canary(refuse: (decision: any) => string | null = () => null) {
+/**
+ * Canary's review-decisions route as dashboard.py answers it: the edition to read, and each decision recorded, or
+ * refused with a 400. Its methods appendix gives the disclosures as disclosures.collect does, each standing decision
+ * a person made with the warning `warn` gives it, once the review has finished.
+ */
+function canary(refuse: (decision: any) => string | null = () => null, warn: (decision: any) => string | null = () => null) {
   const posted: any[] = []
   const entries: any[] = []
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const reply = (status: number, body: unknown) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) })
+    if (new URL(url).pathname === '/api/runs/k/prisma/methods') {
+      const replaced = new Set(entries.map((e) => e.replaces))
+      const standing = entries.filter((e) => !replaced.has(e.id) && e.decision.decided_by?.kind === 'person')
+      return reply(200, { disclosures: [...new Set(standing.map((e) => e.subject_id))].map((subject) => ({
+        field: subject.slice('disclosure:'.length), status: 'answered',
+        statements: standing.filter((e) => e.subject_id === subject).map((e) => ({ judgement: e.decision.judgement, text: e.decision.reason, source: 'decision', entry: e.id, warning: warn(e.decision) })),
+      })) })
+    }
     expect(new URL(url).pathname).toBe('/api/runs/k/review-decisions')
     if (init?.method !== 'POST') return reply(200, { version: 1, bundle_id: 'RB-1', base_sha256: null, last_entry: entries.at(-1)?.id ?? 'initial', entries })
     const body = JSON.parse(String(init.body))
@@ -81,9 +94,12 @@ describe('the declarations of a paper that is the review', () => {
       decided_by: { kind: 'person', name: 'Ada Lovelace', role: 'author', identity: 'self_declared' },
     } })
     expect(posted[2].decision.evidence).toEqual(['Author statement'])
-    // The description galley drafted is software's suggestion, decided in the author's name.
-    expect(posted[0].decision.proposed_by).toEqual({ kind: 'software', name: 'galley', model_version: 'claude-opus-5-5', prompt_reference: 'galley literature-review: the review question and its description' })
-    expect(paper.state.literature!.declared).toMatchObject({ key: 'k', recorded: expect.arrayContaining(['registration', 'materials:other']), refused: [] })
+    // The description galley drafted is software's proposal, which no person has decided.
+    expect(posted[0]).not.toHaveProperty('replaces')
+    expect(posted[0].decision).toMatchObject({ status: 'proposed', reason: 'Tranexamic acid and blood loss in knee arthroplasty', decided_by: null, checked_by: null,
+      evidence: ['The review question: Does tranexamic acid reduce blood loss in knee arthroplasty?'],
+      proposed_by: { kind: 'software', name: 'galley', model_version: 'claude-opus-5-5', prompt_reference: 'galley literature-review: the review question and its description' } })
+    expect(paper.state.literature!.declared).toMatchObject({ key: 'k', recorded: expect.arrayContaining(['description', 'registration', 'materials:other']), refused: [] })
 
     // A changed declaration corrects the one recorded; the unchanged ones are not sent again.
     paper.config.declarations!.protocol = 'https://osf.io/fghij'
@@ -101,6 +117,34 @@ describe('the declarations of a paper that is the review', () => {
     expect(markdown).toContain('**Amendments and their reasons.** None declared.')
     expect(markdown).toContain('**Role of funders and sponsors.** The funder had no role in the review.')
     expect(markdown).toContain('**Data used for the analyses.** Not available.')
+  })
+
+  it('keeps the description galley drafted its proposal, and on the sheet to declare, until the authors give theirs', async () => {
+    const paper = review({ funding: 'None.' })
+    const draft = 'Tranexamic acid and blood loss in knee arthroplasty'
+    Object.assign(paper.state.literature!, { description: draft, descriptionBy: 'claude-opus-5-5' })
+    const posted = canary()
+    await recordDeclarations(paper, 'k', declarationsFingerprint(paper))
+    expect(posted.map((b) => [b.decision.subject_id, b.decision.status, b.decision.decided_by?.name ?? null])).toEqual([['disclosure:description', 'proposed', null], ['disclosure:support', 'accepted', 'Ada Lovelace']])
+    const text = sheet(paper)
+    expect(text).toContain('PRISMA checklist (1 of 13 made)')
+    expect(text).toContain(`- Review description: to declare, in paper.json "declarations.description" or --review-description: the review's subject in one line, as a title names it; Canary drafts the review's title from it. galley drafted "${draft}" from the review question (Claude Opus 5.5); Canary holds it as galley's proposal, which counts once you declare a description, this one or your own.`)
+    expect(declarationsMade(paper).missing).toContain('Review description')
+    // Proposed once: recorded again, it is not proposed a second time.
+    await recordDeclarations(paper, 'k', declarationsFingerprint(paper))
+    expect(posted).toHaveLength(2)
+    // The authors' own description decides galley's proposal, as theirs.
+    paper.config.declarations!.description = 'Tranexamic acid in total knee arthroplasty'
+    await recordDeclarations(paper, 'k', declarationsFingerprint(paper))
+    expect(posted.slice(2).map((b) => [b.decision.status, b.replaces, b.decision.proposed_by, b.decision.decided_by.name])).toEqual([['modified', 'E1', null, 'Ada Lovelace']])
+    // Given as galley drafted it, it accepts the proposal: still galley's proposal, decided by the author.
+    const other = Paper.create(join(dir, 'q'), 'seed', { literatureReview: 'load-bearing', authors: [{ name: 'Ada Lovelace' }] })
+    other.state.literature = { question: 'q', status: 'running', key: 'k', description: draft, descriptionBy: 'claude-opus-5-5' }
+    const again = canary()
+    await recordDeclarations(other, 'k', declarationsFingerprint(other))
+    other.config.declarations = { description: draft }
+    await recordDeclarations(other, 'k', declarationsFingerprint(other))
+    expect(again.map((b) => [b.decision.status, b.replaces ?? null, b.decision.proposed_by?.name ?? null, b.decision.decided_by?.name ?? null])).toEqual([['proposed', null, 'galley', null], ['accepted', 'E1', 'galley', 'Ada Lovelace']])
   })
 
   it('maps today\'s declarations onto Canary\'s: funding to support, competing interests, and availability to each material', () => {
@@ -134,13 +178,30 @@ describe('the declarations of a paper that is the review', () => {
     expect(text).toContain('- Protocol location: to declare, in paper.json "declarations.protocol" or --protocol: where the protocol can be read, or "not prepared".')
   })
 
-  it('shows Canary\'s flags: a public answer without a public link, an on-request answer without a contact', () => {
+  it('shows Canary\'s own flags on what it holds once its review has finished, and its rule on what it does not hold yet', async () => {
     const paper = review({ registration: 'PROSPERO CRD42024512345', materials: { forms: 'https://osf.io/abcde', code: 'Available on reasonable request.', extracted_data: 'https://localhost:8080/data.csv' } })
-    const text = sheet(paper)
-    const noLink = 'Canary flags it: No public link was supplied. A local path or description does not show that readers can open it.'
-    expect(text).toContain(`- Registration: Registered: "PROSPERO CRD42024512345". Not recorded in Canary yet. ${noLink}`)
-    expect(text).toContain(`- Data extracted from included studies: Publicly available: "https://localhost:8080/data.csv". Not recorded in Canary yet. ${noLink}`)
-    expect(text).toContain('- Analytic code: Available on request: "Available on reasonable request." Not recorded in Canary yet. Canary flags it: No contact was given. Name who handles requests and how to reach them.')
+    const noLink = 'No public link was supplied. A local path or description does not show that readers can open it.'
+    let text = sheet(paper)
+    expect(text).toContain(`- Registration: Registered: "PROSPERO CRD42024512345". Not recorded in Canary yet. Canary will flag it once it holds it: ${noLink}`)
+    expect(text).toContain(`- Data extracted from included studies: Publicly available: "https://localhost:8080/data.csv". Not recorded in Canary yet. Canary will flag it once it holds it: ${noLink}`)
+    expect(text).toContain('- Analytic code: Available on request: "Available on reasonable request." Not recorded in Canary yet. Canary will flag it once it holds it: No contact was given. Name who handles requests and how to reach them.')
     expect(text).toContain('- Data collection forms: Publicly available: "https://osf.io/abcde". Not recorded in Canary yet.\n')
+    // Recorded while the review runs, they wait for Canary's own flags, which come with its methods appendix.
+    const canarySays = (d: any) => d.subject_id === 'disclosure:registration' ? 'Canary\'s own words on the registration.' : d.subject_id === 'disclosure:materials:code' ? 'Canary\'s own words on the code.' : null
+    canary(undefined, canarySays)
+    await recordDeclarations(paper, 'k', declarationsFingerprint(paper))
+    text = sheet(paper)
+    expect(text).toContain('Canary flags what it holds once its review has finished.')
+    expect(text).toContain('- Registration: Registered: "PROSPERO CRD42024512345".\n')
+    // Once the review has finished, they are read again, and the sheet gives Canary's flags in its words.
+    paper.state.literature!.status = 'done'
+    expect(recording.ready(paper)).toHaveLength(1)
+    await recordDeclarations(paper, 'k', declarationsFingerprint(paper))
+    expect(recording.ready(paper)).toEqual([])
+    text = sheet(paper)
+    expect(text).not.toContain('once its review has finished')
+    expect(text).toContain('- Registration: Registered: "PROSPERO CRD42024512345". Canary flags it: Canary\'s own words on the registration.')
+    expect(text).toContain('- Analytic code: Available on request: "Available on reasonable request." Canary flags it: Canary\'s own words on the code.')
+    expect(text).toContain('- Data extracted from included studies: Publicly available: "https://localhost:8080/data.csv".\n')
   })
 })
