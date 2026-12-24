@@ -26,7 +26,7 @@ import { confirmDialog } from './dialog.js'
 import { createDocPicker, type DocPicker } from './doc-picker.js'
 import { icons } from './icons.js'
 import { createMargin } from './margin.js'
-import { drawHighlight, pageRects, renderAnnotationMarks } from './marks.js'
+import { drawHighlight, pageRects, renderAnnotationMarks, type NotePlace } from './marks.js'
 import { createNotePanel, type ThreadView } from './notes.js'
 import { createMotion } from './motion.js'
 import { createSelectionCluster, type ClusterAction, type SelectedPassage } from './selection.js'
@@ -333,11 +333,30 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
     return { author: a.author ?? null, comment: a.comment, created_at: a.created_at, replies: a.replies ?? [], labels: a.labels ?? [], resolved: !!a.resolved, me }
   }
 
+  // The open note as the notes now have it, after a merge or an answer: its
+  // panel shows the thread, or for a plain note the comment, as they now
+  // stand; deleted elsewhere, its panel goes with it.
   function refreshOpenNote(): void {
     const id = notes?.current()
+    if (!id) return
+    const a = session.annotations.find((x) => x.id === id)
+    if (!a) { notes!.close(); return }
+    notes!.update(id, { thread: threadOf(a), comment: a.comment })
+  }
+
+  // Where the open note's panel goes: under its passage's last line, or for
+  // a passage that is gone, the line it was last seen on. The marks have
+  // just re-anchored the note, so a passage a peer's edit moved to another
+  // paragraph takes its panel along. True when the panel changed lines.
+  function placeOpenNote(places: Map<string, NotePlace>): boolean {
+    const id = notes?.current()
     const a = id ? session.annotations.find((x) => x.id === id) : null
-    const thread = a ? threadOf(a) : null
-    if (id && thread) notes!.update(id, thread)
+    const lines = surface.lines()
+    if (!a || !lines.length) return false
+    const orphan = places.get(a.id)?.orphan ?? false
+    const r = a.range
+    const line = lines[Math.max(0, Math.min(orphan ? r.start_line : r.end_line, lines.length - 1))]
+    return notes!.anchor(a.id, line, !orphan && r.start_line === r.end_line ? { start: r.start_offset, end: r.end_offset } : { start: 0, end: 0 })
   }
 
   // Text that arrives from elsewhere goes in as the smallest change to the
@@ -361,14 +380,19 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
     try {
       if (margin) {
         // The column's room first: taking it narrows the text, and the marks are drawn where the text then lies.
-        margin.fit(shown ? session.annotations.length : 0)
-        const places = renderAnnotationMarks({
+        const column = margin.fit(shown ? session.annotations.length : 0)
+        const draw = () => renderAnnotationMarks({
           layer: marksLayer,
           page,
           surface,
           annotations: session.annotations,
           moved: () => session.scheduleAnnotationsSave(),
+          // Without the column's cards, the marks are the keyboard's way to a note.
+          focusable: !column,
         })
+        let places = draw()
+        // The panel's room under its new line moves every line below: once more.
+        if (placeOpenNote(places)) places = draw()
         margin.draw(session.annotations, places, notes?.current() ?? null)
       }
       events.emit('layout', {})
@@ -491,7 +515,8 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
   // the writer did not make in this breath is never removed unasked.
   function noteClosed(id: string, returnCaret: boolean): void {
     const a = session.annotations.find((x) => x.id === id)
-    if (a && id === createdNoteId && a.comment.trim() === '') {
+    // One someone has answered meanwhile is a thread, not a click's residue.
+    if (a && id === createdNoteId && a.comment.trim() === '' && !a.replies?.length) {
       session.annotations = session.annotations.filter((x) => x.id !== id)
       session.scheduleAnnotationsSave()
       renderOverlay()
@@ -516,6 +541,15 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
     const id = (e.target as HTMLElement)?.dataset?.annotation
     if (!id) return
     e.stopPropagation()
+    openNote(id)
+  })
+  // A mark the keyboard reached (renderAnnotationMarks' focusable) opens its
+  // note on Enter or Space, as a click does.
+  listen(marksLayer, 'keydown', (e) => {
+    const { key, target } = e as KeyboardEvent
+    const id = (target as HTMLElement)?.dataset?.annotation
+    if (!id || (key !== 'Enter' && key !== ' ')) return
+    e.preventDefault()
     openNote(id)
   })
 
@@ -1141,7 +1175,7 @@ export function createEditor(root: HTMLElement, options: EditorOptions): Editor 
       if (destroyed) return
       suspend()
       destroyed = true
-      motion.finish()
+      motion.destroy()
       notes?.close()
       for (const cleanup of cleanups.splice(0)) cleanup()
       picker?.destroy()

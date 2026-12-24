@@ -63,11 +63,27 @@ export function renderAnnotationMarks(options: {
   surface: Surface
   annotations: Annotation[]
   moved(): void
+  /**
+   * Make each note's first mark a button the keyboard can reach, for when
+   * nothing else opens the note (the comments column has stepped aside).
+   */
+  focusable?: boolean
 }): Map<string, NotePlace> {
   const { layer, page, surface, annotations } = options
+  // A redraw keeps the keyboard where it was: on the same note's mark.
+  const active = document.activeElement as HTMLElement | null
+  const focused = active && layer.contains(active) ? active.dataset.annotation ?? null : null
   layer.innerHTML = ''
   const places = new Map<string, NotePlace>()
   const orphans = new Set<string>()
+  const reachable = new Set<string>()
+  const reach = (div: HTMLElement, id: string) => {
+    if (!options.focusable || reachable.has(id)) return
+    reachable.add(id)
+    div.tabIndex = 0
+    div.setAttribute('role', 'button')
+    div.setAttribute('aria-label', div.title)
+  }
   if (!annotations.length) return places
   const lineEls = surface.lines()
   const texts = lineEls.map((line) => line.textContent || '')
@@ -109,6 +125,7 @@ export function renderAnnotationMarks(options: {
     const div = mark('galley-mark is-orphan', tick)
     div.dataset.annotation = a.id
     div.title = a.comment ? `Passage changed: ${a.comment.slice(0, 200)}` : 'Passage changed'
+    reach(div, a.id)
     layer.appendChild(div)
     places.set(a.id, { top: tick.y, left: tick.x, orphan: true })
   }
@@ -123,10 +140,12 @@ export function renderAnnotationMarks(options: {
       const div = mark(a.resolved ? 'galley-mark is-resolved' : 'galley-mark', rect)
       div.dataset.annotation = a.id
       div.title = a.comment ? a.comment.slice(0, 200) : 'Comment'
+      reach(div, a.id)
       layer.appendChild(div)
       if (!places.has(a.id)) places.set(a.id, { top: rect.y, left: rect.x, orphan: false })
     }
   }
+  if (focused) layer.querySelector<HTMLElement>(`[data-annotation="${CSS.escape(focused)}"][tabindex]`)?.focus({ preventScroll: true })
   // A passage with nothing to underline (only hidden markers) still has a place: its line.
   for (const a of annotations) {
     const line = places.has(a.id) ? null : lineEls[Math.max(0, Math.min(a.range.start_line, lineEls.length - 1))]
