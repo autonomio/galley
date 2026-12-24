@@ -80,14 +80,23 @@ export function createSelectionCluster(options: {
     }, action.icon)
     attachTooltip(button, () => ({ label: action.label, description: action.description }))
     button.hidden = true
-    // mousedown, not click: act before the editor sees the click and
-    // collapses the selection.
-    button.addEventListener('mousedown', (e) => {
-      e.preventDefault()
+    const press = () => {
       const passage = selectedPassage(options.surface)
       if (!passage) return
       hide()
       action.run(passage)
+    }
+    // mousedown, not click: act before the editor sees the click and
+    // collapses the selection.
+    button.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      press()
+    })
+    // Enter or Space on the focused button arrives as a click alone (detail
+    // 0), with the selection still in the text; a pointer's press was taken
+    // on mousedown already.
+    button.addEventListener('click', (e) => {
+      if (e.detail === 0) press()
     })
     element.appendChild(button)
     return button

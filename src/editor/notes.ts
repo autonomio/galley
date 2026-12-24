@@ -11,6 +11,7 @@
 // comment. A thread can be resolved and reopened.
 //
 // One note is open at a time.
+import { shiftOffset } from '../surface/surface.js'
 import type { AnnotationAuthor, AnnotationLabel, AnnotationReply } from '../types.js'
 import { el, escapeHtml } from './dom.js'
 import { icons } from './icons.js'
@@ -59,8 +60,14 @@ export interface NotePanel {
   close(returnCaret?: boolean): void
   /** The id of the open note, if any. */
   current(): string | null
-  /** Redraw the open thread's conversation, keeping whatever is being typed. */
-  update(id: string, thread: ThreadView): void
+  /**
+   * The open note as the notes now have it: a thread's conversation is
+   * redrawn, keeping whatever reply is being typed; a plain note's field
+   * shows its comment; a note answered while open becomes a thread.
+   */
+  update(id: string, note: { thread: ThreadView | null, comment: string }): void
+  /** The open note's passage is now on `line` at `range`: the panel goes under it. True when it moved to another line. */
+  anchor(id: string, line: HTMLElement, range: { start: number, end: number }): boolean
   layout(): void
 }
 
@@ -146,8 +153,9 @@ export function createNotePanel(page: HTMLElement, doc: HTMLElement, moved: () =
     moved()
   }
 
-  function close(returnCaret = false): void {
-    if (!open) return
+  // Take the open panel off the page, and give its line back its room.
+  function detach(): OpenNote | null {
+    if (!open) return null
     const closing = open
     open = null
     closing.mutations.disconnect()
@@ -155,6 +163,12 @@ export function createNotePanel(page: HTMLElement, doc: HTMLElement, moved: () =
     if (closing.line.isConnected) closing.line.style.paddingBottom = ''
     for (const line of lines()) if (line.style.paddingBottom) line.style.paddingBottom = ''
     closing.panel.remove()
+    return closing
+  }
+
+  function close(returnCaret = false): void {
+    const closing = detach()
+    if (!closing) return
     moved()
     closing.options.onClose(returnCaret)
   }
@@ -174,7 +188,7 @@ export function createNotePanel(page: HTMLElement, doc: HTMLElement, moved: () =
     panel.classList.toggle('is-resolved', thread.resolved)
   }
 
-  function openNote(options: NoteOptions): void {
+  function openNote(options: NoteOptions, focus = true): void {
     if (open?.options.id === options.id) return
     close()
     const thread = options.thread ?? null
@@ -239,6 +253,7 @@ export function createNotePanel(page: HTMLElement, doc: HTMLElement, moved: () =
     state.resizes.observe(panel)
     state.resizes.observe(doc)
     layout()
+    if (!focus) return
     text.focus({ preventScroll: true })
     text.setSelectionRange(text.value.length, text.value.length)
   }
@@ -247,10 +262,45 @@ export function createNotePanel(page: HTMLElement, doc: HTMLElement, moved: () =
     open: openNote,
     close,
     current: () => open?.options.id ?? null,
-    update(id, thread) {
-      if (!open || open.options.id !== id || !open.panel.classList.contains('is-thread')) return
-      drawThread(open.panel, thread)
+    update(id, { thread, comment }) {
+      if (!open || open.options.id !== id) return
+      if (!!thread !== open.panel.classList.contains('is-thread')) {
+        // The note changed kind while open: answered (a peer's first reply),
+        // it is a thread and its field takes a reply. Drawn again where it
+        // is, without the close that would let an empty note be discarded,
+        // and taking the keyboard only if it had it.
+        const had = open.panel.contains(document.activeElement)
+        const { options, line } = detach()!
+        openNote({ ...options, line, thread, value: comment }, had)
+        return
+      }
+      if (thread) {
+        drawThread(open.panel, thread)
+        layout()
+        return
+      }
+      // A plain note's field is its comment: left with the text it opened
+      // with, the next keystroke wrote that over a change made elsewhere.
+      // The caret keeps its place in the text around it.
+      const field = open.panel.querySelector<HTMLTextAreaElement>('.galley-note-text')
+      if (!field || field.value === comment) return
+      const was = field.value
+      const start = shiftOffset(was, comment, field.selectionStart)
+      const end = shiftOffset(was, comment, field.selectionEnd)
+      field.value = comment
+      field.setSelectionRange(start, Math.max(start, end))
+    },
+    anchor(id, line, range) {
+      if (!open || open.options.id !== id) return false
+      const was = open.options.range
+      const moved = open.line !== line
+      if (!moved && was.start === range.start && was.end === range.end) return false
+      if (moved && open.line.isConnected) open.line.style.paddingBottom = ''
+      open.line = line
+      open.lineIndex = Math.max(0, lines().indexOf(line))
+      open.options = { ...open.options, range }
       layout()
+      return moved
     },
     layout,
   }

@@ -61,7 +61,7 @@
 .galley-bar-btn[aria-pressed="true"] { color: var(--galley-text); }
 .galley-bar-btn:disabled { opacity: 0.4; cursor: default; }
 .galley-bar-btn svg { display: block; }
-.galley :is(.galley-bar-btn, .galley-picker-trigger, .galley-picker-item, .galley-note-btn, .galley-selection-btn, .galley-notice-close, .galley-card):focus-visible {
+.galley :is(.galley-bar-btn, .galley-picker-trigger, .galley-picker-item, .galley-note-btn, .galley-selection-btn, .galley-notice-close, .galley-card, .galley-mark):focus-visible {
   outline: var(--galley-line-focus) solid var(--galley-accent);
   outline-offset: var(--galley-line-focus);
 }
