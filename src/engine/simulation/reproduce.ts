@@ -290,7 +290,7 @@ function readme(runs: PublishedRun[], title: string, check: { ok: boolean; outpu
     'node simulate.mjs --verify',
     fence,
     '',
-    'reruns every simulation and checks each number against what the paper cites, at the precision the paper cites it. It prints every difference and exits with status 1 if there is one, and with 0 when every number matches.',
+    'reruns every simulation and checks each number against the one recorded in `expected/` when the paper was typeset, at the precision the paper cites it. It prints every difference and exits with status 1 if there is one, and with 0 when every number matches. It compares the rerun with that record, not with the text of the paper, so a number written into the paper by hand, rather than filled in from the run, is not checked.',
     '',
     `${fence}sh`,
     'node simulate.mjs                  # every simulation: each number under its placeholder key',
@@ -298,7 +298,7 @@ function readme(runs: PublishedRun[], title: string, check: { ok: boolean; outpu
     'node simulate.mjs --json           # the numbers as JSON',
     fence,
     '',
-    'Or open `index.html` in a browser. It runs the same engine, compares every number with the paper, and lets you change an input and run again.',
+    'Or open `index.html` in a browser. It runs the same engine, compares every number with the same record, and lets you change an input and run again.',
     '',
     check.ok
       ? 'When galley wrote this package it ran the verification itself, and every number matched.'

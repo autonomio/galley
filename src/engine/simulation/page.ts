@@ -1,5 +1,5 @@
 // The page of a reproduction package. It reruns each published simulation in the browser with the
-// engine that produced the paper's numbers, compares every number with what the paper cites, and
+// engine that produced the paper's numbers, compares every number with the one recorded for the paper, and
 // lets a reader change an input, or the whole spec, and run it again. It is bundled with the engine
 // into one self-contained index.html: no network, nothing to install, and it opens from disk.
 import { citable } from './cite.js'
@@ -34,7 +34,7 @@ export function mount(root: HTMLElement, data: PageData): void {
   }
   root.append(
     h('h1', {}, data.title),
-    h('p', { class: 'lead' }, 'Each simulation below runs here, in your browser, with the engine that produced the paper’s numbers, and every number is compared with what the paper cites. Change an input, or the whole spec, and run it again.'),
+    h('p', { class: 'lead' }, 'Each simulation below runs here, in your browser, with the engine that produced the paper’s numbers, and every number is compared with the one recorded for the paper when it was typeset. Change an input, or the whole spec, and run it again.'),
   )
   const runs = data.runs.map((run) => card(h, run))
   for (const run of runs) root.append(run.node)
@@ -107,13 +107,13 @@ function card(h: Make, run: PageRun): { node: HTMLElement; go: () => void } {
       const ms = `${out.result.provenance.runtimeMs} ms`
       if (c.ok) {
         status.className = 'status good'
-        status.textContent = `Matches the paper: all ${total} numbers (${ms}).`
+        status.textContent = `Matches the paper’s recorded numbers: all ${total} (${ms}).`
       } else if (!c.same) {
         status.className = 'status changed'
-        status.textContent = `This is not the paper’s spec, so these numbers are its own; ${c.matched} of ${total} still agree with the paper (${ms}).`
+        status.textContent = `This is not the paper’s spec, so these numbers are its own; ${c.matched} of ${total} still agree with the paper’s recorded numbers (${ms}).`
       } else {
         status.className = 'status bad'
-        status.textContent = `${c.differences.length} of ${total} numbers differ from the paper (${ms}).`
+        status.textContent = `${c.differences.length} of ${total} numbers differ from the paper’s recorded numbers (${ms}).`
       }
       const now = new Map(citable(out.result).map((x) => [x.key, x.value]))
       const differ = new Set(c.differences.map((d) => d.key))
